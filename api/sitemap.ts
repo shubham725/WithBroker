@@ -2,17 +2,50 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
-const CANONICAL_ORIGIN = 'https://www.withbrokers.in';
+export const CANONICAL_ORIGIN = 'https://www.withbrokers.in';
 const DEFAULT_PROJECT_ID = 'arcane-fort-qvc14';
 const DEFAULT_DATABASE_ID = 'ai-studio-withbroker-27c2512f-6329-4c63-a8d3-25d926a9fd8c';
 
-interface FirestoreListResponse {
-  documents?: Array<{
+export const BASELINE_PROPERTY_CODES = [
+  'WB-1001',
+  'WB-1002',
+  'WB-1003',
+  'WB-1005',
+  'WB-1007',
+  'WB-1008',
+  'WB-1009',
+] as const;
+
+export const BASELINE_ROOMMATE_CODES = ['WB-RM-1001'] as const;
+
+export interface FirestoreFieldValue {
+  stringValue?: string;
+  timestampValue?: string;
+}
+
+export interface FirestoreRunQueryRow {
+  document?: {
     name?: string;
     updateTime?: string;
-    fields?: Record<string, { stringValue?: string }>;
-  }>;
+    fields?: Record<string, FirestoreFieldValue>;
+  };
 }
+
+export interface SitemapEntry {
+  code: string;
+  lastmod: string;
+}
+
+export interface BuildSitemapOptions {
+  properties: SitemapEntry[];
+  roommates: SitemapEntry[];
+  today?: string;
+  includeBaselineFallback?: boolean;
+  includeBaselineRoommates?: boolean;
+}
+
+const VALID_CODE_PATTERN = /^[A-Za-z0-9_-]{3,48}$/;
+const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 function loadFirebaseConfig(): { projectId: string; databaseId: string; apiKey: string } {
   const candidates = [
@@ -34,7 +67,7 @@ function loadFirebaseConfig(): { projectId: string; databaseId: string; apiKey: 
         };
       }
     } catch {
-      // Fallback below
+      // Fallback to defaults below
     }
   }
   return {
@@ -44,7 +77,7 @@ function loadFirebaseConfig(): { projectId: string; databaseId: string; apiKey: 
   };
 }
 
-function escapeXml(value: string): string {
+export function escapeXml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -53,87 +86,253 @@ function escapeXml(value: string): string {
     .replace(/'/g, '&apos;');
 }
 
-async function fetchCollectionEntries(
-  collectionName: string,
-  codeField: string
-): Promise<Array<{ code: string; lastmod: string }>> {
+export function normalizeLastmod(raw: string | undefined, fallback: string): string {
+  if (!raw) return fallback;
+  const candidate = raw.trim().slice(0, 10);
+  return ISO_DATE_PATTERN.test(candidate) ? candidate : fallback;
+}
+
+function readTimestampOrString(field?: FirestoreFieldValue): string {
+  return (field?.timestampValue || field?.stringValue || '').trim();
+}
+
+export function extractPropertyEntriesFromRunQuery(rows: FirestoreRunQueryRow[]): SitemapEntry[] {
+  const entries: SitemapEntry[] = [];
+  const seen = new Set<string>();
+
+  for (const row of rows) {
+    const doc = row.document;
+    if (!doc) continue;
+    const fields = doc.fields || {};
+    const workflowStatus = (fields.workflowStatus?.stringValue || '').trim();
+    const availabilityLabel = (fields.availabilityLabel?.stringValue || '').trim();
+
+    if (workflowStatus !== 'Available' || availabilityLabel === 'Rented Out') {
+      continue;
+    }
+
+    const fallbackId = doc.name ? doc.name.split('/').pop() || '' : '';
+    const code = (fields.propertyCode?.stringValue || fallbackId).trim();
+    if (!VALID_CODE_PATTERN.test(code) || seen.has(code)) continue;
+    seen.add(code);
+
+    const updatedRaw = readTimestampOrString(fields.updatedAt) || doc.updateTime || '';
+    entries.push({
+      code,
+      lastmod: updatedRaw ? updatedRaw.slice(0, 10) : '',
+    });
+  }
+
+  return entries.sort((a, b) => a.code.localeCompare(b.code));
+}
+
+export function extractRoommateEntriesFromRunQuery(
+  rows: FirestoreRunQueryRow[],
+  nowMs: number = Date.now()
+): SitemapEntry[] {
+  const entries: SitemapEntry[] = [];
+  const seen = new Set<string>();
+
+  for (const row of rows) {
+    const doc = row.document;
+    if (!doc) continue;
+    const fields = doc.fields || {};
+    const status = (fields.status?.stringValue || '').trim();
+    if (status !== 'Active') continue;
+
+    const expiresRaw = readTimestampOrString(fields.expiresAt);
+    if (expiresRaw) {
+      const expiresMs = Date.parse(expiresRaw);
+      if (Number.isFinite(expiresMs) && expiresMs <= nowMs) {
+        continue;
+      }
+    }
+
+    const fallbackId = doc.name ? doc.name.split('/').pop() || '' : '';
+    const code = (fields.listingCode?.stringValue || fallbackId).trim();
+    if (!VALID_CODE_PATTERN.test(code) || seen.has(code)) continue;
+    seen.add(code);
+
+    const updatedRaw = readTimestampOrString(fields.updatedAt) || doc.updateTime || '';
+    entries.push({
+      code,
+      lastmod: updatedRaw ? updatedRaw.slice(0, 10) : '',
+    });
+  }
+
+  return entries.sort((a, b) => a.code.localeCompare(b.code));
+}
+
+export function buildSitemapXml(options: BuildSitemapOptions): string {
+  const today = normalizeLastmod(options.today, new Date().toISOString().slice(0, 10));
+  const includeBaselineFallback = options.includeBaselineFallback ?? true;
+  const includeBaselineRoommates = options.includeBaselineRoommates ?? true;
+
+  const seenUrls = new Set<string>();
+  const urlNodes: string[] = [];
+
+  const pushUrl = (loc: string, changefreq: string, priority: string, lastmod?: string) => {
+    if (seenUrls.has(loc)) return;
+    seenUrls.add(loc);
+    const safeLastmod = normalizeLastmod(lastmod, today);
+    urlNodes.push(
+      `  <url>\n    <loc>${escapeXml(loc)}</loc>\n    <lastmod>${escapeXml(safeLastmod)}</lastmod>\n    <changefreq>${escapeXml(changefreq)}</changefreq>\n    <priority>${escapeXml(priority)}</priority>\n  </url>`
+    );
+  };
+
+  // Core public routes
+  pushUrl(`${CANONICAL_ORIGIN}/`, 'daily', '1.0', today);
+  pushUrl(`${CANONICAL_ORIGIN}/roommates`, 'daily', '0.9', today);
+  pushUrl(`${CANONICAL_ORIGIN}/owner-add-property`, 'weekly', '0.8', today);
+
+  // Active rental flat listings (fallback to baseline verified flats only when Firestore query is empty/unreachable)
+  const effectiveProperties: SitemapEntry[] =
+    options.properties.length > 0
+      ? options.properties
+      : includeBaselineFallback
+        ? BASELINE_PROPERTY_CODES.map((code) => ({ code, lastmod: today }))
+        : [];
+
+  for (const prop of effectiveProperties) {
+    if (!VALID_CODE_PATTERN.test(prop.code)) continue;
+    pushUrl(
+      `${CANONICAL_ORIGIN}/property/${encodeURIComponent(prop.code)}`,
+      'daily',
+      '0.85',
+      prop.lastmod
+    );
+  }
+
+  // Active roommate listings (live Firestore + baseline verified roommate listing)
+  const roommateMap = new Map<string, SitemapEntry>();
+  for (const rm of options.roommates) {
+    if (!VALID_CODE_PATTERN.test(rm.code)) continue;
+    roommateMap.set(rm.code, rm);
+  }
+  if (includeBaselineRoommates) {
+    for (const code of BASELINE_ROOMMATE_CODES) {
+      if (!roommateMap.has(code)) {
+        roommateMap.set(code, { code, lastmod: today });
+      }
+    }
+  }
+
+  const sortedRoommates = Array.from(roommateMap.values()).sort((a, b) =>
+    a.code.localeCompare(b.code)
+  );
+  for (const rm of sortedRoommates) {
+    pushUrl(
+      `${CANONICAL_ORIGIN}/roommate/${encodeURIComponent(rm.code)}`,
+      'daily',
+      '0.85',
+      rm.lastmod
+    );
+  }
+
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlNodes.join('\n')}\n</urlset>\n`;
+}
+
+async function runFirestoreStructuredQuery(structuredQuery: Record<string, unknown>): Promise<FirestoreRunQueryRow[] | null> {
   const cfg = loadFirebaseConfig();
-  const keyParam = cfg.apiKey ? `&key=${encodeURIComponent(cfg.apiKey)}` : '';
-  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(cfg.databaseId)}/documents/${collectionName}?pageSize=200${keyParam}`;
+  const keyParam = cfg.apiKey ? `?key=${encodeURIComponent(cfg.apiKey)}` : '';
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(cfg.databaseId)}/documents:runQuery${keyParam}`;
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 4500);
+  const timeout = setTimeout(() => controller.abort(), 5000);
   try {
     const res = await fetch(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ structuredQuery }),
       signal: controller.signal,
     });
-    if (!res.ok) return [];
-    const data = (await res.json()) as FirestoreListResponse;
-    const docs = Array.isArray(data.documents) ? data.documents : [];
-    return docs
-      .map((doc) => {
-        const fallbackId = doc.name ? doc.name.split('/').pop() || '' : '';
-        const code = doc.fields?.[codeField]?.stringValue || fallbackId;
-        const lastmod = doc.updateTime ? doc.updateTime.slice(0, 10) : '';
-        return { code: code.trim(), lastmod };
-      })
-      .filter((item) => /^[A-Za-z0-9_-]{3,48}$/.test(item.code));
+    if (!res.ok) return null;
+    const data = (await res.json()) as unknown;
+    return Array.isArray(data) ? (data as FirestoreRunQueryRow[]) : null;
   } catch {
-    return [];
+    return null;
   } finally {
     clearTimeout(timeout);
   }
 }
 
-export default async function handler(_req: IncomingMessage, res: ServerResponse) {
+async function fetchActiveProperties(): Promise<SitemapEntry[]> {
+  // Query matches firestore.rules allow list: existing().workflowStatus in ['Available', 'Rented']
+  const rows = await runFirestoreStructuredQuery({
+    select: {
+      fields: [
+        { fieldPath: 'propertyCode' },
+        { fieldPath: 'workflowStatus' },
+        { fieldPath: 'availabilityLabel' },
+        { fieldPath: 'updatedAt' },
+      ],
+    },
+    from: [{ collectionId: 'public_properties' }],
+    where: {
+      fieldFilter: {
+        field: { fieldPath: 'workflowStatus' },
+        op: 'EQUAL',
+        value: { stringValue: 'Available' },
+      },
+    },
+    limit: 500,
+  });
+
+  if (!rows) return [];
+  return extractPropertyEntriesFromRunQuery(rows);
+}
+
+async function fetchActiveRoommates(): Promise<SitemapEntry[]> {
+  // Query matches firestore.rules allow list: existing().status == 'Active'
+  const rows = await runFirestoreStructuredQuery({
+    select: {
+      fields: [
+        { fieldPath: 'listingCode' },
+        { fieldPath: 'status' },
+        { fieldPath: 'expiresAt' },
+        { fieldPath: 'updatedAt' },
+      ],
+    },
+    from: [{ collectionId: 'public_roommates' }],
+    where: {
+      fieldFilter: {
+        field: { fieldPath: 'status' },
+        op: 'EQUAL',
+        value: { stringValue: 'Active' },
+      },
+    },
+    limit: 500,
+  });
+
+  if (!rows) return [];
+  return extractRoommateEntriesFromRunQuery(rows);
+}
+
+export default async function handler(req: IncomingMessage, res: ServerResponse) {
   const today = new Date().toISOString().slice(0, 10);
   const [properties, roommates] = await Promise.all([
-    fetchCollectionEntries('public_properties', 'propertyCode'),
-    fetchCollectionEntries('public_roommates', 'listingCode'),
+    fetchActiveProperties(),
+    fetchActiveRoommates(),
   ]);
 
-  const seenUrls = new Set<string>();
-  const urlNodes: string[] = [];
-
-  const pushUrl = (loc: string, changefreq: string, priority: string, lastmod = today) => {
-    if (seenUrls.has(loc)) return;
-    seenUrls.add(loc);
-    urlNodes.push(
-      `  <url>\n    <loc>${escapeXml(loc)}</loc>\n    <lastmod>${escapeXml(lastmod || today)}</lastmod>\n    <changefreq>${changefreq}</changefreq>\n    <priority>${priority}</priority>\n  </url>`
-    );
-  };
-
-  pushUrl(`${CANONICAL_ORIGIN}/`, 'daily', '1.0', today);
-  pushUrl(`${CANONICAL_ORIGIN}/roommates`, 'daily', '0.9', today);
-  pushUrl(`${CANONICAL_ORIGIN}/owner-add-property`, 'weekly', '0.8', today);
-
-  for (const prop of properties) {
-    pushUrl(
-      `${CANONICAL_ORIGIN}/property/${encodeURIComponent(prop.code)}`,
-      'daily',
-      '0.8',
-      prop.lastmod || today
-    );
-  }
-
-  for (const rm of roommates) {
-    pushUrl(
-      `${CANONICAL_ORIGIN}/roommate/${encodeURIComponent(rm.code)}`,
-      'daily',
-      '0.85',
-      rm.lastmod || today
-    );
-  }
-
-  // Always ensure baseline roommate listing is indexed even before admin seed
-  pushUrl(`${CANONICAL_ORIGIN}/roommate/WB-RM-1001`, 'daily', '0.85', today);
-
-  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlNodes.join('\n')}\n</urlset>\n`;
+  const xml = buildSitemapXml({
+    properties,
+    roommates,
+    today,
+    includeBaselineFallback: true,
+    includeBaselineRoommates: true,
+  });
 
   res.statusCode = 200;
   res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600');
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
   res.end(xml);
 }

@@ -369,7 +369,7 @@ export function buildClientPageMetadata(
 
   const defaultTitle = 'WithBroker — Rental Flats & Roommate Finder in Pune';
   const defaultDesc =
-    'Find verified 1RK, 1BHK, 2BHK, 3BHK rental flats and roommate vacancies in Pune on WithBroker. Clear rent, deposit, and direct WhatsApp connect.';
+    'Verified rental flats & roommates for Pune rentals. Explore Broker-free 1RK, 1BHK, 2BHK & 3BHK options with direct owner contact & instant WhatsApp connect.';
   const defaultUrl = `${cleanOrigin}/`;
   const defaultImage = `${cleanOrigin}/assets/properties/flat-1/photo-1.jpeg`;
 
