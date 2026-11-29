@@ -43,7 +43,7 @@ interface OgRoommateData {
   updatedAtVersion: string;
 }
 
-const DEFAULT_ORIGIN = 'https://withbroker.vercel.app';
+const DEFAULT_ORIGIN = 'https://www.withbrokers.in';
 const DEFAULT_PROJECT_ID = 'arcane-fort-qvc14';
 const DEFAULT_DATABASE_ID = 'ai-studio-withbroker-27c2512f-6329-4c63-a8d3-25d926a9fd8c';
 const PHOTO_PREFIX = 'fbphoto://';

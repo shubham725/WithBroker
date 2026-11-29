@@ -3,45 +3,147 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>WithBroker — Rental Apartments &amp; Roommates in Pune</title>
+    <title>WithBroker — Rental Flats &amp; Roommate Finder in Pune</title>
     <meta
       name="description"
-      content="Find verified 1RK, 1BHK, 2BHK and 3BHK rental flats and roommate vacancies across Pune with transparent rent, deposit, brokerage details, and direct WhatsApp contact."
+      content="Find verified 1RK, 1BHK, 2BHK, 3BHK rental flats and roommate vacancies in Pune on WithBroker. Clear rent, deposit, and direct WhatsApp connect."
     />
-    <link rel="canonical" href="https://withbroker.vercel.app/" />
-    <!-- Dynamic OpenGraph metadata (populated per property server-side on /property/:id and synced client-side on SPA navigation) -->
+    <meta
+      name="keywords"
+      content="WithBroker, withbrokers.in, flats for rent in Pune, 1RK rent Pune, 1BHK rent Pune, 2BHK rent Pune, 3BHK rent Pune, roommate finder Pune, flatmate Pune, pre-occupied flat Pune, shared room Pune, Wadgaon Sheri flats, Wakad flatmates, Viman Nagar rentals, Kharadi flats"
+    />
+    <meta name="author" content="WithBroker" />
+    <meta
+      name="robots"
+      content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"
+    />
+    <meta name="theme-color" content="#6B1CD4" />
+    <meta name="geo.region" content="IN-MH" />
+    <meta name="geo.placename" content="Pune" />
+    <meta name="geo.position" content="18.5204;73.8567" />
+    <meta name="ICBM" content="18.5204, 73.8567" />
+    <link rel="icon" type="image/png" href="/assets/aistudio/withbroker-logo.png" />
+    <link rel="apple-touch-icon" href="/assets/aistudio/withbroker-logo.png" />
+    <link rel="canonical" href="https://www.withbrokers.in/" />
+    <link rel="alternate" hreflang="en-IN" href="https://www.withbrokers.in/" />
+    <link rel="alternate" hreflang="x-default" href="https://www.withbrokers.in/" />
+
+    <!-- OpenGraph metadata (dynamically overridden per listing on /property/:id and /roommate/:code) -->
     <meta property="og:site_name" content="WithBroker" />
     <meta property="og:locale" content="en_IN" />
     <meta property="og:type" content="website" />
-    <meta property="og:url" content="https://withbroker.vercel.app/" />
-    <meta property="og:title" content="WithBroker — Rental Apartments &amp; Roommates in Pune" />
+    <meta property="og:url" content="https://www.withbrokers.in/" />
+    <meta property="og:title" content="WithBroker — Rental Flats &amp; Roommate Finder in Pune" />
     <meta
       property="og:description"
-      content="Explore verified 1RK, 1BHK, 2BHK and 3BHK rental apartments and roommate vacancies across Pune."
+      content="Find verified 1RK, 1BHK, 2BHK, 3BHK rental flats and roommate vacancies in Pune on WithBroker. Clear rent, deposit, and direct WhatsApp connect."
     />
-    <meta property="og:image" content="https://withbroker.vercel.app/assets/properties/flat-1/photo-1.jpeg" />
-    <meta property="og:image:secure_url" content="https://withbroker.vercel.app/assets/properties/flat-1/photo-1.jpeg" />
+    <meta property="og:image" content="https://www.withbrokers.in/assets/properties/flat-1/photo-1.jpeg" />
+    <meta property="og:image:secure_url" content="https://www.withbrokers.in/assets/properties/flat-1/photo-1.jpeg" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="WithBroker — Verified Rental Apartments in Pune" />
+    <meta property="og:image:alt" content="WithBroker — Verified Rental Flats and Roommate Vacancies in Pune" />
+
     <!-- Twitter / X Card metadata -->
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="WithBroker — Rental Apartments &amp; Roommates in Pune" />
+    <meta name="twitter:url" content="https://www.withbrokers.in/" />
+    <meta name="twitter:title" content="WithBroker — Rental Flats &amp; Roommate Finder in Pune" />
     <meta
       name="twitter:description"
-      content="Explore verified 1RK, 1BHK, 2BHK and 3BHK rental apartments and roommate vacancies across Pune."
+      content="Find verified 1RK, 1BHK, 2BHK, 3BHK rental flats and roommate vacancies in Pune on WithBroker. Clear rent, deposit, and direct WhatsApp connect."
     />
-    <meta name="twitter:image" content="https://withbroker.vercel.app/assets/properties/flat-1/photo-1.jpeg" />
+    <meta name="twitter:image" content="https://www.withbrokers.in/assets/properties/flat-1/photo-1.jpeg" />
+    <meta name="twitter:image:alt" content="WithBroker — Verified Rental Flats and Roommate Vacancies in Pune" />
+
+    <!-- Schema.org Structured Data (WebSite + RealEstateAgent + WebApplication + FAQPage) -->
     <script id="withbroker-dynamic-jsonld" type="application/ld+json">
       {
         "@context": "https://schema.org",
-        "@type": "WebApplication",
-        "name": "WithBroker",
-        "applicationCategory": "LifestyleApplication",
-        "operatingSystem": "All",
-        "url": "https://withbroker.vercel.app/",
-        "description": "Rental apartment and roommate discovery platform across Pune, expanding to more locations.",
-        "image": "https://withbroker.vercel.app/assets/properties/flat-1/photo-1.jpeg"
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "https://www.withbrokers.in/#website",
+            "name": "WithBroker",
+            "alternateName": ["WithBrokers", "WithBroker Pune"],
+            "url": "https://www.withbrokers.in/",
+            "inLanguage": "en-IN",
+            "description": "Verified rental apartment and roommate vacancy discovery platform in Pune."
+          },
+          {
+            "@type": "RealEstateAgent",
+            "@id": "https://www.withbrokers.in/#organization",
+            "name": "WithBroker",
+            "url": "https://www.withbrokers.in/",
+            "logo": "https://www.withbrokers.in/assets/aistudio/withbroker-logo.png",
+            "image": "https://www.withbrokers.in/assets/properties/flat-1/photo-1.jpeg",
+            "telephone": "+91-9834626078",
+            "priceRange": "₹2,500 - ₹50,000",
+            "areaServed": {
+              "@type": "City",
+              "name": "Pune",
+              "address": {
+                "@type": "PostalAddress",
+                "addressLocality": "Pune",
+                "addressRegion": "Maharashtra",
+                "addressCountry": "IN"
+              }
+            },
+            "sameAs": ["https://chat.whatsapp.com/CgdMS4NKPhREBqfuUPRcct"]
+          },
+          {
+            "@type": "WebApplication",
+            "@id": "https://www.withbrokers.in/#webapp",
+            "name": "WithBroker",
+            "applicationCategory": "LifestyleApplication",
+            "operatingSystem": "All",
+            "url": "https://www.withbrokers.in/",
+            "description": "Find verified 1RK, 1BHK, 2BHK, 3BHK rental flats and roommate vacancies in Pune with direct WhatsApp connect.",
+            "image": "https://www.withbrokers.in/assets/properties/flat-1/photo-1.jpeg",
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "INR"
+            }
+          },
+          {
+            "@type": "FAQPage",
+            "@id": "https://www.withbrokers.in/#faq",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "How do I find a rental flat in Pune on WithBroker?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Filter verified 1RK, 1BHK, 2BHK, and 3BHK flats across Pune by area, flat type, and monthly budget on withbrokers.in, view full photos and deposit terms, and message directly on WhatsApp to schedule a visit."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Can I find or post a roommate vacancy for a pre-occupied or new flat?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Use Roommate Connect on WithBroker to browse Male and Female flatmate vacancies in pre-occupied and new flats with per-person rent, deposit, and joining dates, or post your available room for free."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Is listing a rental property or roommate vacancy free on WithBroker?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Owners, brokers, and flatmates can submit rental flats or roommate vacancies free of charge with no mandatory login; every listing is reviewed before going live."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How do I join the WithBroker Pune WhatsApp Rental Community?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Click the Join WhatsApp Group button on withbrokers.in or open https://chat.whatsapp.com/CgdMS4NKPhREBqfuUPRcct to receive instant alerts whenever new rental flats and roommate vacancies are posted in Pune."
+                }
+              }
+            ]
+          }
+        ]
       }
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -53,6 +155,22 @@
   </head>
   <body class="bg-[#F9F7FD] text-[#140A29] antialiased selection:bg-[#6B1CD4]/15 selection:text-[#6B1CD4]">
     <div id="root"></div>
+    <noscript>
+      <div style="max-width:760px;margin:40px auto;padding:24px;font-family:system-ui,sans-serif;color:#140A29;">
+        <h1>WithBroker — Verified Rental Flats &amp; Roommate Finder in Pune</h1>
+        <p>
+          Explore verified 1RK, 1BHK, 2BHK, and 3BHK rental apartments and roommate vacancies across
+          Pune on <a href="https://www.withbrokers.in/">www.withbrokers.in</a>. View upfront rent,
+          security deposit, furnishing, and connect directly on WhatsApp (+91 9834626078).
+        </p>
+        <p>
+          Join the WithBroker Pune WhatsApp Community:
+          <a href="https://chat.whatsapp.com/CgdMS4NKPhREBqfuUPRcct">
+            https://chat.whatsapp.com/CgdMS4NKPhREBqfuUPRcct
+          </a>
+        </p>
+      </div>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

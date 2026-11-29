@@ -28,7 +28,7 @@ import type {
   AdminAiChatResponsePayload,
   AiExtractedPropertyDraft,
 } from '../types/aiPropertyChat';
-import { WHATSAPP_COMMUNITY_NAME, WHATSAPP_COMMUNITY_URL } from '../data/properties';
+import { WEBSITE_URL, WHATSAPP_COMMUNITY_NAME, WHATSAPP_COMMUNITY_URL } from '../data/properties';
 import { formatINR, getPublicPropertyShareUrl } from '../utils/propertyLogic';
 import { WhatsAppIcon } from './WhatsAppButton';
 
@@ -749,7 +749,7 @@ export const AdminAiChatbot: React.FC<AdminAiChatbotProps> = ({
                         </button>
                         <a
                           href={`https://wa.me/?text=${encodeURIComponent(
-                            `🏠 ${msg.createdResult.title}\n🆔 Property ID: ${msg.createdResult.propertyCode}\n\n💰 Rent: ${formatINR(msg.createdResult.monthlyRent)}/month\n📍 Location: ${msg.createdResult.location}\n\nView full details and photos:\n${getPublicPropertyShareUrl(msg.createdResult.propertyCode)}\n\n👥 Join ${WHATSAPP_COMMUNITY_NAME} (WhatsApp Group):\n${WHATSAPP_COMMUNITY_URL}\n\nListed on WITHBROKER\nRENT • SEARCH • CONNECT`
+                            `🏠 ${msg.createdResult.title}\n🆔 Property ID: ${msg.createdResult.propertyCode}\n\n💰 Rent: ${formatINR(msg.createdResult.monthlyRent)}/month\n📍 Location: ${msg.createdResult.location}\n\nView full details and photos:\n${getPublicPropertyShareUrl(msg.createdResult.propertyCode)}\n\n👥 Join ${WHATSAPP_COMMUNITY_NAME} (WhatsApp Group):\n${WHATSAPP_COMMUNITY_URL}\n🌐 Website: ${WEBSITE_URL}\n\nListed on WITHBROKER\nRENT • SEARCH • CONNECT`
                           )}`}
                           target="_blank"
                           rel="noopener noreferrer"

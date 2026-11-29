@@ -1,5 +1,5 @@
-import React from 'react';
-import { ArrowRight, Plus } from 'lucide-react';
+import React, { useState } from 'react';
+import { ArrowRight, ChevronDown, Plus } from 'lucide-react';
 import { WHATSAPP_COMMUNITY_URL } from '../data/properties';
 import { WhatsAppIcon } from './WhatsAppButton';
 
@@ -28,7 +28,32 @@ const VALUE_PILLARS = [
   },
 ];
 
+const SEO_FAQS = [
+  {
+    question: 'How do I find a rental flat in Pune on WithBroker?',
+    answer:
+      'Filter verified 1RK, 1BHK, 2BHK, and 3BHK flats across Pune by area, flat type, and monthly budget on withbrokers.in, review photos and deposit terms, and message directly on WhatsApp to book a visit.',
+  },
+  {
+    question: 'Can I find or post a roommate vacancy for a pre-occupied or new flat?',
+    answer:
+      'Yes. Use Roommate Connect to browse verified Male and Female flatmate openings in pre-occupied and new flats with per-person rent, deposit, and joining dates, or post your available room for free.',
+  },
+  {
+    question: 'Is listing a rental property or roommate vacancy free on WithBroker?',
+    answer:
+      'Yes. Property owners, brokers, and flatmates can submit listings at zero cost with no mandatory login. Every listing is verified before going live on withbrokers.in.',
+  },
+  {
+    question: 'How do I get instant alerts for new Pune flats and roommate openings?',
+    answer:
+      'Join the WithBroker Pune WhatsApp Rental Community directly from this page to receive real-time alerts whenever new verified flats and roommate vacancies are posted.',
+  },
+];
+
 export const BottomSections: React.FC<BottomSectionsProps> = ({ onOpenPostModal }) => {
+  const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
+
   return (
     <div className="bg-[#F9F7FD] pt-10 pb-14 sm:pt-12 sm:pb-18">
       <div className="mx-auto max-w-7xl space-y-10 px-4 sm:space-y-14 sm:px-6">
@@ -80,6 +105,50 @@ export const BottomSections: React.FC<BottomSectionsProps> = ({ onOpenPostModal 
                 </p>
               </div>
             ))}
+          </div>
+        </section>
+
+        {/* On-Page SEO Frequently Asked Questions */}
+        <section id="faq" aria-labelledby="faq-section-title" className="scroll-mt-24">
+          <div className="mb-5">
+            <p className="text-xs font-semibold text-[#6B1CD4]">Quick Answers</p>
+            <h2
+              id="faq-section-title"
+              className="mt-1 font-display text-xl font-bold tracking-[-0.015em] text-[#140A29] sm:text-2xl"
+            >
+              Frequently Asked Questions about Renting in Pune
+            </h2>
+          </div>
+
+          <div className="divide-y divide-[#6B1CD4]/12 overflow-hidden rounded-2xl border border-[#6B1CD4]/14 bg-white shadow-[0_10px_26px_-22px_rgba(95,24,200,0.2)]">
+            {SEO_FAQS.map((item, idx) => {
+              const isOpen = openFaqIndex === idx;
+              return (
+                <div key={item.question}>
+                  <button
+                    type="button"
+                    aria-expanded={isOpen}
+                    onClick={() => setOpenFaqIndex(isOpen ? null : idx)}
+                    className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left transition-colors hover:bg-[#FAF7FF] sm:px-6"
+                  >
+                    <h3 className="font-display text-sm font-semibold text-[#140A29] sm:text-[15px]">
+                      {item.question}
+                    </h3>
+                    <ChevronDown
+                      className={`h-4 w-4 shrink-0 text-[#6B1CD4] transition-transform duration-200 ${
+                        isOpen ? 'rotate-180' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                  {isOpen && (
+                    <div className="px-5 pb-4 text-sm leading-relaxed text-[#544E66] sm:px-6">
+                      {item.answer}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </section>
 

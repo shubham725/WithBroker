@@ -67,7 +67,7 @@ function extractPhotoId(req: VercelRequest): string {
 
   const rawUrl = req.url || '';
   try {
-    const parsed = new URL(rawUrl, 'https://withbroker.vercel.app');
+    const parsed = new URL(rawUrl, 'https://www.withbrokers.in');
     const paramId = parsed.searchParams.get('photoId');
     if (paramId?.trim()) return paramId.trim();
     const match = /^\/api\/property-image\/([^/?#]+)/i.exec(parsed.pathname);

@@ -129,7 +129,7 @@ test('wb-flat-4 is marked Rented Out and generates similar-flats WhatsApp inquir
   assert.equal(flat4.availabilityLabel, 'Rented Out');
   assert.equal(isPropertyRentedOut(flat4), true);
 
-  const waUrl = buildWhatsAppInquiryUrl(flat4, 'https://withbroker.vercel.app/?flat=WB-1004#flats');
+  const waUrl = buildWhatsAppInquiryUrl(flat4, 'https://www.withbrokers.in/?flat=WB-1004#flats');
   const decoded = decodeURIComponent(waUrl.split('?text=')[1]);
   assert.ok(decoded.includes('Property ID: WB-1004'));
   assert.ok(decoded.includes('marked as Rented Out'));
@@ -169,20 +169,21 @@ test('buildOwnerContactWhatsAppUrl builds direct admin-to-owner WhatsApp link', 
   assert.ok(decoded.includes('Property ID: WB-1010'));
 });
 
-test('buildPropertyShareText includes Property ID, direct flat link, group name, and group link', () => {
+test('buildPropertyShareText includes Property ID, direct flat link, group link, and www.withbrokers.in', () => {
   const prop = SAMPLE_PROPERTIES[0];
-  const propUrl = 'https://withbroker.vercel.app/property/WB-1001';
+  const propUrl = 'https://www.withbrokers.in/property/WB-1001';
   const ad = buildPropertyShareText(prop, propUrl);
   assert.ok(ad.includes('🆔 Property ID: WB-1001'));
   assert.ok(ad.includes(`🔗 View Flat on WithBroker: ${propUrl}`));
   assert.ok(ad.includes(`👥 WhatsApp Group — ${WHATSAPP_COMMUNITY_NAME}:`));
   assert.ok(ad.includes(WHATSAPP_COMMUNITY_URL));
-  assert.equal(ad.includes('withbroker.vercel.app//'), false);
+  assert.ok(ad.includes(`🌐 Website: ${WEBSITE_URL}`));
+  assert.equal(ad.includes('withbrokers.in//'), false);
   assert.ok(ad.includes('WITHBROKER • RENT • SEARCH • CONNECT'));
 
   // Default call without explicit URL also embeds the canonical per-flat deep link
   const adDefault = buildPropertyShareText(prop);
-  assert.ok(adDefault.includes('https://withbroker.vercel.app/property/WB-1001'));
+  assert.ok(adDefault.includes('https://www.withbrokers.in/property/WB-1001'));
 
   assert.ok(buildTelegramSharePostUrl(ad, propUrl).startsWith('https://t.me/share/url?url='));
   assert.ok(buildSmsSharePostUrl(ad).startsWith('sms:?&body='));
@@ -270,21 +271,22 @@ test('validateSubmissionForm validates all owner/broker & property fields thorou
 test('getPropertyDirectUrl, buildWhatsAppPropertyShareText, and injectPropertyOgIntoHtml generate unique per-property metadata', () => {
   const flatA = SAMPLE_PROPERTIES[0];
   const flatB = SAMPLE_PROPERTIES[2];
-  const urlA = getPropertyDirectUrl('https://withbroker.vercel.app/?foo=1', flatA.propertyCode);
-  const urlB = getPropertyDirectUrl('https://withbroker.vercel.app/', flatB.propertyCode);
+  const urlA = getPropertyDirectUrl('https://www.withbrokers.in/?foo=1', flatA.propertyCode);
+  const urlB = getPropertyDirectUrl('https://www.withbrokers.in/', flatB.propertyCode);
 
-  assert.equal(urlA, 'https://withbroker.vercel.app/property/WB-1001');
-  assert.equal(urlB, 'https://withbroker.vercel.app/property/WB-1003');
-  assert.equal(getPublicPropertyShareUrl('WB-1001'), 'https://withbroker.vercel.app/property/WB-1001');
-  assert.equal(getOwnerSubmissionShareUrl(), 'https://withbroker.vercel.app/owner-add-property');
+  assert.equal(urlA, 'https://www.withbrokers.in/property/WB-1001');
+  assert.equal(urlB, 'https://www.withbrokers.in/property/WB-1003');
+  assert.equal(getPublicPropertyShareUrl('WB-1001'), 'https://www.withbrokers.in/property/WB-1001');
+  assert.equal(getOwnerSubmissionShareUrl(), 'https://www.withbrokers.in/owner-add-property');
 
   const waShare = buildWhatsAppPropertyShareText(flatA);
   assert.ok(waShare.includes(`🏠 ${flatA.title}`));
   assert.ok(waShare.includes(`🆔 Property ID: ${flatA.propertyCode}`));
   assert.ok(waShare.includes('💰 Rent: ₹21,000/month'));
   assert.ok(waShare.includes('📍 Location: Near Phoenix Mall, Wadgaon Sheri, Pune'));
-  assert.ok(waShare.includes('View full details and photos:\nhttps://withbroker.vercel.app/property/WB-1001'));
+  assert.ok(waShare.includes('View full details and photos:\nhttps://www.withbrokers.in/property/WB-1001'));
   assert.ok(waShare.includes(WHATSAPP_COMMUNITY_URL));
+  assert.ok(waShare.includes(`🌐 Website: ${WEBSITE_URL}`));
   assert.ok(waShare.includes('Listed on WITHBROKER'));
 
   const baseHtml = '<!doctype html><html><head><title>Old</title><meta property="og:title" content="Old" /></head><body><div id="root"></div></body></html>';
@@ -321,18 +323,18 @@ test('getPropertyDirectUrl, buildWhatsAppPropertyShareText, and injectPropertyOg
     updatedAtVersion: '1764057999',
   };
 
-  const htmlA = injectPropertyOgIntoHtml(baseHtml, ogDataA, 'https://withbroker.vercel.app');
-  const htmlB = injectPropertyOgIntoHtml(baseHtml, ogDataUploaded, 'https://withbroker.vercel.app');
+  const htmlA = injectPropertyOgIntoHtml(baseHtml, ogDataA, 'https://www.withbrokers.in');
+  const htmlB = injectPropertyOgIntoHtml(baseHtml, ogDataUploaded, 'https://www.withbrokers.in');
 
   assert.ok(htmlA.includes('property="og:title" content="1BHK Furnished Flat Near Phoenix Mall – ₹21,000/month | WithBroker"'));
-  assert.ok(htmlA.includes('property="og:image" content="https://withbroker.vercel.app/assets/properties/flat-1/photo-2.jpeg?v=1764057600"'));
-  assert.ok(htmlA.includes('property="og:url" content="https://withbroker.vercel.app/property/WB-1001"'));
+  assert.ok(htmlA.includes('property="og:image" content="https://www.withbrokers.in/assets/properties/flat-1/photo-2.jpeg?v=1764057600"'));
+  assert.ok(htmlA.includes('property="og:url" content="https://www.withbrokers.in/property/WB-1001"'));
   assert.ok(htmlA.includes('name="twitter:card" content="summary_large_image"'));
   assert.ok(htmlA.includes('property="og:site_name" content="WithBroker"'));
 
   // Uploaded Firestore photo resolves to public HTTPS image endpoint & special chars are safely escaped
-  assert.ok(htmlB.includes('property="og:image" content="https://withbroker.vercel.app/api/property-image/photo-12345-abcdef?v=1764057999"'));
-  assert.ok(htmlB.includes('name="twitter:image" content="https://withbroker.vercel.app/api/property-image/photo-12345-abcdef?v=1764057999"'));
+  assert.ok(htmlB.includes('property="og:image" content="https://www.withbrokers.in/api/property-image/photo-12345-abcdef?v=1764057999"'));
+  assert.ok(htmlB.includes('name="twitter:image" content="https://www.withbrokers.in/api/property-image/photo-12345-abcdef?v=1764057999"'));
   assert.ok(!htmlB.includes('<Pune>'));
   assert.ok(htmlB.includes('&lt;Pune&gt;'));
   assert.notEqual(htmlA, htmlB);
@@ -402,27 +404,28 @@ test('parseAppRoute handles /property/:id deep links, known routes, and 404 path
   assert.equal(notFoundRoute.isUnknownRoute, true);
 
   const flat = SAMPLE_PROPERTIES[0];
-  const propMeta = buildClientPageMetadata(flat, 'public', 'https://withbroker.vercel.app');
+  const propMeta = buildClientPageMetadata(flat, 'public', 'https://www.withbrokers.in');
   assert.ok(propMeta.ogTitle.includes(flat.title));
   assert.ok(propMeta.ogDescription.includes('₹21,000/month'));
-  assert.equal(propMeta.ogImage, 'https://withbroker.vercel.app/assets/properties/flat-1/photo-2.jpeg');
-  assert.equal(propMeta.ogUrl, 'https://withbroker.vercel.app/property/WB-1001');
+  assert.equal(propMeta.ogImage, 'https://www.withbrokers.in/assets/properties/flat-1/photo-2.jpeg');
+  assert.equal(propMeta.ogUrl, 'https://www.withbrokers.in/property/WB-1001');
 
   const uploadedMeta = buildClientPageMetadata(
     { ...flat, propertyCode: 'WB-385631', images: ['fbphoto://photo-abc-123'] },
     'public',
-    'https://withbroker.vercel.app'
+    'https://www.withbrokers.in'
   );
   assert.equal(
     uploadedMeta.ogImage,
-    'https://withbroker.vercel.app/api/property-image/photo-abc-123'
+    'https://www.withbrokers.in/api/property-image/photo-abc-123'
   );
 
-  const homeMeta = buildClientPageMetadata(null, 'public', 'https://withbroker.vercel.app');
-  assert.equal(homeMeta.ogUrl, 'https://withbroker.vercel.app/');
-  assert.equal(homeMeta.ogImage, 'https://withbroker.vercel.app/assets/properties/flat-1/photo-1.jpeg');
+  const homeMeta = buildClientPageMetadata(null, 'public', 'https://www.withbrokers.in');
+  assert.equal(homeMeta.ogUrl, 'https://www.withbrokers.in/');
+  assert.equal(homeMeta.ogImage, 'https://www.withbrokers.in/assets/properties/flat-1/photo-1.jpeg');
   assert.ok(!homeMeta.title.includes('Viman Nagar'));
   assert.ok(!homeMeta.description.includes('Viman Nagar'));
+  assert.ok(Array.isArray(homeMeta.jsonLd['@graph']));
 
   // Roommate deep links (/roommate/:code, /roommates/:code, ?roommate=:code)
   const rmRoute = parseAppRoute('/roommate/WB-RM-1001', '', '');
@@ -439,13 +442,13 @@ test('parseAppRoute handles /property/:id deep links, known routes, and 404 path
   assert.equal(rmQueryRoute.isUnknownRoute, false);
 
   const baselineRm = BASELINE_ROOMMATE_LISTINGS[0];
-  const rmMeta = buildClientPageMetadata(null, 'public', 'https://withbroker.vercel.app', baselineRm);
-  assert.equal(rmMeta.ogUrl, 'https://withbroker.vercel.app/roommate/WB-RM-1001');
+  const rmMeta = buildClientPageMetadata(null, 'public', 'https://www.withbrokers.in', baselineRm);
+  assert.equal(rmMeta.ogUrl, 'https://www.withbrokers.in/roommate/WB-RM-1001');
   assert.ok(rmMeta.ogTitle.includes('1 Female Roommate Required'));
   assert.ok(rmMeta.ogDescription.includes('₹6,000/person'));
   assert.equal(
     rmMeta.ogImage,
-    'https://withbroker.vercel.app/assets/aistudio/6255714068601705157_c9b15d20.jpg'
+    'https://www.withbrokers.in/assets/aistudio/6255714068601705157_c9b15d20.jpg'
   );
 
   // Server-side roommate OG injection
@@ -469,9 +472,9 @@ test('parseAppRoute handles /property/:id deep links, known routes, and 404 path
   const rmHtml = injectRoommateOgIntoHtml(
     '<!doctype html><html><head><title>Default</title></head><body><div id="root"></div></body></html>',
     rmOgData,
-    'https://withbroker.vercel.app'
+    'https://www.withbrokers.in'
   );
-  assert.ok(rmHtml.includes('property="og:url" content="https://withbroker.vercel.app/roommate/WB-RM-1001"'));
+  assert.ok(rmHtml.includes('property="og:url" content="https://www.withbrokers.in/roommate/WB-RM-1001"'));
   assert.ok(rmHtml.includes('1 Female Roommate Required'));
   assert.ok(rmHtml.includes('/assets/aistudio/6255714068601705157_c9b15d20.jpg'));
 });

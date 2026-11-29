@@ -367,32 +367,71 @@ export function buildClientPageMetadata(
     };
   }
 
-  const defaultTitle = 'WithBroker — Rental Apartments & Roommates in Pune';
+  const defaultTitle = 'WithBroker — Rental Flats & Roommate Finder in Pune';
   const defaultDesc =
-    'Find verified 1RK, 1BHK, 2BHK and 3BHK rental flats and roommate vacancies across Pune with transparent rent, deposit, brokerage details, and direct WhatsApp contact.';
+    'Find verified 1RK, 1BHK, 2BHK, 3BHK rental flats and roommate vacancies in Pune on WithBroker. Clear rent, deposit, and direct WhatsApp connect.';
   const defaultUrl = `${cleanOrigin}/`;
   const defaultImage = `${cleanOrigin}/assets/properties/flat-1/photo-1.jpeg`;
 
   return {
     title: view === 'admin' ? 'Admin Console | WithBroker' : defaultTitle,
     description: defaultDesc,
-    ogTitle: 'WithBroker — Rental Apartments & Roommates in Pune',
-    ogDescription:
-      'Explore verified 1RK, 1BHK, 2BHK and 3BHK rental apartments and roommate vacancies across Pune.',
+    ogTitle: defaultTitle,
+    ogDescription: defaultDesc,
     ogImage: defaultImage,
-    ogImageAlt: 'WithBroker — Verified Rental Apartments in Pune',
+    ogImageAlt: 'WithBroker — Verified Rental Flats and Roommate Vacancies in Pune',
     ogUrl: defaultUrl,
     ogType: 'website',
     canonicalUrl: defaultUrl,
     jsonLd: {
       '@context': 'https://schema.org',
-      '@type': 'WebApplication',
-      name: 'WithBroker',
-      applicationCategory: 'LifestyleApplication',
-      operatingSystem: 'All',
-      url: defaultUrl,
-      description: defaultDesc,
-      image: defaultImage,
+      '@graph': [
+        {
+          '@type': 'WebSite',
+          '@id': `${cleanOrigin}/#website`,
+          name: 'WithBroker',
+          alternateName: ['WithBrokers', 'WithBroker Pune'],
+          url: defaultUrl,
+          inLanguage: 'en-IN',
+          description: defaultDesc,
+        },
+        {
+          '@type': 'RealEstateAgent',
+          '@id': `${cleanOrigin}/#organization`,
+          name: 'WithBroker',
+          url: defaultUrl,
+          logo: `${cleanOrigin}/assets/aistudio/withbroker-logo.png`,
+          image: defaultImage,
+          telephone: '+91-9834626078',
+          priceRange: '₹2,500 - ₹50,000',
+          areaServed: {
+            '@type': 'City',
+            name: 'Pune',
+            address: {
+              '@type': 'PostalAddress',
+              addressLocality: 'Pune',
+              addressRegion: 'Maharashtra',
+              addressCountry: 'IN',
+            },
+          },
+          sameAs: ['https://chat.whatsapp.com/CgdMS4NKPhREBqfuUPRcct'],
+        },
+        {
+          '@type': 'WebApplication',
+          '@id': `${cleanOrigin}/#webapp`,
+          name: 'WithBroker',
+          applicationCategory: 'LifestyleApplication',
+          operatingSystem: 'All',
+          url: defaultUrl,
+          description: defaultDesc,
+          image: defaultImage,
+          offers: {
+            '@type': 'Offer',
+            price: '0',
+            priceCurrency: 'INR',
+          },
+        },
+      ],
     },
   };
 }
@@ -434,8 +473,8 @@ function upsertJsonLd(jsonLd: Record<string, unknown>): void {
 }
 
 /**
- * Synchronizes document.title, OpenGraph tags, Twitter Card tags, canonical link,
- * and Schema.org JSON-LD in the browser <head> for the currently viewed property, roommate, or page.
+ * Synchronizes document.title, robots directive, OpenGraph tags, Twitter Card tags,
+ * canonical link, and Schema.org JSON-LD in the browser <head>.
  */
 export function applyClientDocumentMetadata(
   property: PropertyListing | null,
@@ -453,6 +492,13 @@ export function applyClientDocumentMetadata(
   document.title = meta.title;
   upsertCanonicalLink(meta.canonicalUrl);
   upsertMetaTag('name', 'description', meta.description);
+  upsertMetaTag(
+    'name',
+    'robots',
+    view === 'admin'
+      ? 'noindex, nofollow'
+      : 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1'
+  );
 
   upsertMetaTag('property', 'og:site_name', 'WithBroker');
   upsertMetaTag('property', 'og:type', meta.ogType);
@@ -464,9 +510,11 @@ export function applyClientDocumentMetadata(
   upsertMetaTag('property', 'og:image:alt', meta.ogImageAlt);
 
   upsertMetaTag('name', 'twitter:card', 'summary_large_image');
+  upsertMetaTag('name', 'twitter:url', meta.ogUrl);
   upsertMetaTag('name', 'twitter:title', meta.ogTitle);
   upsertMetaTag('name', 'twitter:description', meta.ogDescription);
   upsertMetaTag('name', 'twitter:image', meta.ogImage);
+  upsertMetaTag('name', 'twitter:image:alt', meta.ogImageAlt);
 
   upsertJsonLd(meta.jsonLd);
 }

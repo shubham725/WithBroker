@@ -366,12 +366,12 @@ test('buildRoommateWhatsAppUrl targets 9834626078 with exact pre-filled Listing 
     })
   );
   assert.equal(
-    getRoommateDirectUrl('https://withbroker.vercel.app/', 'WB-RM-1001'),
-    'https://withbroker.vercel.app/roommate/WB-RM-1001'
+    getRoommateDirectUrl('https://www.withbrokers.in/', 'WB-RM-1001'),
+    'https://www.withbrokers.in/roommate/WB-RM-1001'
   );
   assert.equal(
     getPublicRoommateShareUrl('WB-RM-1001'),
-    'https://withbroker.vercel.app/roommate/WB-RM-1001'
+    'https://www.withbrokers.in/roommate/WB-RM-1001'
   );
   assert.ok(shareText.includes('1 MALE ROOMMATE REQUIRED Urgently'));
   assert.ok(shareText.includes('Karve Nagar'));
@@ -379,9 +379,10 @@ test('buildRoommateWhatsAppUrl targets 9834626078 with exact pre-filled Listing 
   assert.ok(shareText.includes('Parking Available'));
   assert.ok(shareText.includes('Available for shifting now'));
   assert.ok(shareText.includes('WB-RM-1001'));
-  assert.ok(shareText.includes('View on WithBroker:\nhttps://withbroker.vercel.app/roommate/WB-RM-1001'));
+  assert.ok(shareText.includes('View on WithBroker:\nhttps://www.withbrokers.in/roommate/WB-RM-1001'));
   assert.ok(shareText.includes('https://chat.whatsapp.com/CgdMS4NKPhREBqfuUPRcct'));
-  assert.equal(shareText.includes('withbroker.vercel.app//'), false);
+  assert.ok(shareText.includes('🌐 Website: https://www.withbrokers.in/'));
+  assert.equal(shareText.includes('withbrokers.in//'), false);
 });
 
 test('filterAndSortRoommates filters accurately by Pre-Occupied Flat vs New Flat', () => {

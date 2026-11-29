@@ -596,6 +596,7 @@ export function buildPropertyShareText(property: PropertyListing, propertyUrl?: 
     `🔗 View Flat on WithBroker: ${directUrl}`,
     `👥 WhatsApp Group — ${WHATSAPP_COMMUNITY_NAME}:`,
     WHATSAPP_COMMUNITY_URL,
+    `🌐 Website: ${WEBSITE_URL}`,
     '',
     'WITHBROKER • RENT • SEARCH • CONNECT',
   ].join('\n');
@@ -627,6 +628,7 @@ export function buildWhatsAppPropertyShareText(
     '',
     `👥 Join ${WHATSAPP_COMMUNITY_NAME} (WhatsApp Group):`,
     WHATSAPP_COMMUNITY_URL,
+    `🌐 Website: ${WEBSITE_URL}`,
     '',
     'Listed on WITHBROKER',
     'RENT • SEARCH • CONNECT',

@@ -330,7 +330,7 @@ export async function fetchPublicPhotoBytes(
  */
 export function resolveRequestOrigin(
   headers: Record<string, string | string[] | undefined>,
-  fallbackOrigin = 'https://withbroker.vercel.app'
+  fallbackOrigin = 'https://www.withbrokers.in'
 ): string {
   const rawHost =
     (Array.isArray(headers['x-forwarded-host'])

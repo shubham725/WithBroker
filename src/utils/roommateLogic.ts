@@ -438,6 +438,7 @@ export function buildRoommateShareText(
     '',
     `👥 Join ${WHATSAPP_COMMUNITY_NAME} (WhatsApp Group):`,
     WHATSAPP_COMMUNITY_URL,
+    `🌐 Website: ${WEBSITE_URL}`,
     '',
     'WITHBROKER — RENT • SEARCH • CONNECT'
   );

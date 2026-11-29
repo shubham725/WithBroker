@@ -12,6 +12,7 @@ import {
   injectRoommateOgIntoHtml,
   resolveRequestOrigin,
 } from './src/lib/propertyOg.ts';
+import sitemapHandler from './api/sitemap.ts';
 import {
   runAdminPropertyAssistant,
   verifySoleAdminFirebaseToken,
@@ -600,6 +601,25 @@ async function startServer() {
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found.' });
+  });
+
+  // Google Search Console HTML verification file (permanent)
+  app.get('/google2adcd6d0a00c6ea6.html', (_req, res) => {
+    res.status(200).set({
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'public, max-age=3600',
+    });
+    res.send('google-site-verification: google2adcd6d0a00c6ea6.html');
+  });
+
+  // Dynamic XML Sitemap for search engines (Google Search Console, Bing)
+  app.get('/sitemap.xml', async (req, res) => {
+    try {
+      await sitemapHandler(req, res);
+    } catch (error) {
+      console.error('GET /sitemap.xml failed:', error);
+      res.status(500).send('Unable to generate sitemap.');
+    }
   });
 
   // Frontend Vite / Static Assets Serving + Dynamic Open Graph HTML for /property/:propertyId

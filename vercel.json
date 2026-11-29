@@ -6,6 +6,9 @@
     "api/roommate.ts": {
       "includeFiles": "{dist/index.html,firebase-applet-config.json}"
     },
+    "api/sitemap.ts": {
+      "includeFiles": "firebase-applet-config.json"
+    },
     "api/property-image.ts": {
       "includeFiles": "firebase-applet-config.json"
     },
@@ -13,7 +16,24 @@
       "includeFiles": "firebase-applet-config.json"
     }
   },
+  "redirects": [
+    {
+      "source": "/:path(.*)",
+      "has": [
+        {
+          "type": "host",
+          "value": "withbrokers.in"
+        }
+      ],
+      "destination": "https://www.withbrokers.in/:path",
+      "permanent": true
+    }
+  ],
   "rewrites": [
+    {
+      "source": "/sitemap.xml",
+      "destination": "/api/sitemap"
+    },
     {
       "source": "/api/property-image/:photoId",
       "destination": "/api/property-image?photoId=:photoId"
@@ -31,7 +51,7 @@
       "destination": "/api/roommate?id=:id"
     },
     {
-      "source": "/((?!api/).*)",
+      "source": "/((?!api/|robots\\.txt|sitemap\\.xml|google2adcd6d0a00c6ea6\\.html).*)",
       "destination": "/index.html"
     }
   ]
