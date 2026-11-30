@@ -1,6 +1,9 @@
 User-agent: *
 Allow: /
+Allow: /api/property-image/
 Disallow: /admin
 Disallow: /api/admin/
+Disallow: /api/submissions
+Disallow: /my-roommates
 
 Sitemap: https://www.withbrokers.in/sitemap.xml

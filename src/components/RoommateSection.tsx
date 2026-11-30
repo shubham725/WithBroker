@@ -497,22 +497,32 @@ export const RoommateSection: React.FC<RoommateSectionProps> = ({
                   {/* Clean Visual Frame */}
                   <div className="relative h-44 w-full overflow-hidden bg-[#F1EBFC]">
                     {hasPhoto ? (
-                      <button
-                        type="button"
-                        onClick={() => onViewDetails(item)}
+                      <a
+                        href={`/roommate/${encodeURIComponent(item.listingCode)}`}
+                        onClick={(e) => {
+                          if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                          e.preventDefault();
+                          onViewDetails(item);
+                        }}
                         aria-label={`View details for ${headline}`}
                         className="block h-full w-full"
                       >
                         <SafeImage
                           src={item.images[0]}
-                          alt={`${headline} in ${item.location}`}
+                          alt={`${headline} in ${item.location}, Pune`}
+                          width={520}
+                          height={280}
                           className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                         />
-                      </button>
+                      </a>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => onViewDetails(item)}
+                      <a
+                        href={`/roommate/${encodeURIComponent(item.listingCode)}`}
+                        onClick={(e) => {
+                          if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                          e.preventDefault();
+                          onViewDetails(item);
+                        }}
                         className="flex h-full w-full flex-col items-start justify-end bg-gradient-to-br from-[#F7F2FF] to-[#EDE2FF] p-5 text-left"
                       >
                         <span className="text-[11px] font-semibold text-[#6B1CD4]">
@@ -522,7 +532,7 @@ export const RoommateSection: React.FC<RoommateSectionProps> = ({
                           {headline}
                         </p>
                         <p className="mt-0.5 text-xs text-[#544E66]">{item.location}</p>
-                      </button>
+                      </a>
                     )}
 
                     {/* Minimal Top-Left Occupancy & Optional Urgent Label */}
@@ -555,15 +565,19 @@ export const RoommateSection: React.FC<RoommateSectionProps> = ({
                     </div>
 
                     {/* Headline & Location */}
-                    <button
-                      type="button"
-                      onClick={() => onViewDetails(item)}
-                      className="mt-1.5 text-left"
+                    <a
+                      href={`/roommate/${encodeURIComponent(item.listingCode)}`}
+                      onClick={(e) => {
+                        if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                        e.preventDefault();
+                        onViewDetails(item);
+                      }}
+                      className="mt-1.5 block text-left"
                     >
                       <h3 className="font-display text-[15px] sm:text-base font-bold leading-snug text-[#140A29] transition-colors hover:text-[#6B1CD4]">
                         {headline}
                       </h3>
-                    </button>
+                    </a>
                     <p className="mt-1 flex items-start gap-1.5 text-xs text-[#544E66]">
                       <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#6B1CD4]" aria-hidden="true" />
                       <span className="line-clamp-2">{fullLoc}</span>
@@ -613,13 +627,17 @@ export const RoommateSection: React.FC<RoommateSectionProps> = ({
 
                     {/* Action Row */}
                     <div className="mt-auto flex items-center gap-2 pt-4">
-                      <button
-                        type="button"
-                        onClick={() => onViewDetails(item)}
+                      <a
+                        href={`/roommate/${encodeURIComponent(item.listingCode)}`}
+                        onClick={(e) => {
+                          if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                          e.preventDefault();
+                          onViewDetails(item);
+                        }}
                         className="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-xl border border-[#6B1CD4]/20 bg-white px-3 text-xs sm:text-[13px] font-semibold text-[#140A29] transition-colors hover:border-[#6B1CD4] hover:bg-[#F7F3FF] hover:text-[#6B1CD4]"
                       >
                         Details
-                      </button>
+                      </a>
 
                       <a
                         href={buildRoommateWhatsAppUrl(item)}

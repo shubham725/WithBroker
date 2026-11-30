@@ -67,7 +67,11 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
       <div className="relative h-52 w-full overflow-hidden sm:h-64 md:hidden">
         <img
           src={HERO_IMAGE_URL}
-          alt="Modern residential apartment building in Pune with landscaped greenery"
+          alt="Modern residential apartment building for rent in Pune with landscaped greenery"
+          width={1200}
+          height={800}
+          decoding="async"
+          fetchPriority="high"
           className="h-full w-full object-cover object-[54%_32%] contrast-[1.03] saturate-[1.06] [mask-image:linear-gradient(to_bottom,black_68%,transparent_100%)] [-webkit-mask-image:linear-gradient(to_bottom,black_68%,transparent_100%)]"
         />
       </div>
@@ -80,6 +84,10 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
         <img
           src={HERO_IMAGE_URL}
           alt=""
+          width={1200}
+          height={800}
+          decoding="async"
+          fetchPriority="high"
           className="h-full w-full object-cover object-[58%_28%] contrast-[1.03] saturate-[1.07] [mask-image:linear-gradient(to_right,transparent_0%,rgba(0,0,0,0.08)_10%,rgba(0,0,0,0.55)_24%,rgba(0,0,0,0.92)_38%,black_52%,black_100%)] [-webkit-mask-image:linear-gradient(to_right,transparent_0%,rgba(0,0,0,0.08)_10%,rgba(0,0,0,0.55)_24%,rgba(0,0,0,0.92)_38%,black_52%,black_100%)]"
         />
         <div className="absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-[#F2ECFE]/40 to-transparent" />

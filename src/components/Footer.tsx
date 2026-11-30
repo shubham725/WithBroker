@@ -5,6 +5,7 @@ import {
   WHATSAPP_NUMBER_DISPLAY,
   WITHBROKER_LOGO_URL,
 } from '../data/properties';
+import { PUNE_SEO_AREAS, SEO_GUIDES } from '../data/seoCatalog';
 import { buildGeneralWhatsAppUrl } from '../utils/propertyLogic';
 
 interface FooterProps {
@@ -14,7 +15,20 @@ interface FooterProps {
   onOpenMyRoommates: () => void;
   onOpenContactModal: () => void;
   onOpenAdmin: () => void;
+  onNavigatePath?: (path: string) => void;
 }
+
+const FOOTER_CATEGORY_LINKS = [
+  { label: 'Flats for Rent in Pune', path: '/flats-for-rent-in-pune' },
+  { label: '1BHK Flats in Pune', path: '/1bhk-flats-for-rent-in-pune' },
+  { label: '2BHK Flats in Pune', path: '/2bhk-flats-for-rent-in-pune' },
+  { label: 'Rooms & 1RK in Pune', path: '/rooms-for-rent-in-pune' },
+  { label: 'Roommates in Pune', path: '/roommates-in-pune' },
+  { label: 'Shared Rooms in Pune', path: '/shared-rooms-in-pune' },
+  { label: 'Room Partner in Pune', path: '/room-partner-in-pune' },
+  { label: 'List Your Property Free', path: '/list-your-property-in-pune' },
+  { label: 'Post Roommate Vacancy', path: '/post-roommate-requirement-pune' },
+];
 
 export const Footer: React.FC<FooterProps> = ({
   onResetHome,
@@ -23,13 +37,23 @@ export const Footer: React.FC<FooterProps> = ({
   onOpenMyRoommates,
   onOpenContactModal,
   onOpenAdmin,
+  onNavigatePath,
 }) => {
   const scrollToSection = (sectionId: string) => {
     if (typeof document === 'undefined') return;
     const el = document.getElementById(sectionId);
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else if (onNavigatePath) {
+      onNavigatePath('/');
     }
+  };
+
+  const handlePathLink = (e: React.MouseEvent<HTMLAnchorElement>, path: string) => {
+    if (!onNavigatePath) return;
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    onNavigatePath(path);
   };
 
   return (
@@ -39,8 +63,9 @@ export const Footer: React.FC<FooterProps> = ({
           {/* Brand Column */}
           <div>
             <a
-              href="#home"
+              href="/"
               onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
                 e.preventDefault();
                 onResetHome();
               }}
@@ -50,6 +75,8 @@ export const Footer: React.FC<FooterProps> = ({
               <img
                 src={WITHBROKER_LOGO_URL}
                 alt="WithBroker — Rent, Search, Connect"
+                width={136}
+                height={32}
                 className="h-8 w-auto object-contain"
               />
             </a>
@@ -67,8 +94,9 @@ export const Footer: React.FC<FooterProps> = ({
             <ul className="mt-3.5 space-y-2.5 text-sm text-[#EAE2FA]">
               <li>
                 <a
-                  href="#home"
+                  href="/"
                   onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
                     e.preventDefault();
                     onResetHome();
                   }}
@@ -79,23 +107,17 @@ export const Footer: React.FC<FooterProps> = ({
               </li>
               <li>
                 <a
-                  href="#flats"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    scrollToSection('flats');
-                  }}
+                  href="/flats-for-rent-in-pune"
+                  onClick={(e) => handlePathLink(e, '/flats-for-rent-in-pune')}
                   className="transition-colors hover:text-white"
                 >
-                  Find Flats
+                  Find Flats in Pune
                 </a>
               </li>
               <li>
                 <a
-                  href="#roommates"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    scrollToSection('roommates');
-                  }}
+                  href="/roommates-in-pune"
+                  onClick={(e) => handlePathLink(e, '/roommates-in-pune')}
                   className="transition-colors hover:text-white"
                 >
                   Find a Roommate
@@ -120,22 +142,36 @@ export const Footer: React.FC<FooterProps> = ({
             </h3>
             <ul className="mt-3.5 space-y-2.5 text-sm text-[#EAE2FA]">
               <li>
-                <button
-                  type="button"
-                  onClick={onOpenPostModal}
-                  className="text-left transition-colors hover:text-white"
+                <a
+                  href="/list-your-property-in-pune"
+                  onClick={(e) => {
+                    if (onNavigatePath) {
+                      handlePathLink(e, '/list-your-property-in-pune');
+                    } else {
+                      e.preventDefault();
+                      onOpenPostModal();
+                    }
+                  }}
+                  className="transition-colors hover:text-white"
                 >
                   List Your Property Free
-                </button>
+                </a>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={onOpenPostRoommate}
-                  className="text-left transition-colors hover:text-white"
+                <a
+                  href="/post-roommate-requirement-pune"
+                  onClick={(e) => {
+                    if (onNavigatePath) {
+                      handlePathLink(e, '/post-roommate-requirement-pune');
+                    } else {
+                      e.preventDefault();
+                      onOpenPostRoommate();
+                    }
+                  }}
+                  className="transition-colors hover:text-white"
                 >
                   Post Roommate Vacancy
-                </button>
+                </a>
               </li>
               <li>
                 <button
@@ -144,6 +180,15 @@ export const Footer: React.FC<FooterProps> = ({
                   className="text-left transition-colors hover:text-white"
                 >
                   My Roommate Listings
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => scrollToSection('flats')}
+                  className="text-left text-[#D6CBEB] transition-colors hover:text-white"
+                >
+                  Browse Verified Flats
                 </button>
               </li>
               <li>
@@ -193,8 +238,66 @@ export const Footer: React.FC<FooterProps> = ({
           </div>
         </div>
 
+        {/* Crawlable Pune Local SEO Directory & Rental Guides */}
+        <div className="mt-10 grid grid-cols-1 gap-6 border-t border-white/10 pt-7 lg:grid-cols-3">
+          <div>
+            <h3 className="font-display text-[11px] font-bold tracking-wider text-[#B6A5DB] uppercase">
+              Flats for Rent in Pune Areas
+            </h3>
+            <div className="mt-2.5 flex flex-wrap gap-x-3 gap-y-1.5 text-xs text-[#D6CBEB]">
+              {PUNE_SEO_AREAS.map((area) => (
+                <a
+                  key={area.slug}
+                  href={`/flats-for-rent-in-${area.slug}-pune`}
+                  onClick={(e) => handlePathLink(e, `/flats-for-rent-in-${area.slug}-pune`)}
+                  className="transition-colors hover:text-white hover:underline"
+                >
+                  {area.name}
+                </a>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <h3 className="font-display text-[11px] font-bold tracking-wider text-[#B6A5DB] uppercase">
+              Rentals &amp; Roommates
+            </h3>
+            <div className="mt-2.5 flex flex-wrap gap-x-3 gap-y-1.5 text-xs text-[#D6CBEB]">
+              {FOOTER_CATEGORY_LINKS.map((item) => (
+                <a
+                  key={item.path}
+                  href={item.path}
+                  onClick={(e) => handlePathLink(e, item.path)}
+                  className="transition-colors hover:text-white hover:underline"
+                >
+                  {item.label}
+                </a>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <h3 className="font-display text-[11px] font-bold tracking-wider text-[#B6A5DB] uppercase">
+              Pune Rental Guides
+            </h3>
+            <ul className="mt-2.5 space-y-1.5 text-xs text-[#D6CBEB]">
+              {SEO_GUIDES.map((guide) => (
+                <li key={guide.slug}>
+                  <a
+                    href={guide.path}
+                    onClick={(e) => handlePathLink(e, guide.path)}
+                    className="transition-colors hover:text-white hover:underline"
+                  >
+                    {guide.title}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+
         {/* Bottom Legal & Tagline Strip */}
-        <div className="mt-10 border-t border-white/12 pt-5 pb-14 text-xs text-[#B6A5DB] sm:flex sm:items-center sm:justify-between sm:pb-0">
+        <div className="mt-8 border-t border-white/12 pt-5 pb-14 text-xs text-[#B6A5DB] sm:flex sm:items-center sm:justify-between sm:pb-0">
           <p>© 2026 WithBroker. All Rights Reserved.</p>
           <p className="mt-2 font-medium tracking-wider text-[#E4D9F7] sm:mt-0">
             RENT · SEARCH · CONNECT

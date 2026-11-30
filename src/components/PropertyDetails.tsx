@@ -20,6 +20,11 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import {
+  PUNE_SEO_AREA_MAP,
+  buildSeoPropertyAltText,
+  findBestSeoAreaForProperty,
+} from '../data/seoCatalog';
 import { PropertyListing } from '../types/property';
 import {
   buildWhatsAppInquiryUrl,
@@ -41,6 +46,9 @@ interface PropertyDetailsProps {
   onToggleSave: (propertyId: string) => void;
   onClose: () => void;
   onShare: (property: PropertyListing) => void;
+  relatedProperties?: PropertyListing[];
+  onSelectProperty?: (property: PropertyListing) => void;
+  onNavigatePath?: (path: string) => void;
 }
 
 export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
@@ -49,6 +57,9 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
   onToggleSave,
   onClose,
   onShare,
+  relatedProperties = [],
+  onSelectProperty,
+  onNavigatePath,
 }) => {
   const [activeIndex, setActiveIndex] = useState(0);
 
@@ -82,6 +93,21 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
   const whatsAppUrl = buildWhatsAppInquiryUrl(property, pageUrl);
   const whatsAppShareText = buildWhatsAppPropertyShareText(property, pageUrl);
   const whatsAppShareUrl = buildWhatsAppSharePostUrl(whatsAppShareText);
+  const matchedSeoArea = findBestSeoAreaForProperty(property);
+  const nearbySeoAreas = matchedSeoArea
+    ? matchedSeoArea.nearbySlugs
+        .map((s) => PUNE_SEO_AREA_MAP.get(s))
+        .filter((a): a is NonNullable<typeof a> => Boolean(a))
+        .slice(0, 4)
+    : [];
+
+  const handleSeoLinkClick = (e: React.MouseEvent<HTMLAnchorElement>, targetPath: string) => {
+    if (!onNavigatePath) return;
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    onClose();
+    onNavigatePath(targetPath);
+  };
 
   const handlePrev = () => {
     setActiveIndex((prev) => (prev - 1 + images.length) % images.length);
@@ -187,6 +213,43 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
 
         {/* Scrollable Body */}
         <div className="overflow-y-auto px-5 py-4 sm:px-6 sm:py-5">
+          {/* Accessible SEO Breadcrumb Navigation */}
+          <nav aria-label="Breadcrumb" className="mb-3 flex flex-wrap items-center gap-1.5 text-[11px] text-[#656275]">
+            <a
+              href="/"
+              onClick={(e) => handleSeoLinkClick(e, '/')}
+              className="hover:text-[#6B1CD4] hover:underline"
+            >
+              Home
+            </a>
+            <ChevronRight className="h-3 w-3 text-[#9C94B0]" aria-hidden="true" />
+            <a
+              href="/flats-for-rent-in-pune"
+              onClick={(e) => handleSeoLinkClick(e, '/flats-for-rent-in-pune')}
+              className="hover:text-[#6B1CD4] hover:underline"
+            >
+              Flats for Rent in Pune
+            </a>
+            {matchedSeoArea && (
+              <>
+                <ChevronRight className="h-3 w-3 text-[#9C94B0]" aria-hidden="true" />
+                <a
+                  href={`/flats-for-rent-in-${matchedSeoArea.slug}-pune`}
+                  onClick={(e) =>
+                    handleSeoLinkClick(e, `/flats-for-rent-in-${matchedSeoArea.slug}-pune`)
+                  }
+                  className="hover:text-[#6B1CD4] hover:underline"
+                >
+                  {matchedSeoArea.name}
+                </a>
+              </>
+            )}
+            <ChevronRight className="h-3 w-3 text-[#9C94B0]" aria-hidden="true" />
+            <span className="truncate font-semibold text-[#140A29]" aria-current="page">
+              {property.propertyCode}
+            </span>
+          </nav>
+
           {isRentedOut && (
             <div
               role="status"
@@ -209,7 +272,9 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
           <div className="relative aspect-[16/9] max-h-[240px] sm:max-h-[350px] w-full overflow-hidden rounded-2xl bg-[#F3F0FA]">
             <SafeImage
               src={currentImage}
-              alt={`${property.title} photo ${activeIndex + 1}`}
+              alt={buildSeoPropertyAltText(property, activeIndex)}
+              width={1200}
+              height={675}
               eager
               className={`h-full w-full object-cover ${
                 isRentedOut ? 'grayscale-[30%] brightness-[0.85]' : ''
@@ -264,7 +329,9 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
                 >
                   <SafeImage
                     src={img}
-                    alt={`${property.title} thumbnail ${idx + 1}`}
+                    alt={buildSeoPropertyAltText(property, idx)}
+                    width={160}
+                    height={100}
                     className="h-full w-full object-cover"
                   />
                 </button>
@@ -446,6 +513,83 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Similar Properties & Related Pune Area Internal Links */}
+          {(relatedProperties.length > 0 || matchedSeoArea) && (
+            <div className="mt-7 border-t border-[#090A14]/8 pt-5">
+              {relatedProperties.length > 0 && (
+                <div>
+                  <h3 className="font-display text-sm font-bold text-[#090A14]">
+                    Similar Rental Flats in Pune
+                  </h3>
+                  <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    {relatedProperties.slice(0, 3).map((rel) => {
+                      const relHref = `/property/${encodeURIComponent(rel.propertyCode || rel.id)}`;
+                      return (
+                        <a
+                          key={rel.id}
+                          href={relHref}
+                          onClick={(e) => {
+                            if (!onSelectProperty) return;
+                            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                            e.preventDefault();
+                            onSelectProperty(rel);
+                          }}
+                          className="flex flex-col rounded-xl border border-[#6B1CD4]/14 bg-[#FAF8FE] p-3 text-left transition-colors hover:border-[#6B1CD4]/40 hover:bg-white"
+                        >
+                          <span className="text-xs font-bold text-[#6B1CD4] tabular-nums">
+                            {formatINR(rel.monthlyRent)}/mo · {rel.propertyType}
+                          </span>
+                          <span className="mt-1 line-clamp-1 text-xs font-semibold text-[#140A29]">
+                            {rel.title}
+                          </span>
+                          <span className="mt-0.5 truncate text-[11px] text-[#656275]">
+                            {rel.locality}
+                          </span>
+                        </a>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {matchedSeoArea && (
+                <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[#656275]">
+                  <span className="font-semibold text-[#140A29]">Explore More:</span>
+                  <a
+                    href={`/flats-for-rent-in-${matchedSeoArea.slug}-pune`}
+                    onClick={(e) =>
+                      handleSeoLinkClick(e, `/flats-for-rent-in-${matchedSeoArea.slug}-pune`)
+                    }
+                    className="font-semibold text-[#6B1CD4] hover:underline"
+                  >
+                    Flats in {matchedSeoArea.name}
+                  </a>
+                  <a
+                    href={`/roommates-in-${matchedSeoArea.slug}-pune`}
+                    onClick={(e) =>
+                      handleSeoLinkClick(e, `/roommates-in-${matchedSeoArea.slug}-pune`)
+                    }
+                    className="font-semibold text-[#6B1CD4] hover:underline"
+                  >
+                    Roommates in {matchedSeoArea.name}
+                  </a>
+                  {nearbySeoAreas.map((nearby) => (
+                    <a
+                      key={nearby.slug}
+                      href={`/flats-for-rent-in-${nearby.slug}-pune`}
+                      onClick={(e) =>
+                        handleSeoLinkClick(e, `/flats-for-rent-in-${nearby.slug}-pune`)
+                      }
+                      className="text-[#544E66] hover:text-[#6B1CD4] hover:underline"
+                    >
+                      Flats in {nearby.name}
+                    </a>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

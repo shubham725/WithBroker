@@ -1,6 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Loader2, RefreshCw, X } from 'lucide-react';
-import { AdminDashboard } from './components/AdminDashboard';
 import { BottomSections } from './components/BottomSections';
 import { ContactModal } from './components/ContactModal';
 import { ExploreAreasSection } from './components/ExploreAreasSection';
@@ -15,9 +14,15 @@ import { PropertyGrid } from './components/PropertyGrid';
 import { RoommateBannerSection } from './components/RoommateBannerSection';
 import { RoommateDetailModal } from './components/RoommateDetailModal';
 import { RoommateSection } from './components/RoommateSection';
+import { SeoLandingView } from './components/SeoLandingView';
 import { SharePropertyModal } from './components/SharePropertyModal';
 import { FloatingWhatsAppButton } from './components/WhatsAppButton';
 import { AuthProvider } from './contexts/AuthContext';
+import {
+  type SeoLandingMatch,
+  propertyMatchesSeoArea,
+  roommateMatchesSeoArea,
+} from './data/seoCatalog';
 import {
   buildDynamicLocalities,
   subscribePublicProperties,
@@ -30,7 +35,7 @@ import type {
   RoommateFlatOccupancy,
   RoommateListingRecord,
 } from './types/roommate';
-import { filterProperties } from './utils/propertyLogic';
+import { filterProperties, isPropertyRentedOut } from './utils/propertyLogic';
 import {
   buildRoommateShareText,
   buildRoommateShareWhatsAppUrl,
@@ -40,6 +45,10 @@ import {
   applyClientDocumentMetadata,
   parseAppRoute,
 } from './utils/seoMetadata';
+
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
 
 const INITIAL_FILTERS: SearchFiltersState = {
   location: 'all',
@@ -70,6 +79,9 @@ function WithBrokerAppContent() {
   const initialRoute = useMemo(() => readBrowserRoute(), []);
 
   const [view, setView] = useState<'public' | 'admin' | 'owner-form'>(() => initialRoute.view);
+  const [activeSeoLanding, setActiveSeoLanding] = useState<SeoLandingMatch | null>(
+    () => initialRoute.seoLanding
+  );
   const [requestedPropertyId, setRequestedPropertyId] = useState<string | null>(
     () => initialRoute.propertyId
   );
@@ -187,6 +199,7 @@ function WithBrokerAppContent() {
     const syncRoute = () => {
       const next = readBrowserRoute();
       setView(next.view);
+      setActiveSeoLanding(next.seoLanding);
       setRequestedPropertyId(next.propertyId);
       setRequestedRoommateId(next.roommateId);
       if (!next.propertyId) {
@@ -310,14 +323,29 @@ function WithBrokerAppContent() {
     }
   }, [requestedRoommateId, allRoommates, loadingRoommates]);
 
-  // Dynamically update document.title, OpenGraph tags, Twitter Card, canonical URL, and JSON-LD
+  const locationHasActiveListings = useMemo(() => {
+    if (!activeSeoLanding || activeSeoLanding.type !== 'location') return true;
+    if (loadingListings || loadingRoommates) return true;
+    const isRoommateVariant =
+      activeSeoLanding.variant === 'roommates' || activeSeoLanding.variant === 'shared-room';
+    if (isRoommateVariant) {
+      return allRoommates.some((r) => roommateMatchesSeoArea(r, activeSeoLanding.area));
+    }
+    return allProperties.some(
+      (p) => !isPropertyRentedOut(p) && propertyMatchesSeoArea(p, activeSeoLanding.area)
+    );
+  }, [activeSeoLanding, allProperties, allRoommates, loadingListings, loadingRoommates]);
+
+  // Dynamically update document.title, OpenGraph tags, Twitter Card, canonical URL, robots, and JSON-LD
   useEffect(() => {
     applyClientDocumentMetadata(
       view === 'public' ? selectedProperty : null,
       view,
-      view === 'public' ? selectedRoommate : null
+      view === 'public' ? selectedRoommate : null,
+      view === 'public' ? activeSeoLanding : null,
+      locationHasActiveListings
     );
-  }, [selectedProperty, selectedRoommate, view]);
+  }, [selectedProperty, selectedRoommate, activeSeoLanding, locationHasActiveListings, view]);
 
   const handleOpenPropertyDetails = (property: PropertyListing) => {
     const code = property.propertyCode || property.id;
@@ -342,7 +370,7 @@ function WithBrokerAppContent() {
         window.location.pathname.startsWith('/property/') ||
         window.location.search.includes('flat=')
       ) {
-        window.history.replaceState(null, '', '/');
+        window.history.replaceState(null, '', activeSeoLanding ? activeSeoLanding.canonicalPath : '/');
       }
     }
   };
@@ -371,10 +399,29 @@ function WithBrokerAppContent() {
         window.location.pathname.toLowerCase().startsWith('/roommates/') ||
         window.location.search.includes('roommate=')
       ) {
-        window.history.replaceState(null, '', '/');
+        window.history.replaceState(null, '', activeSeoLanding ? activeSeoLanding.canonicalPath : '/');
       }
     }
   };
+
+  const navigateToSeoPath = useCallback((targetPath: string) => {
+    const normalized = (targetPath || '/').trim() || '/';
+    const parsed = parseAppRoute(normalized, '', '');
+    setSelectedProperty(null);
+    setRequestedPropertyId(null);
+    setSelectedRoommate(null);
+    setRequestedRoommateId(null);
+    setRouteNotice(null);
+    setView(parsed.view);
+    setActiveSeoLanding(parsed.seoLanding);
+    if (typeof window !== 'undefined') {
+      const nextUrl = parsed.seoLanding ? parsed.seoLanding.canonicalPath : normalized;
+      if (window.location.pathname !== nextUrl || window.location.search || window.location.hash) {
+        window.history.pushState(null, '', nextUrl);
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, []);
 
   const dynamicLocalities = useMemo(
     () => buildDynamicLocalities(allProperties),
@@ -477,13 +524,23 @@ function WithBrokerAppContent() {
 
   const handleResetHome = () => {
     setFilters(INITIAL_FILTERS);
+    setActiveSeoLanding(null);
+    setSelectedProperty(null);
+    setRequestedPropertyId(null);
+    setSelectedRoommate(null);
+    setRequestedRoommateId(null);
+    setRouteNotice(null);
     if (typeof window !== 'undefined') {
+      if (window.location.pathname !== '/' || window.location.search || window.location.hash) {
+        window.history.pushState(null, '', '/');
+      }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
 
   const openAdminDashboard = () => {
     setView('admin');
+    setActiveSeoLanding(null);
     if (typeof window !== 'undefined') {
       window.history.pushState(null, '', '#admin');
       window.scrollTo({ top: 0, behavior: 'instant' });
@@ -492,6 +549,7 @@ function WithBrokerAppContent() {
 
   const openPublicWebsite = () => {
     setView('public');
+    setActiveSeoLanding(null);
     if (typeof window !== 'undefined') {
       window.history.pushState(null, '', '/');
       window.scrollTo({ top: 0, behavior: 'instant' });
@@ -499,12 +557,36 @@ function WithBrokerAppContent() {
     triggerPublicRefresh();
   };
 
+  const relatedSelectedProperties = useMemo(() => {
+    if (!selectedProperty) return [];
+    return allProperties
+      .filter((p) => p.id !== selectedProperty.id && !isPropertyRentedOut(p))
+      .sort((a, b) => {
+        const aSameArea = a.localitySlug === selectedProperty.localitySlug ? 1 : 0;
+        const bSameArea = b.localitySlug === selectedProperty.localitySlug ? 1 : 0;
+        if (aSameArea !== bSameArea) return bSameArea - aSameArea;
+        const aSameType = a.propertyType === selectedProperty.propertyType ? 1 : 0;
+        const bSameType = b.propertyType === selectedProperty.propertyType ? 1 : 0;
+        return bSameType - aSameType;
+      })
+      .slice(0, 3);
+  }, [allProperties, selectedProperty]);
+
   if (view === 'admin') {
     return (
-      <AdminDashboard
-        onBackToWebsite={openPublicWebsite}
-        onDataChanged={triggerPublicRefresh}
-      />
+      <Suspense
+        fallback={
+          <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-[#F9F7FD] text-[#544E66]">
+            <Loader2 className="h-7 w-7 animate-spin text-[#6B1CD4]" />
+            <p className="text-sm font-medium">Loading WithBroker Admin Console...</p>
+          </div>
+        }
+      >
+        <AdminDashboard
+          onBackToWebsite={openPublicWebsite}
+          onDataChanged={triggerPublicRefresh}
+        />
+      </Suspense>
     );
   }
 
@@ -582,82 +664,102 @@ function WithBrokerAppContent() {
       />
 
       <main className="flex-1">
-        <HeroSection
-          filters={filters}
-          localities={dynamicLocalities}
-          onFilterChange={setFilters}
-          onSearchSubmit={handleHeroSearchSubmit}
-          onOpenPostModal={() => setPostModalOpen(true)}
-        />
-
-        <RoommateBannerSection
-          activeRoommateCount={allRoommates.length}
-          onScrollToRoommates={scrollToRoommates}
-          onOpenPostRoommate={handleOpenPostRoommate}
-          onOpenMyRoommates={() => setMyRoommatesOpen(true)}
-        />
-
-        <ExploreAreasSection
-          allProperties={allProperties}
-          localities={dynamicLocalities}
-          selectedLocation={filters.location}
-          onSelectLocation={handleSelectArea}
-        />
-
-        {loadError ? (
-          <section id="flats" className="bg-[#F9F7FD] py-12">
-            <div className="mx-auto max-w-2xl px-4 text-center">
-              <div className="rounded-2xl border border-red-200 bg-white p-8 shadow-xs">
-                <h2 className="font-display text-lg font-bold text-[#140A29]">
-                  Unable to Load Rental Flats
-                </h2>
-                <p className="mt-1.5 text-sm text-[#544E66]">{loadError}</p>
-                <button
-                  type="button"
-                  onClick={triggerPublicRefresh}
-                  className="mt-4 inline-flex h-10 items-center gap-2 rounded-xl bg-gradient-to-r from-[#7C2AE8] to-[#5F18C8] px-5 text-sm font-semibold text-white hover:from-[#6B1CD4] hover:to-[#4E11A8]"
-                >
-                  <RefreshCw className="h-4 w-4" />
-                  <span>Try Again</span>
-                </button>
-              </div>
-            </div>
-          </section>
-        ) : loadingListings && allProperties.length === 0 ? (
-          <section id="flats" className="bg-[#F9F7FD] py-14">
-            <div className="mx-auto flex max-w-7xl flex-col items-center justify-center gap-3 px-4 text-center">
-              <Loader2 className="h-7 w-7 animate-spin text-[#6B1CD4]" />
-              <p className="text-sm font-medium text-[#544E66]">
-                Loading verified Pune rental listings...
-              </p>
-            </div>
-          </section>
-        ) : (
-          <PropertyGrid
+        {activeSeoLanding ? (
+          <SeoLandingView
+            match={activeSeoLanding}
             allProperties={allProperties}
-            properties={filteredListings}
-            localities={dynamicLocalities}
-            filters={filters}
+            allRoommates={allRoommates}
             savedIds={savedIds}
             onToggleSave={handleToggleSave}
-            onFilterChange={setFilters}
-            onResetFilters={() => setFilters(INITIAL_FILTERS)}
-            onViewDetails={handleOpenPropertyDetails}
-            onShare={(property) => setShareProperty(property)}
+            onViewProperty={handleOpenPropertyDetails}
+            onShareProperty={(property) => setShareProperty(property)}
+            onViewRoommate={handleOpenRoommateDetails}
+            onNavigatePath={navigateToSeoPath}
+            onResetHome={handleResetHome}
+            onOpenPostModal={() => setPostModalOpen(true)}
+            onOpenPostRoommate={handleOpenPostRoommate}
           />
+        ) : (
+          <>
+            <HeroSection
+              filters={filters}
+              localities={dynamicLocalities}
+              onFilterChange={setFilters}
+              onSearchSubmit={handleHeroSearchSubmit}
+              onOpenPostModal={() => setPostModalOpen(true)}
+            />
+
+            <RoommateBannerSection
+              activeRoommateCount={allRoommates.length}
+              onScrollToRoommates={scrollToRoommates}
+              onOpenPostRoommate={handleOpenPostRoommate}
+              onOpenMyRoommates={() => setMyRoommatesOpen(true)}
+            />
+
+            <ExploreAreasSection
+              allProperties={allProperties}
+              localities={dynamicLocalities}
+              selectedLocation={filters.location}
+              onSelectLocation={handleSelectArea}
+              onNavigatePath={navigateToSeoPath}
+            />
+
+            {loadError ? (
+              <section id="flats" className="bg-[#F9F7FD] py-12">
+                <div className="mx-auto max-w-2xl px-4 text-center">
+                  <div className="rounded-2xl border border-red-200 bg-white p-8 shadow-xs">
+                    <h2 className="font-display text-lg font-bold text-[#140A29]">
+                      Unable to Load Rental Flats
+                    </h2>
+                    <p className="mt-1.5 text-sm text-[#544E66]">{loadError}</p>
+                    <button
+                      type="button"
+                      onClick={triggerPublicRefresh}
+                      className="mt-4 inline-flex h-10 items-center gap-2 rounded-xl bg-gradient-to-r from-[#7C2AE8] to-[#5F18C8] px-5 text-sm font-semibold text-white hover:from-[#6B1CD4] hover:to-[#4E11A8]"
+                    >
+                      <RefreshCw className="h-4 w-4" />
+                      <span>Try Again</span>
+                    </button>
+                  </div>
+                </div>
+              </section>
+            ) : loadingListings && allProperties.length === 0 ? (
+              <section id="flats" className="bg-[#F9F7FD] py-14">
+                <div className="mx-auto flex max-w-7xl flex-col items-center justify-center gap-3 px-4 text-center">
+                  <Loader2 className="h-7 w-7 animate-spin text-[#6B1CD4]" />
+                  <p className="text-sm font-medium text-[#544E66]">
+                    Loading verified Pune rental listings...
+                  </p>
+                </div>
+              </section>
+            ) : (
+              <PropertyGrid
+                allProperties={allProperties}
+                properties={filteredListings}
+                localities={dynamicLocalities}
+                filters={filters}
+                savedIds={savedIds}
+                onToggleSave={handleToggleSave}
+                onFilterChange={setFilters}
+                onResetFilters={() => setFilters(INITIAL_FILTERS)}
+                onViewDetails={handleOpenPropertyDetails}
+                onShare={(property) => setShareProperty(property)}
+              />
+            )}
+
+            <RoommateSection
+              allRoommates={allRoommates}
+              loading={loadingRoommates}
+              externalFilterPreset={roommateFilterPreset}
+              onViewDetails={handleOpenRoommateDetails}
+              onShareListing={(listing) => void handleShareRoommateListing(listing)}
+              onOpenPostRoommate={handleOpenPostRoommate}
+              onOpenMyRoommates={() => setMyRoommatesOpen(true)}
+            />
+
+            <BottomSections onOpenPostModal={() => setPostModalOpen(true)} />
+          </>
         )}
-
-        <RoommateSection
-          allRoommates={allRoommates}
-          loading={loadingRoommates}
-          externalFilterPreset={roommateFilterPreset}
-          onViewDetails={handleOpenRoommateDetails}
-          onShareListing={(listing) => void handleShareRoommateListing(listing)}
-          onOpenPostRoommate={handleOpenPostRoommate}
-          onOpenMyRoommates={() => setMyRoommatesOpen(true)}
-        />
-
-        <BottomSections onOpenPostModal={() => setPostModalOpen(true)} />
       </main>
 
       <Footer
@@ -667,6 +769,7 @@ function WithBrokerAppContent() {
         onOpenMyRoommates={() => setMyRoommatesOpen(true)}
         onOpenContactModal={() => setContactModalOpen(true)}
         onOpenAdmin={openAdminDashboard}
+        onNavigatePath={navigateToSeoPath}
       />
 
       <FloatingWhatsAppButton />
@@ -677,6 +780,9 @@ function WithBrokerAppContent() {
         onToggleSave={handleToggleSave}
         onClose={handleClosePropertyDetails}
         onShare={(property) => setShareProperty(property)}
+        relatedProperties={relatedSelectedProperties}
+        onSelectProperty={handleOpenPropertyDetails}
+        onNavigatePath={navigateToSeoPath}
       />
 
       <SharePropertyModal

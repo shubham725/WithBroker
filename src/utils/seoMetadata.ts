@@ -1,7 +1,15 @@
 import { WEBSITE_URL } from '../data/properties';
+import {
+  type SeoLandingMatch,
+  buildLocationSeoCopy,
+  extractPropertyCodeFromSlug,
+  extractRoommateCodeFromSlug,
+  findBestSeoAreaForProperty,
+  resolveSeoLandingRoute,
+} from '../data/seoCatalog';
 import type { PropertyListing } from '../types/property';
 import type { PublicRoommateListing } from '../types/roommate';
-import { formatINR } from './propertyLogic';
+import { formatDepositLabel, formatINR } from './propertyLogic';
 
 const PHOTO_PREFIX = 'fbphoto://';
 const VALID_PHOTO_ID_RE = /^[A-Za-z0-9_-]{4,128}$/;
@@ -10,6 +18,7 @@ export interface ParsedAppRoute {
   view: 'public' | 'admin' | 'owner-form';
   propertyId: string | null;
   roommateId: string | null;
+  seoPage: SeoLandingMatch | null;
   openPostModal: boolean;
   openPostRoommateModal?: boolean;
   openMyRoommatesModal?: boolean;
@@ -32,7 +41,7 @@ const KNOWN_PUBLIC_PATHS = new Set([
 
 /**
  * Parses the current browser path, search query, and hash into a typed SPA route,
- * flagging unknown 404 paths so the app can redirect gracefully instead of erroring.
+ * supporting Pune SEO location/category/guide pages, descriptive listing slugs, and 404 flags.
  */
 export function parseAppRoute(
   pathname: string,
@@ -49,6 +58,7 @@ export function parseAppRoute(
       view: 'admin',
       propertyId: null,
       roommateId: null,
+      seoPage: null,
       openPostModal: false,
       isUnknownRoute: false,
       originalPath: cleanPath,
@@ -66,6 +76,7 @@ export function parseAppRoute(
       view: 'owner-form',
       propertyId: null,
       roommateId: null,
+      seoPage: null,
       openPostModal: false,
       isUnknownRoute: false,
       originalPath: cleanPath,
@@ -77,6 +88,7 @@ export function parseAppRoute(
       view: 'public',
       propertyId: null,
       roommateId: null,
+      seoPage: null,
       openPostModal: true,
       isUnknownRoute: false,
       originalPath: cleanPath,
@@ -88,6 +100,7 @@ export function parseAppRoute(
       view: 'public',
       propertyId: null,
       roommateId: null,
+      seoPage: null,
       openPostModal: false,
       openPostRoommateModal: true,
       isUnknownRoute: false,
@@ -100,6 +113,7 @@ export function parseAppRoute(
       view: 'public',
       propertyId: null,
       roommateId: null,
+      seoPage: null,
       openPostModal: false,
       openMyRoommatesModal: true,
       isUnknownRoute: false,
@@ -109,36 +123,54 @@ export function parseAppRoute(
 
   const propertyMatch = /^\/property\/([^/?#]+)$/i.exec(cleanPath);
   if (propertyMatch?.[1]) {
-    let decodedId = propertyMatch[1];
+    let decodedSegment = propertyMatch[1];
     try {
-      decodedId = decodeURIComponent(propertyMatch[1]).trim();
+      decodedSegment = decodeURIComponent(propertyMatch[1]).trim();
     } catch {
-      decodedId = propertyMatch[1].trim();
+      decodedSegment = propertyMatch[1].trim();
     }
+    const extractedId = extractPropertyCodeFromSlug(decodedSegment);
     return {
       view: 'public',
-      propertyId: decodedId || null,
+      propertyId: extractedId || null,
       roommateId: null,
+      seoPage: null,
       openPostModal: false,
-      isUnknownRoute: !decodedId,
+      isUnknownRoute: !extractedId,
       originalPath: cleanPath,
     };
   }
 
   const roommateMatch = /^\/roommates?\/([^/?#]+)$/i.exec(cleanPath);
   if (roommateMatch?.[1]) {
-    let decodedCode = roommateMatch[1];
+    let decodedSegment = roommateMatch[1];
     try {
-      decodedCode = decodeURIComponent(roommateMatch[1]).trim();
+      decodedSegment = decodeURIComponent(roommateMatch[1]).trim();
     } catch {
-      decodedCode = roommateMatch[1].trim();
+      decodedSegment = roommateMatch[1].trim();
     }
+    const extractedCode = extractRoommateCodeFromSlug(decodedSegment);
     return {
       view: 'public',
       propertyId: null,
-      roommateId: decodedCode || null,
+      roommateId: extractedCode || null,
+      seoPage: null,
       openPostModal: false,
-      isUnknownRoute: !decodedCode,
+      isUnknownRoute: !extractedCode,
+      originalPath: cleanPath,
+    };
+  }
+
+  // Dedicated SEO Location, Category, Owner & Guide routes
+  const seoMatch = resolveSeoLandingRoute(cleanPath);
+  if (seoMatch) {
+    return {
+      view: 'public',
+      propertyId: null,
+      roommateId: null,
+      seoPage: seoMatch,
+      openPostModal: false,
+      isUnknownRoute: false,
       originalPath: cleanPath,
     };
   }
@@ -152,6 +184,7 @@ export function parseAppRoute(
       view: 'public',
       propertyId: null,
       roommateId: params.get('roommate')?.trim() || null,
+      seoPage: null,
       openPostModal: false,
       scrollToRoommates: true,
       isUnknownRoute: false,
@@ -164,19 +197,20 @@ export function parseAppRoute(
   if (KNOWN_PUBLIC_PATHS.has(lowerPath)) {
     return {
       view: 'public',
-      propertyId: queryFlat,
-      roommateId: queryRoommate,
+      propertyId: queryFlat ? extractPropertyCodeFromSlug(queryFlat) : null,
+      roommateId: queryRoommate ? extractRoommateCodeFromSlug(queryRoommate) : null,
+      seoPage: null,
       openPostModal: false,
       isUnknownRoute: false,
       originalPath: cleanPath,
     };
   }
 
-  // Any other unmatched path is a client-side 404 that should gracefully redirect to home
   return {
     view: 'public',
-    propertyId: queryFlat,
-    roommateId: queryRoommate,
+    propertyId: queryFlat ? extractPropertyCodeFromSlug(queryFlat) : null,
+    roommateId: queryRoommate ? extractRoommateCodeFromSlug(queryRoommate) : null,
+    seoPage: null,
     openPostModal: false,
     isUnknownRoute: true,
     originalPath: cleanPath,
@@ -218,27 +252,59 @@ export function resolveClientAbsoluteImageUrl(firstImage: string | undefined, or
   return `${cleanOrigin}/${raw}`;
 }
 
+function buildBreadcrumbList(items: Array<{ name: string; url: string }>): Record<string, unknown> {
+  return {
+    '@type': 'BreadcrumbList',
+    itemListElement: items.map((item, idx) => ({
+      '@type': 'ListItem',
+      position: idx + 1,
+      name: item.name,
+      item: item.url,
+    })),
+  };
+}
+
+function buildFaqPageSchema(
+  faqs: Array<{ question: string; answer: string }>
+): Record<string, unknown> {
+  return {
+    '@type': 'FAQPage',
+    mainEntity: faqs.map((faq) => ({
+      '@type': 'Question',
+      name: faq.question,
+      acceptedAnswer: {
+        '@type': 'Answer',
+        text: faq.answer,
+      },
+    })),
+  };
+}
+
 export function buildClientPageMetadata(
   property: PropertyListing | null,
   view: 'public' | 'admin' | 'owner-form',
   origin: string,
-  roommate: PublicRoommateListing | null = null
+  roommate: PublicRoommateListing | null = null,
+  seoPage: SeoLandingMatch | null = null
 ): PageMetaPayload {
   const cleanOrigin = (origin || WEBSITE_URL).replace(/\/+$/, '');
+  const defaultImage = `${cleanOrigin}/assets/properties/flat-1/photo-1.jpeg`;
 
   if (property) {
     const rentFormatted = formatINR(property.monthlyRent);
+    const depositText = formatDepositLabel(property.securityDeposit);
     const locationDisplay = property.locality.toLowerCase().includes('pune')
       ? property.locality
       : `${property.locality}, Pune`;
     const statusPrefix = property.availabilityLabel === 'Rented Out' ? '[Rented Out] ' : '';
     const title = `${statusPrefix}${property.title} – ${rentFormatted}/month | WithBroker`;
     const snippet = (property.shortDescription || property.fullDescription || '').trim();
-    const shortSnippet = snippet.length > 130 ? `${snippet.slice(0, 127).trim()}...` : snippet;
+    const shortSnippet = snippet.length > 110 ? `${snippet.slice(0, 107).trim()}...` : snippet;
     const description = [
-      `Rent: ${rentFormatted}/month`,
+      `Rent: ${rentFormatted}/mo`,
+      `Deposit: ${depositText}`,
       `Location: ${locationDisplay}`,
-      shortSnippet || `${property.furnishing} ${property.propertyType} listed on WithBroker.`,
+      shortSnippet || `${property.furnishing} ${property.propertyType} on WithBroker.`,
     ]
       .filter(Boolean)
       .join(' · ')
@@ -247,6 +313,20 @@ export function buildClientPageMetadata(
     const propertyCode = property.propertyCode || property.id;
     const canonicalUrl = `${cleanOrigin}/property/${encodeURIComponent(propertyCode)}`;
     const ogImage = resolveClientAbsoluteImageUrl(property.images[0], cleanOrigin);
+    const matchedArea = findBestSeoAreaForProperty(property);
+    const crumbItems = [
+      { name: 'Home', url: `${cleanOrigin}/` },
+      { name: 'Flats for Rent in Pune', url: `${cleanOrigin}/flats-for-rent-in-pune` },
+      ...(matchedArea
+        ? [
+            {
+              name: matchedArea.name,
+              url: `${cleanOrigin}/flats-for-rent-in-${matchedArea.slug}-pune`,
+            },
+          ]
+        : []),
+      { name: property.title, url: canonicalUrl },
+    ];
 
     return {
       title,
@@ -254,33 +334,38 @@ export function buildClientPageMetadata(
       ogTitle: title,
       ogDescription: description,
       ogImage,
-      ogImageAlt: property.title,
+      ogImageAlt: `${property.propertyType} ${property.furnishing.toLowerCase()} flat for rent in ${locationDisplay}`,
       ogUrl: canonicalUrl,
       ogType: 'website',
       canonicalUrl,
       jsonLd: {
         '@context': 'https://schema.org',
-        '@type': 'Apartment',
-        name: property.title,
-        description,
-        image: ogImage,
-        url: canonicalUrl,
-        address: {
-          '@type': 'PostalAddress',
-          streetAddress: property.locality,
-          addressLocality: 'Pune',
-          addressRegion: 'Maharashtra',
-          addressCountry: 'IN',
-        },
-        offers: {
-          '@type': 'Offer',
-          price: String(property.monthlyRent),
-          priceCurrency: 'INR',
-          availability:
-            property.availabilityLabel === 'Rented Out'
-              ? 'https://schema.org/OutOfStock'
-              : 'https://schema.org/InStock',
-        },
+        '@graph': [
+          {
+            '@type': 'Apartment',
+            name: property.title,
+            description,
+            image: ogImage,
+            url: canonicalUrl,
+            address: {
+              '@type': 'PostalAddress',
+              streetAddress: property.locality,
+              addressLocality: 'Pune',
+              addressRegion: 'Maharashtra',
+              addressCountry: 'IN',
+            },
+            offers: {
+              '@type': 'Offer',
+              price: String(property.monthlyRent),
+              priceCurrency: 'INR',
+              availability:
+                property.availabilityLabel === 'Rented Out'
+                  ? 'https://schema.org/OutOfStock'
+                  : 'https://schema.org/InStock',
+            },
+          },
+          buildBreadcrumbList(crumbItems),
+        ],
       },
     };
   }
@@ -294,9 +379,10 @@ export function buildClientPageMetadata(
     const fullLoc = [roommate.publicBuildingName, roommate.location].filter(Boolean).join(', ');
     const title = `${headline} – ${rentFormatted}/person | WithBroker`;
     const snippet = (roommate.description || '').trim();
-    const shortSnippet = snippet.length > 120 ? `${snippet.slice(0, 117).trim()}...` : snippet;
+    const shortSnippet = snippet.length > 110 ? `${snippet.slice(0, 107).trim()}...` : snippet;
     const description = [
       `Rent: ${rentFormatted}/person`,
+      `Deposit: ${formatINR(roommate.deposit)}`,
       `Location: ${fullLoc}`,
       shortSnippet || `${roommate.furnishing} ${roommate.roomType} roommate vacancy on WithBroker.`,
     ]
@@ -313,46 +399,178 @@ export function buildClientPageMetadata(
       ogTitle: title,
       ogDescription: description,
       ogImage,
-      ogImageAlt: `${headline} in ${roommate.location}`,
+      ogImageAlt: `${headline} in ${roommate.location}, Pune`,
       ogUrl: canonicalUrl,
       ogType: 'website',
       canonicalUrl,
       jsonLd: {
         '@context': 'https://schema.org',
-        '@type': 'Accommodation',
-        name: headline,
-        description,
-        image: ogImage,
-        url: canonicalUrl,
-        address: {
-          '@type': 'PostalAddress',
-          streetAddress: fullLoc,
-          addressLocality: 'Pune',
-          addressRegion: 'Maharashtra',
-          addressCountry: 'IN',
+        '@graph': [
+          {
+            '@type': 'Accommodation',
+            name: headline,
+            description,
+            image: ogImage,
+            url: canonicalUrl,
+            address: {
+              '@type': 'PostalAddress',
+              streetAddress: fullLoc,
+              addressLocality: 'Pune',
+              addressRegion: 'Maharashtra',
+              addressCountry: 'IN',
+            },
+            offers: {
+              '@type': 'Offer',
+              price: String(roommate.rent),
+              priceCurrency: 'INR',
+              availability: 'https://schema.org/InStock',
+            },
+          },
+          buildBreadcrumbList([
+            { name: 'Home', url: `${cleanOrigin}/` },
+            { name: 'Roommates in Pune', url: `${cleanOrigin}/roommates-in-pune` },
+            { name: headline, url: canonicalUrl },
+          ]),
+        ],
+      },
+    };
+  }
+
+  if (seoPage && view === 'public') {
+    const canonicalUrl = `${cleanOrigin}${seoPage.canonicalPath}`;
+
+    if (seoPage.type === 'location') {
+      const copy = buildLocationSeoCopy(seoPage.area, seoPage.variant);
+      const isRm = seoPage.variant === 'roommates' || seoPage.variant === 'shared-room';
+      return {
+        title: copy.title,
+        description: copy.description,
+        ogTitle: copy.title,
+        ogDescription: copy.description,
+        ogImage: defaultImage,
+        ogImageAlt: copy.h1,
+        ogUrl: canonicalUrl,
+        ogType: 'website',
+        canonicalUrl,
+        jsonLd: {
+          '@context': 'https://schema.org',
+          '@graph': [
+            {
+              '@type': 'CollectionPage',
+              name: copy.h1,
+              description: copy.description,
+              url: canonicalUrl,
+              inLanguage: 'en-IN',
+            },
+            buildBreadcrumbList([
+              { name: 'Home', url: `${cleanOrigin}/` },
+              {
+                name: isRm ? 'Roommates in Pune' : 'Flats for Rent in Pune',
+                url: `${cleanOrigin}${isRm ? '/roommates-in-pune' : '/flats-for-rent-in-pune'}`,
+              },
+              { name: seoPage.area.name, url: canonicalUrl },
+            ]),
+            ...(seoPage.area.faqs.length > 0 ? [buildFaqPageSchema(seoPage.area.faqs)] : []),
+          ],
         },
-        offers: {
-          '@type': 'Offer',
-          price: String(roommate.rent),
-          priceCurrency: 'INR',
-          availability: 'https://schema.org/InStock',
+      };
+    }
+
+    if (seoPage.type === 'category') {
+      const { category } = seoPage;
+      const pageSchemaType =
+        category.kind === 'owner' || category.kind === 'post-roommate'
+          ? 'WebPage'
+          : 'CollectionPage';
+      return {
+        title: category.title,
+        description: category.description,
+        ogTitle: category.title,
+        ogDescription: category.description,
+        ogImage: defaultImage,
+        ogImageAlt: category.h1,
+        ogUrl: canonicalUrl,
+        ogType: 'website',
+        canonicalUrl,
+        jsonLd: {
+          '@context': 'https://schema.org',
+          '@graph': [
+            {
+              '@type': pageSchemaType,
+              name: category.h1,
+              description: category.description,
+              url: canonicalUrl,
+              inLanguage: 'en-IN',
+            },
+            buildBreadcrumbList([
+              { name: 'Home', url: `${cleanOrigin}/` },
+              { name: category.h1, url: canonicalUrl },
+            ]),
+            ...(category.faqs.length > 0 ? [buildFaqPageSchema(category.faqs)] : []),
+          ],
         },
+      };
+    }
+
+    const { guide } = seoPage;
+    return {
+      title: guide.seoTitle,
+      description: guide.description,
+      ogTitle: guide.seoTitle,
+      ogDescription: guide.description,
+      ogImage: defaultImage,
+      ogImageAlt: guide.title,
+      ogUrl: canonicalUrl,
+      ogType: 'article',
+      canonicalUrl,
+      jsonLd: {
+        '@context': 'https://schema.org',
+        '@graph': [
+          {
+            '@type': 'Article',
+            headline: guide.title,
+            description: guide.description,
+            dateModified: guide.updatedAt,
+            datePublished: guide.updatedAt,
+            inLanguage: 'en-IN',
+            mainEntityOfPage: canonicalUrl,
+            image: defaultImage,
+            author: {
+              '@type': 'Organization',
+              name: 'WithBroker',
+              url: `${cleanOrigin}/`,
+            },
+            publisher: {
+              '@type': 'Organization',
+              name: 'WithBroker',
+              logo: {
+                '@type': 'ImageObject',
+                url: `${cleanOrigin}/assets/aistudio/withbroker-logo.png`,
+              },
+            },
+          },
+          buildBreadcrumbList([
+            { name: 'Home', url: `${cleanOrigin}/` },
+            { name: 'Pune Rental Guides', url: `${cleanOrigin}/flats-for-rent-in-pune` },
+            { name: guide.title, url: canonicalUrl },
+          ]),
+          ...(guide.faqs.length > 0 ? [buildFaqPageSchema(guide.faqs)] : []),
+        ],
       },
     };
   }
 
   if (view === 'owner-form') {
-    const title = 'Add Your Rental Property Free | WithBroker Pune';
+    const title = 'Add Your Rental Property Free in Pune | WithBroker';
     const description =
       'Flat owners in Pune can submit their 1RK, 1BHK, 2BHK, or 3BHK rental property for free on WithBroker — fast submission with no login required.';
     const url = `${cleanOrigin}/owner-add-property`;
-    const ogImage = `${cleanOrigin}/assets/properties/flat-1/photo-1.jpeg`;
     return {
       title,
       description,
       ogTitle: title,
       ogDescription: description,
-      ogImage,
+      ogImage: defaultImage,
       ogImageAlt: 'List your rental flat free on WithBroker Pune',
       ogUrl: url,
       ogType: 'website',
@@ -367,11 +585,10 @@ export function buildClientPageMetadata(
     };
   }
 
-  const defaultTitle = 'WithBroker — Rental Flats & Roommate Finder in Pune';
+  const defaultTitle = 'Flats for Rent in Pune | Rooms & Roommates | WithBroker';
   const defaultDesc =
-    'Verified rental flats & roommates for Pune rentals. Explore Broker-free 1RK, 1BHK, 2BHK & 3BHK options with direct owner contact & instant WhatsApp connect.';
+    'Find flats, rooms and roommates in Pune. Explore verified 1RK, 1BHK and 2BHK rental properties or post your available flat or room on WithBroker.';
   const defaultUrl = `${cleanOrigin}/`;
-  const defaultImage = `${cleanOrigin}/assets/properties/flat-1/photo-1.jpeg`;
 
   return {
     title: view === 'admin' ? 'Admin Console | WithBroker' : defaultTitle,
@@ -379,7 +596,7 @@ export function buildClientPageMetadata(
     ogTitle: defaultTitle,
     ogDescription: defaultDesc,
     ogImage: defaultImage,
-    ogImageAlt: 'WithBroker — Verified Rental Flats and Roommate Vacancies in Pune',
+    ogImageAlt: 'WithBroker — Verified Rental Flats, Rooms and Roommates in Pune',
     ogUrl: defaultUrl,
     ogType: 'website',
     canonicalUrl: defaultUrl,
@@ -396,14 +613,14 @@ export function buildClientPageMetadata(
           description: defaultDesc,
         },
         {
-          '@type': 'RealEstateAgent',
+          '@type': 'Organization',
           '@id': `${cleanOrigin}/#organization`,
           name: 'WithBroker',
+          slogan: 'RENT • SEARCH • CONNECT',
           url: defaultUrl,
           logo: `${cleanOrigin}/assets/aistudio/withbroker-logo.png`,
           image: defaultImage,
           telephone: '+91-9834626078',
-          priceRange: '₹2,500 - ₹50,000',
           areaServed: {
             '@type': 'City',
             name: 'Pune',
@@ -472,6 +689,11 @@ function upsertJsonLd(jsonLd: Record<string, unknown>): void {
   script.textContent = JSON.stringify(jsonLd);
 }
 
+export interface ApplyDocumentMetadataOptions {
+  shouldNoIndex?: boolean;
+  privateNoFollow?: boolean;
+}
+
 /**
  * Synchronizes document.title, robots directive, OpenGraph tags, Twitter Card tags,
  * canonical link, and Schema.org JSON-LD in the browser <head>.
@@ -479,7 +701,9 @@ function upsertJsonLd(jsonLd: Record<string, unknown>): void {
 export function applyClientDocumentMetadata(
   property: PropertyListing | null,
   view: 'public' | 'admin' | 'owner-form',
-  roommate: PublicRoommateListing | null = null
+  roommate: PublicRoommateListing | null = null,
+  seoPage: SeoLandingMatch | null = null,
+  options: ApplyDocumentMetadataOptions = {}
 ): void {
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
   const origin =
@@ -487,18 +711,19 @@ export function applyClientDocumentMetadata(
       ? window.location.origin
       : WEBSITE_URL;
 
-  const meta = buildClientPageMetadata(property, view, origin, roommate);
+  const meta = buildClientPageMetadata(property, view, origin, roommate, seoPage);
 
   document.title = meta.title;
   upsertCanonicalLink(meta.canonicalUrl);
   upsertMetaTag('name', 'description', meta.description);
-  upsertMetaTag(
-    'name',
-    'robots',
-    view === 'admin'
+
+  const robotsDirective =
+    view === 'admin' || options.privateNoFollow
       ? 'noindex, nofollow'
-      : 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1'
-  );
+      : options.shouldNoIndex
+        ? 'noindex, follow'
+        : 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1';
+  upsertMetaTag('name', 'robots', robotsDirective);
 
   upsertMetaTag('property', 'og:site_name', 'WithBroker');
   upsertMetaTag('property', 'og:type', meta.ogType);

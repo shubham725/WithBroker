@@ -1,5 +1,6 @@
 import React from 'react';
 import { ArrowRight } from 'lucide-react';
+import { PUNE_SEO_AREA_MAP } from '../data/seoCatalog';
 import { LocalityConfig, PropertyListing } from '../types/property';
 import { getLocalityListingCount, matchesLocality } from '../utils/propertyLogic';
 import { SafeImage } from './SafeImage';
@@ -9,6 +10,7 @@ interface ExploreAreasSectionProps {
   localities: LocalityConfig[];
   selectedLocation: string;
   onSelectLocation: (slug: string) => void;
+  onNavigatePath?: (path: string) => void;
 }
 
 export const ExploreAreasSection: React.FC<ExploreAreasSectionProps> = ({
@@ -16,6 +18,7 @@ export const ExploreAreasSection: React.FC<ExploreAreasSectionProps> = ({
   localities,
   selectedLocation,
   onSelectLocation,
+  onNavigatePath,
 }) => {
   if (localities.length === 0) {
     return null;
@@ -34,14 +37,18 @@ export const ExploreAreasSection: React.FC<ExploreAreasSectionProps> = ({
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onSelectLocation('all')}
+          <a
+            href="/flats-for-rent-in-pune"
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+              e.preventDefault();
+              onSelectLocation('all');
+            }}
             className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#6B1CD4] transition-colors hover:text-[#5412AD]"
           >
             <span className="tabular-nums">View All Areas ({allProperties.length})</span>
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
-          </button>
+          </a>
         </div>
 
         <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
@@ -50,11 +57,24 @@ export const ExploreAreasSection: React.FC<ExploreAreasSectionProps> = ({
             const totalInArea = allProperties.filter((p) => matchesLocality(p, loc)).length;
             const isSelected = selectedLocation === loc.slug;
             const displayName = loc.slug === 'other' ? 'Other Areas' : loc.name;
+            const hasSeoAreaPage = PUNE_SEO_AREA_MAP.has(loc.slug);
+            const areaHref = hasSeoAreaPage
+              ? `/flats-for-rent-in-${loc.slug}-pune`
+              : '/flats-for-rent-in-pune';
+
             return (
-              <button
+              <a
                 key={loc.id}
-                type="button"
-                onClick={() => onSelectLocation(loc.slug)}
+                href={areaHref}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  if (hasSeoAreaPage && onNavigatePath) {
+                    onNavigatePath(areaHref);
+                  } else {
+                    onSelectLocation(loc.slug);
+                  }
+                }}
                 className={`group flex items-center gap-3.5 rounded-xl border p-2.5 text-left transition-all duration-150 ${
                   isSelected
                     ? 'border-[#6B1CD4] bg-[#F5EEFF] shadow-[0_10px_24px_-14px_rgba(107,28,212,0.32)] ring-1 ring-[#6B1CD4]/25'
@@ -64,7 +84,9 @@ export const ExploreAreasSection: React.FC<ExploreAreasSectionProps> = ({
                 <div className="h-14 w-18 shrink-0 overflow-hidden rounded-lg bg-[#F1EBFC]">
                   <SafeImage
                     src={loc.image}
-                    alt={`${displayName} apartments`}
+                    alt={`Flats for rent in ${displayName}, Pune`}
+                    width={144}
+                    height={112}
                     className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                   />
                 </div>
@@ -78,7 +100,7 @@ export const ExploreAreasSection: React.FC<ExploreAreasSectionProps> = ({
                     {totalInArea > availCount ? ` · ${totalInArea - availCount} Rented` : ''}
                   </p>
                 </div>
-              </button>
+              </a>
             );
           })}
         </div>

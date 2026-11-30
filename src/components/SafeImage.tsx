@@ -7,6 +7,8 @@ interface SafeImageProps {
   alt: string;
   className?: string;
   eager?: boolean;
+  width?: number;
+  height?: number;
 }
 
 export const SafeImage: React.FC<SafeImageProps> = ({
@@ -14,6 +16,8 @@ export const SafeImage: React.FC<SafeImageProps> = ({
   alt,
   className = 'h-full w-full object-cover',
   eager = false,
+  width,
+  height,
 }) => {
   const isFirestorePhoto = Boolean(src && src.startsWith('fbphoto://'));
   const [resolvedSrc, setResolvedSrc] = useState<string>(isFirestorePhoto ? '' : src);
@@ -80,7 +84,11 @@ export const SafeImage: React.FC<SafeImageProps> = ({
     <img
       src={resolvedSrc}
       alt={alt}
+      width={width}
+      height={height}
       loading={eager ? 'eager' : 'lazy'}
+      decoding="async"
+      fetchPriority={eager ? 'high' : undefined}
       referrerPolicy="no-referrer"
       onError={() => setHasError(true)}
       className={className}

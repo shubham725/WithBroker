@@ -7,6 +7,7 @@ import {
   MapPin,
   Share2,
 } from 'lucide-react';
+import { buildSeoPropertyAltText } from '../data/seoCatalog';
 import { PropertyListing } from '../types/property';
 import {
   buildWhatsAppInquiryUrl,
@@ -37,8 +38,15 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
   const images = property.images.length > 0 ? property.images : [''];
   const currentImg = images[photoIdx] ?? images[0];
 
+  const propertySlugHref = `/property/${encodeURIComponent(property.propertyCode || property.id)}`;
   const pageUrl = getPublicPropertyShareUrl(property.propertyCode || property.id);
   const whatsAppUrl = buildWhatsAppInquiryUrl(property, pageUrl);
+
+  const handleOpenDetailsLink = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    onViewDetails(property);
+  };
 
   const handlePrevPhoto = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -76,22 +84,24 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
     >
       {/* Top Property Image Frame */}
       <div className="relative aspect-[16/10] w-full overflow-hidden bg-[#F1EBFC]">
-        <button
-          type="button"
-          onClick={() => onViewDetails(property)}
+        <a
+          href={propertySlugHref}
+          onClick={handleOpenDetailsLink}
           aria-label={`View photos and details for ${property.title} in ${property.locality}`}
           className="block h-full w-full text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6B1CD4]"
         >
           <SafeImage
             src={currentImg}
-            alt={`${property.title} in ${property.locality}`}
+            alt={buildSeoPropertyAltText(property, photoIdx)}
+            width={800}
+            height={500}
             className={`h-full w-full object-cover transition-transform duration-300 ${
               isRentedOut
                 ? 'grayscale-[35%] brightness-[0.82] group-hover:scale-[1.02]'
                 : 'group-hover:scale-[1.03]'
             }`}
           />
-        </button>
+        </a>
 
         {/* Rented Out Stamp Overlay */}
         {isRentedOut && (
@@ -177,15 +187,15 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
         </div>
 
         {/* Title */}
-        <button
-          type="button"
-          onClick={() => onViewDetails(property)}
-          className="mt-1.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6B1CD4]"
+        <a
+          href={propertySlugHref}
+          onClick={handleOpenDetailsLink}
+          className="mt-1.5 block text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6B1CD4]"
         >
           <h3 className="line-clamp-2 min-h-[2.6rem] font-display text-[15px] sm:text-base font-bold leading-snug text-[#140A29] transition-colors hover:text-[#6B1CD4]">
             {property.title}
           </h3>
-        </button>
+        </a>
 
         {/* Locality */}
         <p className="mt-1 flex items-center gap-1.5 text-xs text-[#544E66]">
@@ -224,14 +234,14 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
           </p>
         )}
 
-        <button
-          type="button"
+        <a
+          href={propertySlugHref}
           aria-label={`View details for ${property.title}`}
-          onClick={() => onViewDetails(property)}
+          onClick={handleOpenDetailsLink}
           className="mt-2 self-start text-xs font-semibold text-[#6B1CD4] hover:underline"
         >
           View {images.length} {images.length === 1 ? 'photo' : 'photos'} &amp; details →
-        </button>
+        </a>
 
         {/* Bottom Action Row */}
         <div className="mt-auto flex items-center gap-2 pt-4">
