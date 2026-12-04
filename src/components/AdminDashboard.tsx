@@ -5,8 +5,11 @@ import {
   Bell,
   Bot,
   Building2,
+  Calendar,
+  CalendarClock,
   Check,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Copy,
   Edit3,
@@ -18,13 +21,16 @@ import {
   Lock,
   LogOut,
   MapPin,
+  Menu,
   Phone,
   RefreshCw,
   Search,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
+  User,
   UserCheck,
   Users,
   X,
@@ -32,6 +38,11 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { WITHBROKER_LOGO_URL } from '../data/properties';
+import {
+  DEFAULT_CRM_SETTINGS,
+  loadAllCrmData,
+  type CrmFullDataset,
+} from '../lib/crmRepo';
 import {
   adminDeleteSubmission,
   adminEditSubmission,
@@ -42,6 +53,11 @@ import {
   markAllAdminNotificationsRead,
 } from '../lib/firestoreRepo';
 import {
+  ensureInitialRoommatesSeededByAdmin,
+  listAllAdminRoommatesAndReports,
+} from '../lib/roommateRepo';
+import type { CrmDatePreset, CrmDateRange, CrmNavSection } from '../types/crm';
+import {
   AdminDashboardStats,
   AdminNotification,
   AdminPropertyRecord,
@@ -50,18 +66,32 @@ import {
   SubmitterRole,
   WorkflowStatus,
 } from '../types/property';
+import type { RoommateListingRecord } from '../types/roommate';
+import { getAdminGreeting } from '../utils/crmDashboardStats';
+import { classifyTaskTiming, searchCrmEntities } from '../utils/crmLogic';
 import {
   buildOwnerContactWhatsAppUrl,
   formatDepositLabel,
   formatINR,
   getOwnerSubmissionShareUrl,
 } from '../utils/propertyLogic';
-import {
-  ensureInitialRoommatesSeededByAdmin,
-  listAllAdminRoommatesAndReports,
-} from '../lib/roommateRepo';
 import { AdminAiChatbot } from './AdminAiChatbot';
 import { AdminRoommatePanel } from './AdminRoommatePanel';
+import { CrmAdminSettings } from './crm/CrmAdminSettings';
+import { CrmAnalyticsSuite } from './crm/CrmAnalyticsSuite';
+import { CrmContactsAndOwners } from './crm/CrmContactsAndOwners';
+import { CrmDashboardOverview, type CrmQuickActionKind } from './crm/CrmDashboardOverview';
+import { CrmLeadsAndPipeline } from './crm/CrmLeadsAndPipeline';
+import {
+  CrmSidebar,
+  CrmSubNavBar,
+  getNavSectionTitle,
+  getWorkspaceForSection,
+  type CrmNavBadges,
+} from './crm/CrmNavigation';
+import { CrmOperations } from './crm/CrmOperations';
+import { CrmRequirementsAndMatching } from './crm/CrmRequirementsAndMatching';
+import { CrmUnifiedInbox } from './crm/CrmUnifiedInbox';
 import { SafeImage } from './SafeImage';
 import { WhatsAppIcon } from './WhatsAppButton';
 
@@ -90,6 +120,26 @@ const EMPTY_STATS: AdminDashboardStats = {
   brokerSubmissions: 0,
 };
 
+const EMPTY_CRM_DATASET: CrmFullDataset = {
+  leads: [],
+  contacts: [],
+  requirements: [],
+  publicEnquiries: [],
+  analyticsEvents: [],
+  tasks: [],
+  siteVisits: [],
+  deals: [],
+  expenses: [],
+  conversations: [],
+  messages: [],
+  templates: [],
+  campaigns: [],
+  automationRules: [],
+  automationRuns: [],
+  auditLogs: [],
+  settings: DEFAULT_CRM_SETTINGS,
+};
+
 function formatDateTime(iso: string): string {
   try {
     return new Date(iso).toLocaleString('en-IN', {
@@ -114,25 +164,52 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [stats, setStats] = useState<AdminDashboardStats>(EMPTY_STATS);
   const [notifications, setNotifications] = useState<Array<AdminNotification & { docId: string }>>([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [adminRoommates, setAdminRoommates] = useState<RoommateListingRecord[]>([]);
+  const [roommatePendingCount, setRoommatePendingCount] = useState(0);
+  const [roommateReportCount, setRoommateReportCount] = useState(0);
+
+  // CRM Dataset & Workspace Shell State
+  const [crmData, setCrmData] = useState<CrmFullDataset>(EMPTY_CRM_DATASET);
+  const [activeSection, setActiveSection] = useState<CrmNavSection>('dashboard');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [dateRange, setDateRange] = useState<CrmDateRange>({ preset: '30d' });
+  const [globalSearchInput, setGlobalSearchInput] = useState('');
+  const [debouncedGlobalSearch, setDebouncedGlobalSearch] = useState('');
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [searchBarVisible, setSearchBarVisible] = useState(false);
+  const [leadCreateSignal, setLeadCreateSignal] = useState(0);
+  const [reqCreateSignal, setReqCreateSignal] = useState(0);
+  const [opsModalSignal, setOpsModalSignal] = useState<{
+    kind: 'task' | 'visit' | 'deal';
+    ts: number;
+  } | null>(null);
+
+  // Property Management local state
   const [loading, setLoading] = useState(false);
   const [actionBusyId, setActionBusyId] = useState<number | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-
-  const [adminSection, setAdminSection] = useState<'properties' | 'roommates'>('properties');
-  const [roommatePendingCount, setRoommatePendingCount] = useState(0);
-  const [roommateReportCount, setRoommateReportCount] = useState(0);
   const [activeTab, setActiveTab] = useState<AdminTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [notifOpen, setNotifOpen] = useState(false);
 
-  // Modals
+  // Existing Property Modals
   const [viewingProperty, setViewingProperty] = useState<AdminPropertyRecord | null>(null);
   const [editingProperty, setEditingProperty] = useState<AdminPropertyRecord | null>(null);
   const [rejectTarget, setRejectTarget] = useState<AdminPropertyRecord | null>(null);
   const [rejectionReason, setRejectionReason] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<AdminPropertyRecord | null>(null);
   const [aiChatOpen, setAiChatOpen] = useState(false);
+
+  // Debounce global CRM search (200ms)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedGlobalSearch(globalSearchInput);
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [globalSearchInput]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -150,10 +227,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         ensureInitialCatalogSeededByAdmin(),
         ensureInitialRoommatesSeededByAdmin(),
       ]);
-      const [propData, notifData, rmData] = await Promise.all([
+      const [propData, notifData, rmData, loadedCrm] = await Promise.all([
         listAdminSubmissionsAndStats(),
         listAdminNotificationsFromFirestore(),
         listAllAdminRoommatesAndReports().catch(() => null),
+        loadAllCrmData().catch((err) => {
+          console.warn('CRM data load warning:', err);
+          return null;
+        }),
       ]);
 
       setProperties(propData.properties);
@@ -161,8 +242,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setNotifications(notifData.notifications);
       setUnreadCount(notifData.unreadCount);
       if (rmData) {
+        setAdminRoommates(rmData.listings);
         setRoommatePendingCount(rmData.stats.pending);
         setRoommateReportCount(rmData.stats.openReports);
+      }
+      if (loadedCrm) {
+        setCrmData(loadedCrm);
       }
     } catch (err: unknown) {
       setErrorBanner((err as Error)?.message || 'Unable to load dashboard data.');
@@ -176,6 +261,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       void fetchAdminData();
     }
   }, [fetchAdminData, isAdmin]);
+
+  const handleSelectSection = useCallback((section: CrmNavSection) => {
+    setActiveSection(section);
+    setNotifOpen(false);
+    setProfileMenuOpen(false);
+    setGlobalSearchOpen(false);
+    if (section === 'properties-all') setActiveTab('all');
+    if (section === 'properties-pending') setActiveTab('Pending');
+    if (section === 'properties-available') setActiveTab('Available');
+    if (section === 'properties-rented') setActiveTab('Rented');
+  }, []);
+
+  const handleDashboardQuickAction = useCallback(
+    (action: CrmQuickActionKind) => {
+      if (action === 'lead') {
+        handleSelectSection('leads-all');
+        setLeadCreateSignal((s) => s + 1);
+      } else if (action === 'property') {
+        setAiChatOpen(true);
+      } else if (action === 'followup') {
+        handleSelectSection('follow-ups');
+        setOpsModalSignal({ kind: 'task', ts: Date.now() });
+      } else if (action === 'deal') {
+        handleSelectSection('deals');
+        setOpsModalSignal({ kind: 'deal', ts: Date.now() });
+      }
+    },
+    [handleSelectSection]
+  );
 
   const handleStatusChange = async (
     property: AdminPropertyRecord,
@@ -314,6 +428,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
   }, [properties, activeTab, searchQuery]);
 
+  const navBadges: CrmNavBadges = useMemo(() => {
+    const newLeads = crmData.leads.filter((l) => l.stage === 'New Lead').length;
+    const newEnquiries = crmData.publicEnquiries.filter((e) => e.status === 'new').length;
+    const overdueTasks = crmData.tasks.filter((t) => classifyTaskTiming(t) === 'overdue').length;
+    const unreadInbox = crmData.conversations.reduce((acc, c) => acc + (c.unreadCount || 0), 0);
+    return {
+      pendingProperties: stats.pending,
+      pendingRoommates: roommatePendingCount + roommateReportCount,
+      newEnquiries,
+      newLeads,
+      overdueTasks,
+      unreadInbox,
+      unreadNotifications: unreadCount,
+    };
+  }, [crmData, stats.pending, roommatePendingCount, roommateReportCount, unreadCount]);
+
+  const globalSearchResults = useMemo(() => {
+    if (!debouncedGlobalSearch.trim()) return [];
+    return searchCrmEntities(
+      debouncedGlobalSearch,
+      {
+        leads: crmData.leads,
+        properties,
+        contacts: crmData.contacts,
+        deals: crmData.deals,
+        requirements: crmData.requirements,
+      },
+      12
+    );
+  }, [debouncedGlobalSearch, crmData, properties]);
+
   // Loading auth state
   if (authLoading) {
     return (
@@ -442,604 +587,1035 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     { key: 'Rented', label: 'Rented Properties', count: stats.rented },
   ];
 
+  const isPropertySection =
+    activeSection === 'properties-all' ||
+    activeSection === 'properties-pending' ||
+    activeSection === 'properties-available' ||
+    activeSection === 'properties-rented';
+
+  const adminEmail = user.email || 'admin@withbrokers.in';
+  const activeWorkspace = getWorkspaceForSection(activeSection);
+  const greetingText = getAdminGreeting();
+
   return (
-    <div className="min-h-screen bg-[#F9F8FC] text-[#090A14]">
-      {/* Top Admin Header */}
-      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#140A29] text-white">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
-          <div className="flex items-center gap-3">
-            <div className="rounded-lg bg-white px-2.5 py-1">
+    <div className="flex min-h-screen bg-[#FAF9FE] text-[#18122B] lg:h-screen lg:overflow-hidden">
+      {/* Deep Purple Collapsible Executive Sidebar — Clean 8 Workspaces */}
+      <CrmSidebar
+        activeSection={activeSection}
+        onSelectSection={handleSelectSection}
+        badges={navBadges}
+        collapsed={sidebarCollapsed}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+        adminEmail={adminEmail}
+        onOpenAiChat={() => setAiChatOpen(true)}
+        onBackToWebsite={onBackToWebsite}
+        onLogout={() => void logout()}
+      />
+
+      {/* Right Workspace Column */}
+      <div className="flex min-w-0 flex-1 flex-col lg:overflow-hidden">
+        {/* Clean Minimal White Header (Reference-Matched Desktop + Mobile) */}
+        <header className="sticky top-0 z-30 shrink-0 border-b border-[#ECE8F6] bg-white">
+          {/* Mobile Header Bar (< lg) */}
+          <div className="flex h-14 items-center justify-between px-4 lg:hidden">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open navigation menu"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#18122B] hover:bg-[#F5F3FB]"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSelectSection('dashboard')}
+              className="flex items-center gap-2"
+            >
               <img
                 src={WITHBROKER_LOGO_URL}
                 alt="WithBroker"
-                className="h-7 w-auto object-contain"
+                className="h-7 w-7 object-contain"
               />
-            </div>
-            <div className="hidden sm:block">
-              <p className="font-display text-sm font-bold leading-tight">Admin Management Console</p>
-              <p className="text-[11px] text-white/70">{user.email}</p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 sm:gap-3">
-            {/* AI Property Chatbot Launcher */}
-            <button
-              type="button"
-              data-testid="open-admin-ai-chatbot-btn"
-              onClick={() => setAiChatOpen(true)}
-              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#7C2AE8] to-[#9333EA] px-3 text-xs font-bold text-white shadow-sm ring-1 ring-white/20 transition-opacity hover:opacity-95 sm:px-3.5"
-            >
-              <Bot className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>AI Add Flat</span>
+              <span className="font-display text-base font-bold text-[#18122B]">WithBroker</span>
+              <span className="rounded-md bg-[#7C3AED] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                CRM
+              </span>
             </button>
 
-            {/* Notifications Bell */}
-            <div className="relative">
+            <button
+              type="button"
+              aria-label="Open notifications"
+              onClick={() => {
+                setNotifOpen((prev) => !prev);
+                setProfileMenuOpen(false);
+              }}
+              className="relative inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#18122B] hover:bg-[#F5F3FB]"
+            >
+              <Bell className="h-5 w-5" />
+              {unreadCount > 0 && (
+                <span className="absolute top-2 right-2 h-2 w-2 rounded-full bg-[#EF4444]" />
+              )}
+            </button>
+          </div>
+
+          {/* Desktop Header Bar (lg+) */}
+          <div className="hidden lg:flex h-20 items-center justify-between gap-4 px-6">
+            {/* Left Zone: Collapse Toggle + Greeting / Section Title */}
+            <div className="flex min-w-0 items-center gap-4">
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed((c) => !c)}
+                aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#18122B] transition-colors hover:bg-[#F5F3FB]"
+              >
+                <Menu className="h-5 w-5" />
+              </button>
+
+              <div className="min-w-0">
+                <h1 className="truncate font-display text-xl font-bold text-[#18122B] leading-tight">
+                  {activeSection === 'dashboard' ? greetingText : getNavSectionTitle(activeSection)}
+                </h1>
+                <p className="mt-0.5 truncate text-xs text-[#645E78]">
+                  {activeSection === 'dashboard'
+                    ? 'Manage leads, properties and rentals easily.'
+                    : `${activeWorkspace.label} · WithBroker Pune Rental CRM`}
+                </p>
+              </div>
+            </div>
+
+            {/* Right Zone: Date Filter + WhatsApp + Telegram + Bell + Admin Avatar */}
+            <div className="flex shrink-0 items-center gap-2.5">
+              {/* Date Range Selector */}
+              <div className="relative flex items-center">
+                <Calendar
+                  className="pointer-events-none absolute left-3 h-4 w-4 text-[#645E78]"
+                  aria-hidden="true"
+                />
+                <select
+                  aria-label="Dashboard date range"
+                  value={dateRange.preset === 'custom' ? '30d' : dateRange.preset}
+                  onChange={(e) => setDateRange({ preset: e.target.value as CrmDatePreset })}
+                  className="h-10 appearance-none rounded-xl border border-[#ECE8F6] bg-[#FAF9FE] pl-9 pr-8 text-xs font-semibold text-[#18122B] transition-colors hover:border-[#D5CCF0] focus:border-[#7C3AED] focus:bg-white focus:outline-none"
+                >
+                  <option value="today">Today</option>
+                  <option value="yesterday">Yesterday</option>
+                  <option value="7d">Last 7 Days</option>
+                  <option value="30d">Last 30 Days</option>
+                  <option value="this_month">This Month</option>
+                  <option value="last_month">Last Month</option>
+                  <option value="all">All Time</option>
+                </select>
+                <ChevronDown
+                  className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-[#645E78]"
+                  aria-hidden="true"
+                />
+              </div>
+
+              {/* Direct WhatsApp CRM Quick Access */}
+              <button
+                type="button"
+                onClick={() => handleSelectSection('channel-whatsapp')}
+                aria-label="Open WhatsApp Enquiries"
+                title="WhatsApp Enquiries"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#ECE8F6] bg-white transition-colors hover:border-[#22C55E]/50 hover:bg-[#F0FDF4]"
+              >
+                <span className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-[#22C55E] text-white">
+                  <WhatsAppIcon className="h-4 w-4 text-white" />
+                </span>
+              </button>
+
+              {/* Direct Telegram CRM Quick Access */}
+              <button
+                type="button"
+                onClick={() => handleSelectSection('channel-telegram')}
+                aria-label="Open Telegram Enquiries"
+                title="Telegram Enquiries"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#ECE8F6] bg-white transition-colors hover:border-[#229ED9]/50 hover:bg-[#F0F9FF]"
+              >
+                <span className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-[#229ED9] text-white">
+                  <Send className="h-3.5 w-3.5" />
+                </span>
+              </button>
+
+              {/* Notification Bell */}
               <button
                 type="button"
                 aria-label="Open notifications"
-                onClick={() => setNotifOpen((prev) => !prev)}
-                className="relative inline-flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-white/8 text-white transition-colors hover:bg-white/15"
+                title="Notifications"
+                onClick={() => {
+                  setNotifOpen((prev) => !prev);
+                  setProfileMenuOpen(false);
+                }}
+                className="relative inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#ECE8F6] bg-white text-[#18122B] transition-colors hover:border-[#7C3AED]/40 hover:text-[#7C3AED]"
               >
                 <Bell className="h-4 w-4" />
                 {unreadCount > 0 && (
-                  <span className="absolute -top-1 -right-1 inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#DC2626] px-1 text-[10px] font-bold text-white tabular-nums">
-                    {unreadCount > 99 ? '99+' : unreadCount}
-                  </span>
+                  <span className="absolute top-2 right-2 h-2 w-2 rounded-full bg-[#EF4444]" />
                 )}
               </button>
 
-              {notifOpen && (
-                <div className="absolute right-0 mt-2 w-80 sm:w-96 overflow-hidden rounded-2xl border border-[#090A14]/12 bg-white text-[#090A14] shadow-2xl">
-                  <div className="flex items-center justify-between border-b border-[#090A14]/8 px-4 py-3">
-                    <span className="font-display text-sm font-bold">Notifications</span>
-                    {unreadCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => void handleMarkAllRead()}
-                        className="text-xs font-semibold text-[#6B1CD4] hover:underline"
-                      >
-                        Mark all read
-                      </button>
-                    )}
-                  </div>
-                  <div className="max-h-80 overflow-y-auto divide-y divide-[#090A14]/6">
-                    {notifications.length === 0 ? (
-                      <p className="p-5 text-center text-xs text-[#656275]">
-                        No notifications yet. New submissions and status updates will appear here.
-                      </p>
-                    ) : (
-                      notifications.map((notif) => (
-                        <div
-                          key={notif.id}
-                          className={`px-4 py-3 ${notif.isRead ? 'bg-white' : 'bg-[#F5EFFD]/55'}`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <p className="text-xs font-bold text-[#090A14]">{notif.title}</p>
-                            {!notif.isRead && (
-                              <span className="h-2 w-2 shrink-0 rounded-full bg-[#6B1CD4]" />
-                            )}
-                          </div>
-                          <p className="mt-0.5 text-xs text-[#524F61]">{notif.message}</p>
-                          <p className="mt-1 text-[10px] text-[#656275]">
-                            {formatDateTime(notif.createdAt)}
-                          </p>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => void fetchAdminData()}
-              aria-label="Refresh dashboard"
-              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/8 px-3 text-xs font-semibold text-white transition-colors hover:bg-white/15"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span className="hidden md:inline">Refresh</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onBackToWebsite}
-              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#7C2AE8] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#6B1CD4]"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              <span>Public Website</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void logout()}
-              aria-label="Sign out"
-              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/8 px-3 text-xs font-semibold text-white/90 transition-colors hover:bg-red-600/85 hover:text-white"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Sign Out</span>
-            </button>
-          </div>
-        </div>
-      </header>
-
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
-        {toastMessage && (
-          <div
-            role="status"
-            className="mb-4 flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800"
-          >
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-              <span>{toastMessage}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setToastMessage(null)}
-              className="text-emerald-700 hover:text-emerald-950"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        )}
-
-        {errorBanner && (
-          <div
-            role="alert"
-            className="mb-4 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700"
-          >
-            <span>{errorBanner}</span>
-            <button type="button" onClick={() => setErrorBanner(null)}>
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        )}
-
-        {/* Admin Service Module Switcher: Rental Properties vs Roommate Management */}
-        <nav
-          aria-label="Admin sections"
-          className="mb-5 flex flex-wrap items-center gap-2 rounded-2xl border border-[#090A14]/10 bg-white p-2 shadow-2xs"
-        >
-          <button
-            type="button"
-            data-testid="admin-nav-properties"
-            onClick={() => setAdminSection('properties')}
-            className={`inline-flex h-10 items-center gap-2 rounded-xl px-4 text-xs sm:text-sm font-bold transition-colors ${
-              adminSection === 'properties'
-                ? 'bg-[#6B1CD4] text-white shadow-xs'
-                : 'text-[#524F61] hover:bg-[#F5EFFD] hover:text-[#6B1CD4]'
-            }`}
-          >
-            <Building2 className="h-4 w-4" aria-hidden="true" />
-            <span>Rental Properties</span>
-            {stats.pending > 0 && (
-              <span
-                className={`rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
-                  adminSection === 'properties'
-                    ? 'bg-white/20 text-white'
-                    : 'bg-amber-100 text-amber-800'
-                }`}
-              >
-                {stats.pending} pending
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            data-testid="admin-nav-roommates"
-            onClick={() => setAdminSection('roommates')}
-            className={`inline-flex h-10 items-center gap-2 rounded-xl px-4 text-xs sm:text-sm font-bold transition-colors ${
-              adminSection === 'roommates'
-                ? 'bg-[#6B1CD4] text-white shadow-xs'
-                : 'text-[#524F61] hover:bg-[#F5EFFD] hover:text-[#6B1CD4]'
-            }`}
-          >
-            <Users className="h-4 w-4" aria-hidden="true" />
-            <span>Roommate Management</span>
-            {roommatePendingCount > 0 && (
-              <span
-                className={`rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
-                  adminSection === 'roommates'
-                    ? 'bg-white/20 text-white'
-                    : 'bg-amber-100 text-amber-800'
-                }`}
-              >
-                {roommatePendingCount} pending
-              </span>
-            )}
-            {roommateReportCount > 0 && (
-              <span className="rounded-md bg-red-600 px-1.5 py-0.5 text-[11px] font-bold text-white tabular-nums">
-                {roommateReportCount} report{roommateReportCount === 1 ? '' : 's'}
-              </span>
-            )}
-          </button>
-        </nav>
-
-        {adminSection === 'roommates' ? (
-          <AdminRoommatePanel
-            onDataChanged={() => {
-              onDataChanged();
-              void fetchAdminData();
-            }}
-            onStatsUpdated={(pending, reports) => {
-              setRoommatePendingCount(pending);
-              setRoommateReportCount(reports);
-            }}
-          />
-        ) : (
-          <>
-        {/* AI Property Chatbot Quick Launch Banner */}
-        <section
-          aria-label="AI Property Assistant"
-          className="mb-4 flex flex-col gap-3 rounded-2xl border border-[#7C2AE8]/25 bg-gradient-to-r from-[#140A29] to-[#2B1257] p-4 text-white shadow-sm sm:flex-row sm:items-center sm:justify-between"
-        >
-          <div className="flex items-start gap-3">
-            <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#7C2AE8] text-white">
-              <Sparkles className="h-5 w-5" aria-hidden="true" />
-            </span>
-            <div className="min-w-0">
-              <p className="font-display text-sm font-bold leading-snug">
-                Add New Flat Instantly with AI Chatbot
-              </p>
-              <p className="mt-0.5 text-xs text-white/75">
-                Paste any flat details or WhatsApp message + upload photos — AI extracts all fields and adds the flat straight to your property list.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setAiChatOpen(true)}
-            className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-xl bg-white px-4 text-xs font-bold text-[#140A29] transition-colors hover:bg-[#F5EFFD]"
-          >
-            <Bot className="h-4 w-4 text-[#6B1CD4]" aria-hidden="true" />
-            <span>Open AI Chatbot</span>
-          </button>
-        </section>
-
-        {/* Direct Owner Form Link Strip (1-tap Copy or WhatsApp to Flat Owners) */}
-        {(() => {
-          const ownerFormUrl = getOwnerSubmissionShareUrl();
-          const ownerShareMsg = encodeURIComponent(
-            `Hello! You can directly add your rental flat on WithBroker using this Owner Form link (free, fast, no login needed):\n\n${ownerFormUrl}\n\nOnce you submit, we will verify and list it for tenants.`
-          );
-          const handleCopyOwnerLink = async () => {
-            try {
-              await navigator.clipboard.writeText(ownerFormUrl);
-              showToast('Direct Owner Form link copied! Share it with flat owners on WhatsApp.');
-            } catch {
-              showToast(`Owner link: ${ownerFormUrl}`);
-            }
-          };
-
-          return (
-            <section
-              aria-label="Direct owner submission link"
-              className="mb-5 flex flex-col gap-3 rounded-2xl border border-[#6B1CD4]/20 bg-[#F5EFFD]/60 p-4 sm:flex-row sm:items-center sm:justify-between"
-            >
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-[#6B1CD4]">
-                  <Link2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>Special Direct Owner Form Link</span>
-                </div>
-                <p className="mt-0.5 truncate text-xs font-medium text-[#524F61]">
-                  {ownerFormUrl}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {/* Admin Avatar Dropdown (Houses Search, AI Add Flat, Refresh, Public Site, Sign Out) */}
+              <div className="relative">
                 <button
                   type="button"
-                  onClick={() => void handleCopyOwnerLink()}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#6B1CD4] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#5412AD]"
+                  aria-label="Open admin account menu"
+                  onClick={() => {
+                    setProfileMenuOpen((prev) => !prev);
+                    setNotifOpen(false);
+                  }}
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[#6D28D9] font-display text-sm font-bold text-white shadow-xs transition-colors hover:bg-[#5B21B6]"
                 >
-                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Copy Owner Link</span>
+                  A
                 </button>
-                <a
-                  href={`https://wa.me/?text=${ownerShareMsg}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#16A34A] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#15803D]"
-                >
-                  <WhatsAppIcon className="h-3.5 w-3.5 text-white" />
-                  <span>Share to Owner</span>
-                </a>
-                <a
-                  href={ownerFormUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex h-9 items-center gap-1 rounded-xl border border-[#090A14]/12 bg-white px-3 text-xs font-semibold text-[#090A14] transition-colors hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
-                >
-                  <span>Preview</span>
-                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                </a>
-              </div>
-            </section>
-          );
-        })()}
 
-        {/* 8 KPI Metric Cards */}
-        <section aria-label="Property portfolio summary">
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:gap-4">
-            {statCards.map(({ label, value, icon: Icon, tone }) => (
-              <div
-                key={label}
-                className="flex items-center justify-between rounded-2xl border border-[#090A14]/8 bg-white p-4 shadow-2xs"
-              >
-                <div className="min-w-0">
-                  <p className="truncate text-xs font-medium text-[#656275]">{label}</p>
-                  <p className="mt-1 font-display text-2xl font-bold text-[#090A14] tabular-nums">
-                    {value}
-                  </p>
-                </div>
-                <span className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${tone}`}>
-                  <Icon className="h-5 w-5" aria-hidden="true" />
-                </span>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* Tabs & Search Controls */}
-        <section className="mt-6 rounded-2xl border border-[#090A14]/8 bg-white p-4 sm:p-5 shadow-2xs">
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <div role="tablist" aria-label="Property workflow tabs" className="flex flex-wrap gap-2">
-              {tabs.map((tab) => {
-                const isActive = activeTab === tab.key;
-                return (
-                  <button
-                    key={tab.key}
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    onClick={() => setActiveTab(tab.key)}
-                    className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold transition-colors ${
-                      isActive
-                        ? 'bg-[#6B1CD4] text-white shadow-xs'
-                        : 'bg-[#F5F3FA] text-[#524F61] hover:bg-[#EDE6FA] hover:text-[#6B1CD4]'
-                    }`}
-                  >
-                    <span>{tab.label}</span>
-                    <span
-                      className={`rounded-md px-1.5 py-0.5 text-[11px] tabular-nums ${
-                        isActive ? 'bg-white/20 text-white' : 'bg-white text-[#090A14]'
-                      }`}
-                    >
-                      {tab.count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="relative w-full lg:w-72">
-              <Search
-                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#656275]"
-                aria-hidden="true"
-              />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search ID, locality, owner, mobile..."
-                className="h-10 w-full rounded-xl border border-[#090A14]/12 bg-[#F9F8FC] pl-9 pr-3 text-xs font-medium text-[#090A14] focus:border-[#6B1CD4] focus:bg-white focus:outline-none"
-              />
-            </div>
-          </div>
-
-          {/* Property Management List */}
-          <div className="mt-5 space-y-3.5">
-            {loading && properties.length === 0 ? (
-              <div className="flex items-center justify-center py-14 text-sm text-[#656275]">
-                <Loader2 className="mr-2 h-5 w-5 animate-spin text-[#6B1CD4]" />
-                Loading properties from database...
-              </div>
-            ) : filteredProperties.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-[#090A14]/15 bg-[#F9F8FC] px-6 py-12 text-center">
-                <p className="font-display text-base font-bold text-[#090A14]">
-                  No properties in this view
-                </p>
-                <p className="mt-1 text-xs text-[#656275]">
-                  Switch tabs or clear your search query to view other listings.
-                </p>
-              </div>
-            ) : (
-              filteredProperties.map((prop) => {
-                const isBusy = actionBusyId === prop.dbId;
-                const ownerWaUrl = buildOwnerContactWhatsAppUrl({
-                  ownerPhone: prop.submitterWhatsapp || prop.submitterMobile,
-                  ownerName: prop.submitterName,
-                  propertyCode: prop.propertyCode,
-                  title: prop.title,
-                  status: prop.workflowStatus,
-                });
-
-                return (
-                  <article
-                    key={prop.dbId}
-                    data-testid={`admin-property-row-${prop.propertyCode}`}
-                    className="flex flex-col gap-4 rounded-2xl border border-[#090A14]/10 bg-[#FCFBFE] p-4 transition-colors hover:border-[#6B1CD4]/30 lg:flex-row lg:items-center"
-                  >
-                    {/* Thumbnail */}
-                    <div className="relative h-36 w-full shrink-0 overflow-hidden rounded-xl bg-[#EFEBF9] lg:h-28 lg:w-40">
-                      <SafeImage
-                        src={prop.images[0] ?? ''}
-                        alt={prop.title}
-                        className="h-full w-full object-cover"
-                      />
-                      <span className="absolute top-2 left-2 rounded-md bg-[#140A29]/85 px-2 py-0.5 text-[11px] font-bold text-white tabular-nums">
-                        {prop.propertyCode}
-                      </span>
-                      <span className="absolute right-2 bottom-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums">
-                        {prop.images.length} photo{prop.images.length === 1 ? '' : 's'}
-                      </span>
+                {profileMenuOpen && (
+                  <div className="absolute right-0 mt-2 w-60 overflow-hidden rounded-2xl border border-[#ECE8F6] bg-white py-1.5 text-[#18122B] shadow-xl">
+                    <div className="border-b border-[#F2EFFA] px-4 py-2.5">
+                      <p className="text-xs font-bold text-[#18122B]">Owner Admin</p>
+                      <p className="truncate text-[11px] text-[#645E78]">{adminEmail}</p>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        setSearchBarVisible((v) => !v);
+                      }}
+                      className="flex w-full items-center gap-2.5 px-4 py-2 text-left text-xs font-medium hover:bg-[#FAF9FE]"
+                    >
+                      <Search className="h-3.5 w-3.5 text-[#7C3AED]" />
+                      <span>Search CRM</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="open-admin-ai-chatbot-btn"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        setAiChatOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 px-4 py-2 text-left text-xs font-medium hover:bg-[#FAF9FE]"
+                    >
+                      <Bot className="h-3.5 w-3.5 text-[#7C3AED]" />
+                      <span>AI Add Property Flat</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        void fetchAdminData();
+                      }}
+                      className="flex w-full items-center gap-2.5 px-4 py-2 text-left text-xs font-medium hover:bg-[#FAF9FE]"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 text-[#7C3AED] ${loading ? 'animate-spin' : ''}`} />
+                      <span>Refresh Data</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        onBackToWebsite();
+                      }}
+                      className="flex w-full items-center gap-2.5 px-4 py-2 text-left text-xs font-medium hover:bg-[#FAF9FE]"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5 text-[#7C3AED]" />
+                      <span>View Public Website</span>
+                    </button>
+                    <div className="my-1 border-t border-[#F2EFFA]" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        void logout();
+                      }}
+                      className="flex w-full items-center gap-2.5 px-4 py-2 text-left text-xs font-semibold text-red-600 hover:bg-red-50"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                      <span>Sign Out</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
 
-                    {/* Core Property Info */}
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${STATUS_BADGE_MAP[prop.workflowStatus]}`}
-                        >
-                          {prop.workflowStatus}
-                        </span>
-                        <span className="rounded-md bg-[#F5EFFD] px-2 py-0.5 text-[11px] font-bold text-[#6B1CD4]">
-                          {prop.propertyType}
-                        </span>
-                        <span className="rounded-md bg-white px-2 py-0.5 text-[11px] font-semibold text-[#524F61] ring-1 ring-[#090A14]/10">
-                          {prop.submitterRole}
-                        </span>
-                        <span className="text-[11px] text-[#656275]">
-                          Submitted: {formatDateTime(prop.submittedAt)}
-                        </span>
+          {/* Notifications Popover (Shared Desktop + Mobile) */}
+          {notifOpen && (
+            <div className="absolute right-4 sm:right-6 top-14 lg:top-20 z-40 mt-1 w-80 sm:w-96 overflow-hidden rounded-2xl border border-[#ECE8F6] bg-white text-[#18122B] shadow-xl">
+              <div className="flex items-center justify-between border-b border-[#F2EFFA] px-4 py-3">
+                <span className="font-display text-sm font-bold">Notifications</span>
+                <div className="flex items-center gap-3">
+                  {unreadCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleMarkAllRead()}
+                      className="text-xs font-semibold text-[#7C3AED] hover:underline"
+                    >
+                      Mark all read
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleSelectSection('notifications')}
+                    className="text-xs font-medium text-[#645E78] hover:text-[#7C3AED]"
+                  >
+                    View all
+                  </button>
+                </div>
+              </div>
+              <div className="max-h-80 overflow-y-auto divide-y divide-[#F2EFFA]">
+                {notifications.length === 0 ? (
+                  <p className="p-5 text-center text-xs text-[#645E78]">
+                    No notifications yet. New submissions and enquiries will appear here.
+                  </p>
+                ) : (
+                  notifications.slice(0, 12).map((notif) => (
+                    <div
+                      key={notif.id}
+                      className={`px-4 py-3 ${notif.isRead ? 'bg-white' : 'bg-[#FAF7FF]'}`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-semibold text-[#18122B]">{notif.title}</p>
+                        {!notif.isRead && (
+                          <span className="text-[10px] font-semibold text-[#7C3AED]">New</span>
+                        )}
                       </div>
+                      <p className="mt-0.5 text-xs text-[#645E78]">{notif.message}</p>
+                      <p className="mt-1 text-[10px] text-[#8B849E] tabular-nums">
+                        {formatDateTime(notif.createdAt)}
+                      </p>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
 
-                      <h3 className="truncate font-display text-base font-bold text-[#090A14]">
-                        {prop.title}
-                      </h3>
+          {/* Expandable Global CRM Search Strip (On-demand via Account Menu) */}
+          {searchBarVisible && (
+            <div className="border-t border-[#F2EFFA] bg-[#FAF9FE] px-4 py-2.5 sm:px-6">
+              <div className="relative mx-auto max-w-2xl">
+                <Search
+                  className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#8B849E]"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  autoFocus
+                  value={globalSearchInput}
+                  onFocus={() => setGlobalSearchOpen(true)}
+                  onChange={(e) => {
+                    setGlobalSearchInput(e.target.value);
+                    setGlobalSearchOpen(true);
+                  }}
+                  placeholder="Search leads, phone, WB-ID, Pune area, contacts, deals..."
+                  className="h-10 w-full rounded-xl border border-[#ECE8F6] bg-white pl-10 pr-10 text-xs text-[#18122B] placeholder:text-[#8B849E] focus:border-[#7C3AED] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  aria-label="Close global search"
+                  onClick={() => {
+                    setGlobalSearchInput('');
+                    setGlobalSearchOpen(false);
+                    setSearchBarVisible(false);
+                  }}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#645E78] hover:text-[#18122B]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
 
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-[#524F61]">
-                        <span className="inline-flex items-center gap-1.5 min-w-0">
-                          <MapPin className="h-3.5 w-3.5 shrink-0 text-[#6B1CD4]" />
-                          <span className="truncate">
-                            {prop.locality}
-                            {prop.societyName ? ` · ${prop.societyName}` : ''}
-                          </span>
-                        </span>
+                {globalSearchOpen && debouncedGlobalSearch.trim().length > 0 && (
+                  <div className="absolute left-0 right-0 z-40 mt-2 max-h-80 overflow-y-auto rounded-2xl border border-[#ECE8F6] bg-white text-[#18122B] shadow-xl">
+                    <div className="flex items-center justify-between border-b border-[#F2EFFA] px-4 py-2 text-[11px] font-semibold text-[#645E78]">
+                      <span>Search Results ({globalSearchResults.length})</span>
+                      <button
+                        type="button"
+                        onClick={() => setGlobalSearchOpen(false)}
+                        className="text-[#7C3AED] hover:underline"
+                      >
+                        Close
+                      </button>
+                    </div>
+                    {globalSearchResults.length === 0 ? (
+                      <p className="p-4 text-center text-xs text-[#645E78]">
+                        No matching leads, properties, contacts, requirements, or deals found.
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-[#F2EFFA]">
+                        {globalSearchResults.map((res) => (
+                          <button
+                            key={`${res.kind}-${res.id}`}
+                            type="button"
+                            onClick={() => {
+                              setGlobalSearchOpen(false);
+                              setGlobalSearchInput('');
+                              setSearchBarVisible(false);
+                              if (res.kind === 'lead') handleSelectSection('leads-all');
+                              else if (res.kind === 'property') {
+                                const matched = properties.find((p) => p.id === res.id);
+                                handleSelectSection('properties-all');
+                                if (matched) setViewingProperty(matched);
+                              } else if (res.kind === 'contact') handleSelectSection('contacts');
+                              else if (res.kind === 'deal') handleSelectSection('deals');
+                              else handleSelectSection('requirements');
+                            }}
+                            className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left hover:bg-[#FAF9FE]"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-semibold text-[#18122B]">{res.title}</p>
+                              <p className="truncate text-[11px] text-[#645E78]">{res.subtitle}</p>
+                            </div>
+                            <span className="shrink-0 text-[11px] font-semibold text-[#7C3AED]">
+                              {res.badge}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </header>
+
+        {/* Contextual Horizontal Sub-Navigation Bar (Auto-hidden on single-view Dashboard) */}
+        <CrmSubNavBar
+          activeSection={activeSection}
+          onSelectSection={handleSelectSection}
+          badges={navBadges}
+        />
+
+        {/* Independently Scrollable Workspace Viewport */}
+        <main className="min-w-0 flex-1 px-4 py-4 pb-24 sm:px-6 sm:py-6 lg:overflow-y-auto lg:pb-8">
+          <div className="mx-auto max-w-[1360px]">
+            {/* Mobile Greeting Header (Matches Attached Mobile Reference) */}
+            <div className="mb-4 flex items-center justify-between gap-2 lg:hidden">
+              <div className="min-w-0">
+                <h1 className="truncate font-display text-lg font-bold text-[#18122B]">
+                  {activeSection === 'dashboard' ? greetingText : getNavSectionTitle(activeSection)}
+                </h1>
+                <p className="text-xs text-[#645E78]">
+                  {activeSection === 'dashboard'
+                    ? 'Manage your business on the go.'
+                    : activeWorkspace.label}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleSelectSection('channel-whatsapp')}
+                  aria-label="Open WhatsApp Enquiries"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#22C55E] text-white"
+                >
+                  <WhatsAppIcon className="h-4 w-4 text-white" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectSection('channel-telegram')}
+                  aria-label="Open Telegram Enquiries"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#229ED9] text-white"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {toastMessage && (
+              <div
+                role="status"
+                className="mb-4 flex items-center justify-between rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800"
+              >
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  <span>{toastMessage}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setToastMessage(null)}
+                  className="text-emerald-700 hover:text-emerald-950"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+
+            {errorBanner && (
+              <div
+                role="alert"
+                className="mb-4 flex items-center justify-between rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700"
+              >
+                <span>{errorBanner}</span>
+                <button type="button" onClick={() => setErrorBanner(null)}>
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+
+            {/* 1. OVERVIEW: Executive Dashboard, Live Activity, Business Performance */}
+            {(activeSection === 'dashboard' ||
+              activeSection === 'live-activity' ||
+              activeSection === 'performance') && (
+              <CrmDashboardOverview
+                mode={activeSection}
+                crm={crmData}
+                properties={properties}
+                roommateCount={adminRoommates.length}
+                pendingRoommateCount={roommatePendingCount}
+                dateRange={dateRange}
+                onChangeDateRange={setDateRange}
+                onNavigate={handleSelectSection}
+                onQuickAction={handleDashboardQuickAction}
+              />
+            )}
+
+            {/* 2. LEADS & PIPELINE */}
+            {(activeSection === 'leads-all' ||
+              activeSection === 'leads-new' ||
+              activeSection === 'pipeline') && (
+              <CrmLeadsAndPipeline
+                mode={activeSection}
+                leads={crmData.leads}
+                contacts={crmData.contacts}
+                adminEmail={adminEmail}
+                onRefresh={fetchAdminData}
+                openCreateSignal={leadCreateSignal}
+              />
+            )}
+
+            {/* 3. TENANT REQUIREMENTS, PUBLIC ENQUIRIES & SMART MATCHING */}
+            {(activeSection === 'requirements' || activeSection === 'property-matching') && (
+              <CrmRequirementsAndMatching
+                mode={activeSection}
+                requirements={crmData.requirements}
+                publicEnquiries={crmData.publicEnquiries}
+                properties={properties}
+                onRefresh={fetchAdminData}
+                openCreateSignal={reqCreateSignal}
+              />
+            )}
+
+            {/* 4. CONTACTS, PROPERTY OWNERS, BROKERS & ROOMMATE CRM */}
+            {(activeSection === 'owners' ||
+              activeSection === 'brokers' ||
+              activeSection === 'roommate-crm' ||
+              activeSection === 'contacts') && (
+              <CrmContactsAndOwners
+                mode={activeSection}
+                contacts={crmData.contacts}
+                properties={properties}
+                roommates={adminRoommates}
+                leads={crmData.leads}
+                adminEmail={adminEmail}
+                onRefresh={fetchAdminData}
+              />
+            )}
+
+            {/* 5. EXISTING ROOMMATE LISTINGS MODERATION PANEL (100% Preserved) */}
+            {activeSection === 'roommate-listings' && (
+              <AdminRoommatePanel
+                onDataChanged={() => {
+                  onDataChanged();
+                  void fetchAdminData();
+                }}
+                onStatsUpdated={(pending, reports) => {
+                  setRoommatePendingCount(pending);
+                  setRoommateReportCount(reports);
+                }}
+              />
+            )}
+
+            {/* 6. UNIFIED INBOX, OMNICHANNEL CHANNELS, TEMPLATES & HISTORY */}
+            {(activeSection === 'inbox' ||
+              activeSection === 'channel-whatsapp' ||
+              activeSection === 'channel-telegram' ||
+              activeSection === 'channel-website' ||
+              activeSection === 'templates' ||
+              activeSection === 'comm-history') && (
+              <CrmUnifiedInbox
+                mode={activeSection}
+                conversations={crmData.conversations}
+                messages={crmData.messages}
+                templates={crmData.templates}
+                leads={crmData.leads}
+                properties={properties}
+                publicEnquiries={crmData.publicEnquiries}
+                adminEmail={adminEmail}
+                onRefresh={fetchAdminData}
+              />
+            )}
+
+            {/* 7. OPERATIONS: Follow-ups, Tasks, Site Visits, Deals, Revenue, Calendar */}
+            {(activeSection === 'follow-ups' ||
+              activeSection === 'tasks' ||
+              activeSection === 'site-visits' ||
+              activeSection === 'deals' ||
+              activeSection === 'revenue' ||
+              activeSection === 'calendar') && (
+              <CrmOperations
+                mode={activeSection}
+                tasks={crmData.tasks}
+                siteVisits={crmData.siteVisits}
+                deals={crmData.deals}
+                expenses={crmData.expenses}
+                leads={crmData.leads}
+                properties={properties}
+                adminEmail={adminEmail}
+                onRefresh={fetchAdminData}
+                openModalSignal={opsModalSignal}
+              />
+            )}
+
+            {/* 8. ANALYTICS SUITE */}
+            {(activeSection === 'analytics-website' ||
+              activeSection === 'analytics-users' ||
+              activeSection === 'analytics-search' ||
+              activeSection === 'analytics-sources' ||
+              activeSection === 'analytics-conversion' ||
+              activeSection === 'analytics-areas' ||
+              activeSection === 'analytics-campaigns') && (
+              <CrmAnalyticsSuite
+                mode={activeSection}
+                crm={crmData}
+                properties={properties}
+                dateRange={dateRange}
+                onRefresh={fetchAdminData}
+              />
+            )}
+
+            {/* 9. ADMINISTRATION, REPORTS, INTEGRATIONS, AUTOMATIONS, RBAC, AUDIT, SETTINGS */}
+            {(activeSection === 'reports' ||
+              activeSection === 'notifications' ||
+              activeSection === 'integrations' ||
+              activeSection === 'automations' ||
+              activeSection === 'users-roles' ||
+              activeSection === 'audit-logs' ||
+              activeSection === 'settings') && (
+              <CrmAdminSettings
+                mode={activeSection}
+                crm={crmData}
+                properties={properties}
+                notifications={notifications}
+                onMarkAllRead={handleMarkAllRead}
+                onRefresh={fetchAdminData}
+              />
+            )}
+
+            {/* 10. EXISTING RENTAL PROPERTY MANAGEMENT WORKFLOW (100% Preserved) */}
+            {isPropertySection && (
+              <>
+                {/* AI Property Chatbot Quick Launch Banner */}
+                <section
+                  aria-label="AI Property Assistant"
+                  className="mb-4 flex flex-col gap-3 rounded-2xl border border-[#7C2AE8]/25 bg-gradient-to-r from-[#140A29] to-[#2B1257] p-4 text-white shadow-sm sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="flex items-start gap-3">
+                    <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#7C2AE8] text-white">
+                      <Sparkles className="h-5 w-5" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-display text-sm font-bold leading-snug">
+                        Add New Flat Instantly with AI Chatbot
+                      </p>
+                      <p className="mt-0.5 text-xs text-white/75">
+                        Paste any flat details or WhatsApp message + upload photos — AI extracts all fields and adds the flat straight to your property list.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAiChatOpen(true)}
+                    className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-xl bg-white px-4 text-xs font-bold text-[#140A29] transition-colors hover:bg-[#F5EFFD]"
+                  >
+                    <Bot className="h-4 w-4 text-[#6B1CD4]" aria-hidden="true" />
+                    <span>Open AI Chatbot</span>
+                  </button>
+                </section>
+
+                {/* Direct Owner Form Link Strip (1-tap Copy or WhatsApp to Flat Owners) */}
+                {(() => {
+                  const ownerFormUrl = getOwnerSubmissionShareUrl();
+                  const ownerShareMsg = encodeURIComponent(
+                    `Hello! You can directly add your rental flat on WithBroker using this Owner Form link (free, fast, no login needed):\n\n${ownerFormUrl}\n\nOnce you submit, we will verify and list it for tenants.`
+                  );
+                  const handleCopyOwnerLink = async () => {
+                    try {
+                      await navigator.clipboard.writeText(ownerFormUrl);
+                      showToast('Direct Owner Form link copied! Share it with flat owners on WhatsApp.');
+                    } catch {
+                      showToast(`Owner link: ${ownerFormUrl}`);
+                    }
+                  };
+
+                  return (
+                    <section
+                      aria-label="Direct owner submission link"
+                      className="mb-5 flex flex-col gap-3 rounded-2xl border border-[#6B1CD4]/20 bg-[#F5EFFD]/60 p-4 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-[#6B1CD4]">
+                          <Link2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>Special Direct Owner Form Link</span>
+                        </div>
+                        <p className="mt-0.5 truncate text-xs font-medium text-[#524F61]">
+                          {ownerFormUrl}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyOwnerLink()}
+                          className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#6B1CD4] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#5412AD]"
+                        >
+                          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Copy Owner Link</span>
+                        </button>
                         <a
-                          href={`https://www.google.com/maps/search/?api=1&query=${prop.coordinates.lat},${prop.coordinates.lng}`}
+                          href={`https://wa.me/?text=${ownerShareMsg}`}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 rounded-md bg-[#F5EFFD] px-2 py-0.5 text-[11px] font-semibold text-[#6B1CD4] hover:bg-[#6B1CD4] hover:text-white"
+                          className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#16A34A] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#15803D]"
                         >
-                          <span>Map Pin</span>
-                          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                          <WhatsAppIcon className="h-3.5 w-3.5 text-white" />
+                          <span>Share to Owner</span>
                         </a>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5 text-xs">
-                        <span className="font-bold text-[#6B1CD4] tabular-nums">
-                          Rent: {formatINR(prop.monthlyRent)}/mo
-                        </span>
-                        <span className="text-[#524F61] tabular-nums">
-                          Deposit: {formatDepositLabel(prop.securityDeposit)}
-                        </span>
-                        <span className="text-[#524F61] tabular-nums">
-                          Brokerage:{' '}
-                          {prop.brokerageAmount > 0
-                            ? formatINR(prop.brokerageAmount)
-                            : prop.brokerageStatus}
-                        </span>
                         <a
-                          href={`tel:+91${prop.submitterMobile.replace(/\D/g, '').slice(-10)}`}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#140A29] px-2.5 py-1 text-[11px] font-bold text-white tabular-nums transition-colors hover:bg-[#6B1CD4]"
-                          title={`Call ${prop.submitterRole}: ${prop.submitterName}`}
+                          href={ownerFormUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex h-9 items-center gap-1 rounded-xl border border-[#090A14]/12 bg-white px-3 text-xs font-semibold text-[#090A14] transition-colors hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
                         >
-                          <Phone className="h-3 w-3" aria-hidden="true" />
-                          <span>
-                            {prop.submitterRole}: {prop.submitterName} · +91 {prop.submitterMobile}
-                          </span>
+                          <span>Preview</span>
+                          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                         </a>
                       </div>
+                    </section>
+                  );
+                })()}
 
-                      {prop.workflowStatus === 'Rejected' && prop.rejectionReason && (
-                        <p className="text-xs font-medium text-red-700">
-                          Rejection Note: {prop.rejectionReason}
+                {/* 8 KPI Metric Cards */}
+                <section aria-label="Property portfolio summary">
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:gap-4">
+                    {statCards.map(({ label, value, icon: Icon, tone }) => (
+                      <div
+                        key={label}
+                        className="flex items-center justify-between rounded-2xl border border-[#090A14]/8 bg-white p-4 shadow-2xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-medium text-[#656275]">{label}</p>
+                          <p className="mt-1 font-display text-2xl font-bold text-[#090A14] tabular-nums">
+                            {value}
+                          </p>
+                        </div>
+                        <span className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${tone}`}>
+                          <Icon className="h-5 w-5" aria-hidden="true" />
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+
+                {/* Tabs & Search Controls */}
+                <section className="mt-6 rounded-2xl border border-[#090A14]/8 bg-white p-4 sm:p-5 shadow-2xs">
+                  <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                    <div role="tablist" aria-label="Property workflow tabs" className="flex flex-wrap gap-2">
+                      {tabs.map((tab) => {
+                        const isActive = activeTab === tab.key;
+                        return (
+                          <button
+                            key={tab.key}
+                            type="button"
+                            role="tab"
+                            aria-selected={isActive}
+                            onClick={() => setActiveTab(tab.key)}
+                            className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold transition-colors ${
+                              isActive
+                                ? 'bg-[#6B1CD4] text-white shadow-xs'
+                                : 'bg-[#F5F3FA] text-[#524F61] hover:bg-[#EDE6FA] hover:text-[#6B1CD4]'
+                            }`}
+                          >
+                            <span>{tab.label}</span>
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 text-[11px] tabular-nums ${
+                                isActive ? 'bg-white/20 text-white' : 'bg-white text-[#090A14]'
+                              }`}
+                            >
+                              {tab.count}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="relative w-full lg:w-72">
+                      <Search
+                        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#656275]"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="search"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder="Search ID, locality, owner, mobile..."
+                        className="h-10 w-full rounded-xl border border-[#090A14]/12 bg-[#F9F8FC] pl-9 pr-3 text-xs font-medium text-[#090A14] focus:border-[#6B1CD4] focus:bg-white focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Property Management List */}
+                  <div className="mt-5 space-y-3.5">
+                    {loading && properties.length === 0 ? (
+                      <div className="flex items-center justify-center py-14 text-sm text-[#656275]">
+                        <Loader2 className="mr-2 h-5 w-5 animate-spin text-[#6B1CD4]" />
+                        Loading properties from database...
+                      </div>
+                    ) : filteredProperties.length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-[#090A14]/15 bg-[#F9F8FC] px-6 py-12 text-center">
+                        <p className="font-display text-base font-bold text-[#090A14]">
+                          No properties in this view
                         </p>
-                      )}
-                    </div>
+                        <p className="mt-1 text-xs text-[#656275]">
+                          Switch tabs or clear your search query to view other listings.
+                        </p>
+                      </div>
+                    ) : (
+                      filteredProperties.map((prop) => {
+                        const isBusy = actionBusyId === prop.dbId;
+                        const ownerWaUrl = buildOwnerContactWhatsAppUrl({
+                          ownerPhone: prop.submitterWhatsapp || prop.submitterMobile,
+                          ownerName: prop.submitterName,
+                          propertyCode: prop.propertyCode,
+                          title: prop.title,
+                          status: prop.workflowStatus,
+                        });
 
-                    {/* Action Buttons */}
-                    <div className="flex flex-wrap items-center gap-2 lg:w-[300px] lg:justify-end">
-                      {prop.workflowStatus !== 'Available' && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleStatusChange(prop, 'Available')}
-                          className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#16A34A] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#15803D] disabled:opacity-50"
-                        >
-                          <Check className="h-3.5 w-3.5" />
-                          <span>
-                            {prop.workflowStatus === 'Rented' ? 'Mark Available' : 'Approve'}
-                          </span>
-                        </button>
-                      )}
+                        return (
+                          <article
+                            key={prop.dbId}
+                            data-testid={`admin-property-row-${prop.propertyCode}`}
+                            className="flex flex-col gap-4 rounded-2xl border border-[#090A14]/10 bg-[#FCFBFE] p-4 transition-colors hover:border-[#6B1CD4]/30 lg:flex-row lg:items-center"
+                          >
+                            {/* Thumbnail */}
+                            <div className="relative h-36 w-full shrink-0 overflow-hidden rounded-xl bg-[#EFEBF9] lg:h-28 lg:w-40">
+                              <SafeImage
+                                src={prop.images[0] ?? ''}
+                                alt={prop.title}
+                                className="h-full w-full object-cover"
+                              />
+                              <span className="absolute top-2 left-2 rounded-md bg-[#140A29]/85 px-2 py-0.5 text-[11px] font-bold text-white tabular-nums">
+                                {prop.propertyCode}
+                              </span>
+                              <span className="absolute right-2 bottom-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums">
+                                {prop.images.length} photo{prop.images.length === 1 ? '' : 's'}
+                              </span>
+                            </div>
 
-                      {prop.workflowStatus === 'Available' && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleStatusChange(prop, 'Rented')}
-                          className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#140A29] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#2a1752] disabled:opacity-50"
-                        >
-                          <ShieldCheck className="h-3.5 w-3.5" />
-                          <span>Mark Rented</span>
-                        </button>
-                      )}
+                            {/* Core Property Info */}
+                            <div className="min-w-0 flex-1 space-y-1.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${STATUS_BADGE_MAP[prop.workflowStatus]}`}
+                                >
+                                  {prop.workflowStatus}
+                                </span>
+                                <span className="rounded-md bg-[#F5EFFD] px-2 py-0.5 text-[11px] font-bold text-[#6B1CD4]">
+                                  {prop.propertyType}
+                                </span>
+                                <span className="rounded-md bg-white px-2 py-0.5 text-[11px] font-semibold text-[#524F61] ring-1 ring-[#090A14]/10">
+                                  {prop.submitterRole}
+                                </span>
+                                <span className="text-[11px] text-[#656275]">
+                                  Submitted: {formatDateTime(prop.submittedAt)}
+                                </span>
+                              </div>
 
-                      {prop.workflowStatus !== 'Rejected' && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => {
-                            setRejectTarget(prop);
-                            setRejectionReason(prop.rejectionReason ?? '');
-                          }}
-                          className="inline-flex h-9 items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 text-xs font-semibold text-red-700 transition-colors hover:bg-red-100 disabled:opacity-50"
-                        >
-                          <XCircle className="h-3.5 w-3.5" />
-                          <span>Reject</span>
-                        </button>
-                      )}
+                              <h3 className="truncate font-display text-base font-bold text-[#090A14]">
+                                {prop.title}
+                              </h3>
 
-                      <button
-                        type="button"
-                        onClick={() => setViewingProperty(prop)}
-                        className="inline-flex h-9 items-center gap-1 rounded-lg border border-[#090A14]/12 bg-white px-2.5 text-xs font-semibold text-[#090A14] hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        <span>View</span>
-                      </button>
+                              <div className="flex flex-wrap items-center gap-2 text-xs text-[#524F61]">
+                                <span className="inline-flex items-center gap-1.5 min-w-0">
+                                  <MapPin className="h-3.5 w-3.5 shrink-0 text-[#6B1CD4]" />
+                                  <span className="truncate">
+                                    {prop.locality}
+                                    {prop.societyName ? ` · ${prop.societyName}` : ''}
+                                  </span>
+                                </span>
+                                <a
+                                  href={`https://www.google.com/maps/search/?api=1&query=${prop.coordinates.lat},${prop.coordinates.lng}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 rounded-md bg-[#F5EFFD] px-2 py-0.5 text-[11px] font-semibold text-[#6B1CD4] hover:bg-[#6B1CD4] hover:text-white"
+                                >
+                                  <span>Map Pin</span>
+                                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                                </a>
+                              </div>
 
-                      <button
-                        type="button"
-                        onClick={() => setEditingProperty(prop)}
-                        className="inline-flex h-9 items-center gap-1 rounded-lg border border-[#090A14]/12 bg-white px-2.5 text-xs font-semibold text-[#090A14] hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                        <span>Edit</span>
-                      </button>
+                              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5 text-xs">
+                                <span className="font-bold text-[#6B1CD4] tabular-nums">
+                                  Rent: {formatINR(prop.monthlyRent)}/mo
+                                </span>
+                                <span className="text-[#524F61] tabular-nums">
+                                  Deposit: {formatDepositLabel(prop.securityDeposit)}
+                                </span>
+                                <span className="text-[#524F61] tabular-nums">
+                                  Brokerage:{' '}
+                                  {prop.brokerageAmount > 0
+                                    ? formatINR(prop.brokerageAmount)
+                                    : prop.brokerageStatus}
+                                </span>
+                                <a
+                                  href={`tel:+91${prop.submitterMobile.replace(/\D/g, '').slice(-10)}`}
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#140A29] px-2.5 py-1 text-[11px] font-bold text-white tabular-nums transition-colors hover:bg-[#6B1CD4]"
+                                  title={`Call ${prop.submitterRole}: ${prop.submitterName}`}
+                                >
+                                  <Phone className="h-3 w-3" aria-hidden="true" />
+                                  <span>
+                                    {prop.submitterRole}: {prop.submitterName} · +91 {prop.submitterMobile}
+                                  </span>
+                                </a>
+                              </div>
 
-                      <a
-                        href={ownerWaUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex h-9 items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
-                      >
-                        <WhatsAppIcon className="h-3.5 w-3.5 text-[#16A34A]" />
-                        <span>{prop.submitterRole}</span>
-                      </a>
+                              {prop.workflowStatus === 'Rejected' && prop.rejectionReason && (
+                                <p className="text-xs font-medium text-red-700">
+                                  Rejection Note: {prop.rejectionReason}
+                                </p>
+                              )}
+                            </div>
 
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => setDeleteTarget(prop)}
-                        aria-label={`Delete ${prop.propertyCode}`}
-                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#090A14]/12 bg-white text-[#656275] hover:border-red-300 hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </article>
-                );
-              })
+                            {/* Action Buttons */}
+                            <div className="flex flex-wrap items-center gap-2 lg:w-[300px] lg:justify-end">
+                              {prop.workflowStatus !== 'Available' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleStatusChange(prop, 'Available')}
+                                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#16A34A] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#15803D] disabled:opacity-50"
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                  <span>
+                                    {prop.workflowStatus === 'Rented' ? 'Mark Available' : 'Approve'}
+                                  </span>
+                                </button>
+                              )}
+
+                              {prop.workflowStatus === 'Available' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleStatusChange(prop, 'Rented')}
+                                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#140A29] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#2a1752] disabled:opacity-50"
+                                >
+                                  <ShieldCheck className="h-3.5 w-3.5" />
+                                  <span>Mark Rented</span>
+                                </button>
+                              )}
+
+                              {prop.workflowStatus !== 'Rejected' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => {
+                                    setRejectTarget(prop);
+                                    setRejectionReason(prop.rejectionReason ?? '');
+                                  }}
+                                  className="inline-flex h-9 items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 text-xs font-semibold text-red-700 transition-colors hover:bg-red-100 disabled:opacity-50"
+                                >
+                                  <XCircle className="h-3.5 w-3.5" />
+                                  <span>Reject</span>
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => setViewingProperty(prop)}
+                                className="inline-flex h-9 items-center gap-1 rounded-lg border border-[#090A14]/12 bg-white px-2.5 text-xs font-semibold text-[#090A14] hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
+                              >
+                                <Eye className="h-3.5 w-3.5" />
+                                <span>View</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => setEditingProperty(prop)}
+                                className="inline-flex h-9 items-center gap-1 rounded-lg border border-[#090A14]/12 bg-white px-2.5 text-xs font-semibold text-[#090A14] hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                                <span>Edit</span>
+                              </button>
+
+                              <a
+                                href={ownerWaUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex h-9 items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                              >
+                                <WhatsAppIcon className="h-3.5 w-3.5 text-[#16A34A]" />
+                                <span>{prop.submitterRole}</span>
+                              </a>
+
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => setDeleteTarget(prop)}
+                                aria-label={`Delete ${prop.propertyCode}`}
+                                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#090A14]/12 bg-white text-[#656275] hover:border-red-300 hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </article>
+                        );
+                      })
+                    )}
+                  </div>
+                </section>
+              </>
             )}
           </div>
-        </section>
-          </>
-        )}
-      </main>
+        </main>
+      </div>
+
+      {/* Mobile Bottom Navigation (Reference-Matched: Dashboard, Leads, Properties, Follow-ups, More) */}
+      <nav
+        aria-label="Mobile CRM shortcuts"
+        className="fixed right-0 bottom-0 left-0 z-30 flex h-16 items-center justify-around border-t border-[#ECE8F6] bg-white px-2 lg:hidden"
+      >
+        {[
+          { id: 'dashboard' as CrmNavSection, label: 'Dashboard', icon: Home },
+          { id: 'leads-all' as CrmNavSection, label: 'Leads', icon: Users },
+          { id: 'properties-all' as CrmNavSection, label: 'Properties', icon: Building2 },
+          { id: 'follow-ups' as CrmNavSection, label: 'Follow-ups', icon: CalendarClock },
+        ].map(({ id, label, icon: Icon }) => {
+          const isCurrent =
+            activeSection === id ||
+            (id === 'properties-all' && (isPropertySection || activeSection === 'roommate-listings')) ||
+            (id === 'leads-all' && (activeSection === 'leads-new' || activeSection === 'pipeline')) ||
+            (id === 'follow-ups' && (activeSection === 'tasks' || activeSection === 'site-visits' || activeSection === 'calendar'));
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => handleSelectSection(id)}
+              className={`flex min-h-[44px] flex-1 flex-col items-center justify-center gap-1 py-1 text-[11px] font-semibold transition-colors ${
+                isCurrent ? 'text-[#7C3AED]' : 'text-[#645E78]'
+              }`}
+            >
+              <Icon className="h-[19px] w-[19px]" />
+              <span>{label}</span>
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen(true)}
+          className="flex min-h-[44px] flex-1 flex-col items-center justify-center gap-1 py-1 text-[11px] font-semibold text-[#645E78]"
+        >
+          <User className="h-[19px] w-[19px]" />
+          <span>More</span>
+        </button>
+      </nav>
 
       {/* View Details Modal */}
       {viewingProperty && (

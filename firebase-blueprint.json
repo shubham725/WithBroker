@@ -509,6 +509,237 @@
         "seededAt": { "type": "string", "format": "date-time" }
       },
       "required": ["seeded", "seededAt"]
+    },
+    "CrmLead": {
+      "title": "CrmLead",
+      "description": "Sole-admin CRM lead record tracking tenant, owner, broker, and roommate inquiries across 13 pipeline stages.",
+      "type": "object",
+      "properties": {
+        "leadCode": { "type": "string", "maxLength": 24 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 24 },
+        "normalizedPhone": { "type": "string", "maxLength": 16 },
+        "leadType": { "type": "string" },
+        "source": { "type": "string" },
+        "stage": { "type": "string" },
+        "priority": { "type": "string", "enum": ["Hot", "Warm", "Cold"] },
+        "score": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["leadCode", "name", "phone", "leadType", "source", "stage", "priority", "score", "createdAt", "updatedAt"]
+    },
+    "CrmContact": {
+      "title": "CrmContact",
+      "description": "Sole-admin contact directory for property owners, brokers, tenants, and roommate seekers.",
+      "type": "object",
+      "properties": {
+        "contactCode": { "type": "string", "maxLength": 24 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string" },
+        "phone": { "type": "string", "maxLength": 24 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["contactCode", "name", "category", "phone", "createdAt", "updatedAt"]
+    },
+    "CrmRequirement": {
+      "title": "CrmRequirement",
+      "description": "Structured rental or roommate requirement used by the Smart Property Matching Engine.",
+      "type": "object",
+      "properties": {
+        "requirementCode": { "type": "string", "maxLength": 24 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "budgetMax": { "type": "number", "minimum": 0 },
+        "status": { "type": "string", "enum": ["Active", "Paused", "Fulfilled", "Cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requirementCode", "customerName", "budgetMax", "status", "createdAt", "updatedAt"]
+    },
+    "CrmPublicEnquiry": {
+      "title": "CrmPublicEnquiry",
+      "description": "Public create-only website rental enquiry intake; strictly readable and convertible by sole admin only.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "phone": { "type": "string", "minLength": 10, "maxLength": 16 },
+        "enquiryType": { "type": "string" },
+        "status": { "type": "string", "enum": ["new", "converted", "dismissed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "phone", "enquiryType", "status", "createdAt"]
+    },
+    "CrmAnalyticsEvent": {
+      "title": "CrmAnalyticsEvent",
+      "description": "Privacy-safe first-party website analytics event with zero PII fields. Public create-only; sole admin read/delete.",
+      "type": "object",
+      "properties": {
+        "eventName": { "type": "string", "maxLength": 64 },
+        "sessionId": { "type": "string", "minLength": 6, "maxLength": 64 },
+        "pagePath": { "type": "string", "maxLength": 200 },
+        "deviceCategory": { "type": "string", "enum": ["mobile", "tablet", "desktop"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventName", "sessionId", "pagePath", "deviceCategory", "createdAt"]
+    },
+    "CrmTask": {
+      "title": "CrmTask",
+      "description": "Sole-admin follow-up and operational task record.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "status": { "type": "string", "enum": ["Pending", "In Progress", "Completed", "Cancelled"] },
+        "dueDate": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "status", "dueDate", "createdAt", "updatedAt"]
+    },
+    "CrmSiteVisit": {
+      "title": "CrmSiteVisit",
+      "description": "Sole-admin site visit schedule and outcome tracker.",
+      "type": "object",
+      "properties": {
+        "visitCode": { "type": "string", "maxLength": 24 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "scheduledAt": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["visitCode", "customerName", "scheduledAt", "status", "createdAt", "updatedAt"]
+    },
+    "CrmDeal": {
+      "title": "CrmDeal",
+      "description": "Sole-admin rental deal and brokerage accounting record using integer paise minor units.",
+      "type": "object",
+      "properties": {
+        "dealCode": { "type": "string", "maxLength": 24 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "agreedBrokeragePaise": { "type": "integer", "minimum": 0 },
+        "dealStatus": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dealCode", "customerName", "agreedBrokeragePaise", "dealStatus", "createdAt", "updatedAt"]
+    },
+    "CrmExpense": {
+      "title": "CrmExpense",
+      "description": "Sole-admin business expense record in integer paise.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 60 },
+        "amountPaise": { "type": "integer", "minimum": 0 },
+        "incurredOn": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "amountPaise", "incurredOn", "createdAt"]
+    },
+    "CrmConversation": {
+      "title": "CrmConversation",
+      "description": "Sole-admin omnichannel inbox conversation thread.",
+      "type": "object",
+      "properties": {
+        "customerName": { "type": "string", "maxLength": 120 },
+        "channel": { "type": "string" },
+        "status": { "type": "string", "enum": ["Open", "Pending", "Closed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerName", "channel", "status", "createdAt", "updatedAt"]
+    },
+    "CrmMessage": {
+      "title": "CrmMessage",
+      "description": "Sole-admin communication message log with honest external/manual/API delivery status.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string", "maxLength": 128 },
+        "channel": { "type": "string" },
+        "direction": { "type": "string", "enum": ["inbound", "outbound"] },
+        "body": { "type": "string", "maxLength": 4000 },
+        "deliveryStatus": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["conversationId", "channel", "direction", "body", "deliveryStatus", "createdAt"]
+    },
+    "CrmMessageTemplate": {
+      "title": "CrmMessageTemplate",
+      "description": "Reusable EN/HI/MR message template for WhatsApp and Telegram outreach.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "language": { "type": "string", "enum": ["English", "Hindi", "Marathi"] },
+        "body": { "type": "string", "maxLength": 3000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "language", "body", "createdAt", "updatedAt"]
+    },
+    "CrmCampaign": {
+      "title": "CrmCampaign",
+      "description": "UTM marketing campaign tracker.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "utmSource": { "type": "string", "maxLength": 80 },
+        "utmMedium": { "type": "string", "maxLength": 80 },
+        "utmCampaign": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "utmSource", "utmMedium", "utmCampaign", "createdAt", "updatedAt"]
+    },
+    "CrmAutomationRule": {
+      "title": "CrmAutomationRule",
+      "description": "Configurable CRM workflow automation rule.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 140 },
+        "trigger": { "type": "string" },
+        "action": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "trigger", "action", "enabled", "createdAt", "updatedAt"]
+    },
+    "CrmAutomationRun": {
+      "title": "CrmAutomationRun",
+      "description": "Execution history log for CRM workflow automation rules.",
+      "type": "object",
+      "properties": {
+        "ruleId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ruleId", "status", "createdAt"]
+    },
+    "CrmAuditLog": {
+      "title": "CrmAuditLog",
+      "description": "Immutable sole-admin audit trail of CRM mutations.",
+      "type": "object",
+      "properties": {
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "action": { "type": "string", "maxLength": 80 },
+        "entityType": { "type": "string", "maxLength": 60 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorEmail", "action", "entityType", "entityId", "summary", "createdAt"]
+    },
+    "CrmSettings": {
+      "title": "CrmSettings",
+      "description": "Sole-admin CRM configuration settings (retention, matching weights, quiet hours).",
+      "type": "object",
+      "properties": {
+        "businessName": { "type": "string", "maxLength": 120 },
+        "analyticsRetentionDays": { "type": "integer", "minimum": 7, "maximum": 730 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessName", "analyticsRetentionDays", "updatedAt"]
     }
   },
   "firestore": {
@@ -543,6 +774,74 @@
     "/app_meta/{metaId}": {
       "schema": { "$ref": "#/entities/AppMetadata" },
       "description": "Metadata tracking whether initial Pune listings have been seeded into Firestore. Readable publicly; writable only by sole admin."
+    },
+    "/crm_leads/{leadId}": {
+      "schema": { "$ref": "#/entities/CrmLead" },
+      "description": "Private CRM leads across 13 stages. Strict sole-admin read/write only."
+    },
+    "/crm_contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/CrmContact" },
+      "description": "Private CRM contacts (owners, brokers, tenants, roommate seekers). Strict sole-admin read/write only."
+    },
+    "/crm_requirements/{reqId}": {
+      "schema": { "$ref": "#/entities/CrmRequirement" },
+      "description": "Structured tenant and roommate requirements. Strict sole-admin read/write only."
+    },
+    "/crm_public_enquiries/{enquiryId}": {
+      "schema": { "$ref": "#/entities/CrmPublicEnquiry" },
+      "description": "Public create-only website rental enquiries (status=new only). Zero public reads; sole-admin read/update/delete."
+    },
+    "/crm_analytics_events/{eventId}": {
+      "schema": { "$ref": "#/entities/CrmAnalyticsEvent" },
+      "description": "Privacy-safe first-party analytics events without PII. Public create-only; sole-admin read/delete."
+    },
+    "/crm_tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/CrmTask" },
+      "description": "CRM follow-ups and tasks. Strict sole-admin read/write only."
+    },
+    "/crm_site_visits/{visitId}": {
+      "schema": { "$ref": "#/entities/CrmSiteVisit" },
+      "description": "Property site visits schedule and feedback. Strict sole-admin read/write only."
+    },
+    "/crm_deals/{dealId}": {
+      "schema": { "$ref": "#/entities/CrmDeal" },
+      "description": "Rental deals and integer-paise brokerage tracking. Strict sole-admin read/write only."
+    },
+    "/crm_expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/CrmExpense" },
+      "description": "Business operating expenses in integer paise. Strict sole-admin read/write only."
+    },
+    "/crm_conversations/{convId}": {
+      "schema": { "$ref": "#/entities/CrmConversation" },
+      "description": "Omnichannel CRM inbox threads. Strict sole-admin read/write only."
+    },
+    "/crm_messages/{msgId}": {
+      "schema": { "$ref": "#/entities/CrmMessage" },
+      "description": "Omnichannel CRM message logs. Strict sole-admin read/write only."
+    },
+    "/crm_templates/{tplId}": {
+      "schema": { "$ref": "#/entities/CrmMessageTemplate" },
+      "description": "Reusable EN/HI/MR message templates. Strict sole-admin read/write only."
+    },
+    "/crm_campaigns/{campId}": {
+      "schema": { "$ref": "#/entities/CrmCampaign" },
+      "description": "UTM campaign definitions and attribution notes. Strict sole-admin read/write only."
+    },
+    "/crm_automation_rules/{ruleId}": {
+      "schema": { "$ref": "#/entities/CrmAutomationRule" },
+      "description": "CRM workflow automation rules. Strict sole-admin read/write only."
+    },
+    "/crm_automation_runs/{runId}": {
+      "schema": { "$ref": "#/entities/CrmAutomationRun" },
+      "description": "CRM workflow automation execution logs. Strict sole-admin read/write only."
+    },
+    "/crm_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/CrmAuditLog" },
+      "description": "Immutable CRM audit trail. Strict sole-admin read/create only."
+    },
+    "/crm_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/CrmSettings" },
+      "description": "CRM system configuration. Strict sole-admin read/write only."
     }
   }
 }

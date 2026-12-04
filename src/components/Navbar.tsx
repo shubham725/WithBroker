@@ -11,6 +11,7 @@ interface NavbarProps {
   onOpenContactModal: () => void;
   onOpenAdmin: () => void;
   onResetHome: () => void;
+  onNavigateSection?: (sectionId: string) => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -20,6 +21,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenContactModal,
   onOpenAdmin,
   onResetHome,
+  onNavigateSection,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -29,6 +31,12 @@ export const Navbar: React.FC<NavbarProps> = ({
     const el = document.getElementById(sectionId);
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    if (onNavigateSection) {
+      onNavigateSection(sectionId);
+    } else {
+      onResetHome();
     }
   };
 
@@ -42,8 +50,9 @@ export const Navbar: React.FC<NavbarProps> = ({
       <div className="mx-auto flex h-16 sm:h-[76px] max-w-7xl items-center justify-between gap-4 px-4 sm:px-6">
         {/* Left: Cropped WithBroker Logo */}
         <a
-          href="#home"
+          href="/"
           onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
             e.preventDefault();
             handleAction(onResetHome);
           }}
@@ -63,8 +72,9 @@ export const Navbar: React.FC<NavbarProps> = ({
           className="hidden lg:flex items-center gap-5 xl:gap-6 text-[13.5px] font-medium text-[#3F3D4D]"
         >
           <a
-            href="#home"
+            href="/"
             onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
               e.preventDefault();
               handleAction(onResetHome);
             }}
@@ -73,8 +83,9 @@ export const Navbar: React.FC<NavbarProps> = ({
             Home
           </a>
           <a
-            href="#flats"
+            href="/flats-for-rent-in-pune"
             onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
               e.preventDefault();
               scrollToSection('flats');
             }}
@@ -83,8 +94,9 @@ export const Navbar: React.FC<NavbarProps> = ({
             Available Flats
           </a>
           <a
-            href="#areas"
+            href="/#areas"
             onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
               e.preventDefault();
               scrollToSection('areas');
             }}
@@ -93,8 +105,9 @@ export const Navbar: React.FC<NavbarProps> = ({
             Areas
           </a>
           <a
-            href="#roommates"
+            href="/roommates-in-pune"
             onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
               e.preventDefault();
               scrollToSection('roommates');
             }}
@@ -110,8 +123,9 @@ export const Navbar: React.FC<NavbarProps> = ({
             Add Your Property Free
           </button>
           <a
-            href="#about"
+            href="/#about"
             onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
               e.preventDefault();
               scrollToSection('about');
             }}

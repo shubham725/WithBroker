@@ -6,6 +6,9 @@
     "api/roommate.ts": {
       "includeFiles": "{dist/index.html,firebase-applet-config.json}"
     },
+    "api/seo-page.ts": {
+      "includeFiles": "{dist/index.html,firebase-applet-config.json}"
+    },
     "api/sitemap.ts": {
       "includeFiles": "firebase-applet-config.json"
     },
@@ -13,6 +16,15 @@
       "includeFiles": "firebase-applet-config.json"
     },
     "api/admin/ai-property-chat.ts": {
+      "includeFiles": "firebase-applet-config.json"
+    },
+    "api/webhooks/whatsapp.ts": {
+      "includeFiles": "firebase-applet-config.json"
+    },
+    "api/webhooks/telegram.ts": {
+      "includeFiles": "firebase-applet-config.json"
+    },
+    "api/crm/integrations.ts": {
       "includeFiles": "firebase-applet-config.json"
     }
   },
@@ -49,6 +61,66 @@
     {
       "source": "/roommates/:id",
       "destination": "/api/roommate?id=:id"
+    },
+    {
+      "source": "/flats-for-rent-in-:slug",
+      "destination": "/api/seo-page?path=/flats-for-rent-in-:slug"
+    },
+    {
+      "source": "/1bhk-flats-for-rent-in-pune",
+      "destination": "/api/seo-page?path=/1bhk-flats-for-rent-in-pune"
+    },
+    {
+      "source": "/2bhk-flats-for-rent-in-pune",
+      "destination": "/api/seo-page?path=/2bhk-flats-for-rent-in-pune"
+    },
+    {
+      "source": "/rooms-for-rent-in-:slug",
+      "destination": "/api/seo-page?path=/rooms-for-rent-in-:slug"
+    },
+    {
+      "source": "/roommates-in-:slug",
+      "destination": "/api/seo-page?path=/roommates-in-:slug"
+    },
+    {
+      "source": "/shared-room-in-:slug",
+      "destination": "/api/seo-page?path=/shared-room-in-:slug"
+    },
+    {
+      "source": "/shared-rooms-in-pune",
+      "destination": "/api/seo-page?path=/shared-rooms-in-pune"
+    },
+    {
+      "source": "/shared-accommodation-in-pune",
+      "destination": "/api/seo-page?path=/shared-accommodation-in-pune"
+    },
+    {
+      "source": "/room-partner-in-pune",
+      "destination": "/api/seo-page?path=/room-partner-in-pune"
+    },
+    {
+      "source": "/list-your-property-in-pune",
+      "destination": "/api/seo-page?path=/list-your-property-in-pune"
+    },
+    {
+      "source": "/post-roommate-requirement-pune",
+      "destination": "/api/seo-page?path=/post-roommate-requirement-pune"
+    },
+    {
+      "source": "/guides",
+      "destination": "/api/seo-page?path=/guides"
+    },
+    {
+      "source": "/guides/:slug",
+      "destination": "/api/seo-page?path=/guides/:slug"
+    },
+    {
+      "source": "/admin",
+      "destination": "/api/seo-page?path=/admin"
+    },
+    {
+      "source": "/my-roommates",
+      "destination": "/api/seo-page?path=/my-roommates"
     },
     {
       "source": "/((?!api/|robots\\.txt|sitemap\\.xml|google2adcd6d0a00c6ea6\\.html).*)",

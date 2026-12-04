@@ -742,5 +742,598 @@ service cloud.firestore {
         && incoming().seededAt == request.time;
       allow delete: if isSoleAdmin() && isValidId(metaId);
     }
+
+    // ---------------------------------------------------------
+    // CRM Validation Blueprints
+    // ---------------------------------------------------------
+    function isValidCrmLead(data) {
+      return data.keys().hasAll([
+          'leadCode', 'name', 'phone', 'normalizedPhone', 'leadType', 'source',
+          'stage', 'priority', 'score', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'leadCode', 'name', 'phone', 'normalizedPhone', 'whatsapp', 'email',
+          'leadType', 'source', 'stage', 'priority', 'score', 'preferredLocations',
+          'budgetMin', 'budgetMax', 'propertyTypes', 'moveInTimeline', 'occupancyType',
+          'propertyIdRef', 'tags', 'notes', 'stageHistory', 'lostReason', 'assignedTo',
+          'nextFollowUpAt', 'lastContactedAt', 'utmSource', 'utmMedium', 'utmCampaign',
+          'optOutWhatsApp', 'optOutTelegram', 'consentNote', 'contactId', 'createdAt', 'updatedAt'
+        ])
+        && data.leadCode is string && data.leadCode.size() >= 3 && data.leadCode.size() <= 32
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.phone is string && data.phone.size() <= 24
+        && data.normalizedPhone is string && data.normalizedPhone.size() <= 16
+        && isOptString(data, 'whatsapp', 24)
+        && isOptString(data, 'email', 160)
+        && data.leadType in [
+          'Tenant', 'Property Owner', 'Broker', 'Roommate Seeker',
+          'Existing Tenant (Roommate Needed)', 'General Enquiry'
+        ]
+        && data.source in [
+          'Website', 'WhatsApp', 'Telegram', 'Phone Call', 'Instagram',
+          'Facebook', 'Google Search', 'Referral', 'Manual Entry', 'Campaign'
+        ]
+        && data.stage in [
+          'New Lead', 'Contacted', 'Requirement Captured', 'Properties Suggested',
+          'Interested', 'Visit Scheduled', 'Visit Completed', 'Negotiation',
+          'Token / Advance Received', 'Agreement in Progress', 'Closed Won',
+          'Closed Lost', 'Dormant / Future Follow-up'
+        ]
+        && data.priority in ['Hot', 'Warm', 'Cold']
+        && data.score is number && data.score >= 0 && data.score <= 100
+        && isOptStringList(data, 'preferredLocations', 20)
+        && isOptNumber(data, 'budgetMin', 0, 5000000)
+        && isOptNumber(data, 'budgetMax', 0, 5000000)
+        && isOptStringList(data, 'propertyTypes', 10)
+        && isOptString(data, 'moveInTimeline', 80)
+        && isOptString(data, 'occupancyType', 60)
+        && isOptString(data, 'propertyIdRef', 32)
+        && isOptStringList(data, 'tags', 20)
+        && (!('notes' in data) || (data.notes is list && data.notes.size() <= 100))
+        && (!('stageHistory' in data) || (data.stageHistory is list && data.stageHistory.size() <= 100))
+        && isOptString(data, 'lostReason', 240)
+        && isOptString(data, 'assignedTo', 160)
+        && isOptString(data, 'nextFollowUpAt', 40)
+        && isOptString(data, 'lastContactedAt', 40)
+        && isOptString(data, 'utmSource', 80)
+        && isOptString(data, 'utmMedium', 80)
+        && isOptString(data, 'utmCampaign', 100)
+        && isOptBool(data, 'optOutWhatsApp')
+        && isOptBool(data, 'optOutTelegram')
+        && isOptString(data, 'consentNote', 240)
+        && isOptString(data, 'contactId', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCrmContact(data) {
+      return data.keys().hasAll([
+          'contactCode', 'name', 'category', 'phone', 'normalizedPhone', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'contactCode', 'name', 'category', 'phone', 'normalizedPhone', 'whatsapp',
+          'email', 'companyOrAgency', 'operatingAreas', 'verificationStatus',
+          'preferredChannel', 'brokerageTerms', 'linkedPropertyCodes', 'notes',
+          'tags', 'lastConfirmedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.contactCode is string && data.contactCode.size() >= 3 && data.contactCode.size() <= 32
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.category in ['Tenant', 'Property Owner', 'Broker', 'Roommate Seeker', 'Vendor / Partner']
+        && data.phone is string && data.phone.size() <= 24
+        && data.normalizedPhone is string && data.normalizedPhone.size() <= 16
+        && isOptString(data, 'whatsapp', 24)
+        && isOptString(data, 'email', 160)
+        && isOptString(data, 'companyOrAgency', 120)
+        && isOptStringList(data, 'operatingAreas', 20)
+        && isOptString(data, 'verificationStatus', 24)
+        && isOptString(data, 'preferredChannel', 24)
+        && isOptString(data, 'brokerageTerms', 200)
+        && isOptStringList(data, 'linkedPropertyCodes', 50)
+        && isOptString(data, 'notes', 2000)
+        && isOptStringList(data, 'tags', 20)
+        && isOptString(data, 'lastConfirmedAt', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCrmRequirement(data) {
+      return data.keys().hasAll([
+          'requirementCode', 'customerName', 'customerPhone', 'category',
+          'budgetMin', 'budgetMax', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'requirementCode', 'leadId', 'contactId', 'customerName', 'customerPhone',
+          'category', 'preferredLocations', 'propertyTypes', 'budgetMin', 'budgetMax',
+          'depositLimit', 'moveInDate', 'furnishingPreference', 'occupancyType',
+          'roommatePreference', 'parkingRequired', 'liftRequired', 'balconyRequired',
+          'amenities', 'urgency', 'specialNotes', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.requirementCode is string && data.requirementCode.size() >= 3 && data.requirementCode.size() <= 32
+        && isOptString(data, 'leadId', 128)
+        && isOptString(data, 'contactId', 128)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && data.customerPhone is string && data.customerPhone.size() <= 24
+        && data.category in ['Rental Flat', 'Roommate / Shared']
+        && isOptStringList(data, 'preferredLocations', 20)
+        && isOptStringList(data, 'propertyTypes', 10)
+        && data.budgetMin is number && data.budgetMin >= 0 && data.budgetMin <= 5000000
+        && data.budgetMax is number && data.budgetMax >= 0 && data.budgetMax <= 5000000
+        && isOptNumber(data, 'depositLimit', 0, 10000000)
+        && isOptString(data, 'moveInDate', 60)
+        && isOptString(data, 'furnishingPreference', 32)
+        && isOptString(data, 'occupancyType', 32)
+        && isOptString(data, 'roommatePreference', 200)
+        && isOptBool(data, 'parkingRequired')
+        && isOptBool(data, 'liftRequired')
+        && isOptBool(data, 'balconyRequired')
+        && isOptStringList(data, 'amenities', 20)
+        && isOptString(data, 'urgency', 40)
+        && isOptString(data, 'specialNotes', 1500)
+        && data.status in ['Active', 'Paused', 'Fulfilled', 'Cancelled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCrmPublicEnquiry(data) {
+      return data.keys().hasAll([
+          'name', 'phone', 'whatsapp', 'enquiryType', 'preferredLocation',
+          'propertyType', 'budgetMax', 'moveInDate', 'propertyCode', 'message',
+          'sourcePage', 'utmSource', 'utmMedium', 'utmCampaign', 'status',
+          'convertedLeadId', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'phone', 'whatsapp', 'enquiryType', 'preferredLocation',
+          'propertyType', 'budgetMax', 'moveInDate', 'propertyCode', 'message',
+          'sourcePage', 'utmSource', 'utmMedium', 'utmCampaign', 'status',
+          'convertedLeadId', 'createdAt'
+        ])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.phone is string && data.phone.size() == 10 && data.phone.matches('^[6-9][0-9]{9}$')
+        && data.whatsapp is string && data.whatsapp.size() <= 16
+        && data.enquiryType in ['Tenant', 'Property Owner', 'Broker', 'Roommate Seeker', 'General Enquiry']
+        && data.preferredLocation is string && data.preferredLocation.size() <= 120
+        && data.propertyType is string && data.propertyType.size() <= 32
+        && (data.budgetMax == null || (data.budgetMax is number && data.budgetMax >= 0 && data.budgetMax <= 5000000))
+        && data.moveInDate is string && data.moveInDate.size() <= 40
+        && data.propertyCode is string && data.propertyCode.size() <= 32
+        && data.message is string && data.message.size() <= 1000
+        && data.sourcePage is string && data.sourcePage.size() <= 200
+        && data.utmSource is string && data.utmSource.size() <= 80
+        && data.utmMedium is string && data.utmMedium.size() <= 80
+        && data.utmCampaign is string && data.utmCampaign.size() <= 100
+        && data.status in ['new', 'converted', 'dismissed']
+        && data.convertedLeadId is string && data.convertedLeadId.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCrmAnalyticsEvent(data) {
+      return data.keys().hasAll([
+          'eventName', 'sessionId', 'pagePath', 'referrerDomain', 'deviceCategory',
+          'browserCategory', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent',
+          'utmTerm', 'propertyCode', 'locality', 'propertyType', 'searchQuery',
+          'budgetBucket', 'channel', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'eventName', 'sessionId', 'pagePath', 'referrerDomain', 'deviceCategory',
+          'browserCategory', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent',
+          'utmTerm', 'propertyCode', 'locality', 'propertyType', 'searchQuery',
+          'budgetBucket', 'channel', 'createdAt'
+        ])
+        && data.eventName in [
+          'page_view', 'session_start', 'property_view', 'property_search',
+          'location_search', 'filter_applied', 'property_shared', 'property_saved',
+          'whatsapp_click', 'telegram_click', 'phone_call_click',
+          'enquiry_form_started', 'enquiry_form_submitted',
+          'property_submission_started', 'property_submission_completed',
+          'roommate_listing_view', 'roommate_requirement_submitted',
+          'signup_completed', 'login_completed', 'site_visit_requested', 'consent_updated'
+        ]
+        && data.sessionId is string && data.sessionId.size() >= 6 && data.sessionId.size() <= 64
+        && data.pagePath is string && data.pagePath.size() >= 1 && data.pagePath.size() <= 200
+        && data.referrerDomain is string && data.referrerDomain.size() <= 120
+        && data.deviceCategory in ['mobile', 'tablet', 'desktop']
+        && data.browserCategory is string && data.browserCategory.size() <= 48
+        && data.utmSource is string && data.utmSource.size() <= 80
+        && data.utmMedium is string && data.utmMedium.size() <= 80
+        && data.utmCampaign is string && data.utmCampaign.size() <= 100
+        && data.utmContent is string && data.utmContent.size() <= 100
+        && data.utmTerm is string && data.utmTerm.size() <= 100
+        && data.propertyCode is string && data.propertyCode.size() <= 32
+        && data.locality is string && data.locality.size() <= 100
+        && data.propertyType is string && data.propertyType.size() <= 32
+        && data.searchQuery is string && data.searchQuery.size() <= 160
+        && data.budgetBucket is string && data.budgetBucket.size() <= 48
+        && data.channel is string && data.channel.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCrmTask(data) {
+      return data.keys().hasAll([
+          'title', 'category', 'priority', 'status', 'dueDate', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'description', 'category', 'priority', 'status', 'dueDate',
+          'leadId', 'leadName', 'propertyCode', 'assignedTo', 'completedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 180
+        && isOptString(data, 'description', 1000)
+        && data.category in [
+          'Follow-up Call', 'WhatsApp Follow-up', 'Owner Availability Check',
+          'Site Visit Prep', 'Agreement / KYC', 'General Task'
+        ]
+        && data.priority in ['Hot', 'Warm', 'Cold']
+        && data.status in ['Pending', 'In Progress', 'Completed', 'Cancelled']
+        && data.dueDate is string && data.dueDate.size() <= 40
+        && isOptString(data, 'leadId', 128)
+        && isOptString(data, 'leadName', 120)
+        && isOptString(data, 'propertyCode', 32)
+        && isOptString(data, 'assignedTo', 160)
+        && isOptString(data, 'completedAt', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCrmSiteVisit(data) {
+      return data.keys().hasAll([
+          'visitCode', 'customerName', 'scheduledAt', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'visitCode', 'leadId', 'customerName', 'customerPhone', 'propertyCode',
+          'propertyTitle', 'locality', 'ownerOrBrokerName', 'ownerOrBrokerPhone',
+          'scheduledAt', 'status', 'confirmationNote', 'feedback', 'assignedTo',
+          'createdAt', 'updatedAt'
+        ])
+        && data.visitCode is string && data.visitCode.size() >= 3 && data.visitCode.size() <= 32
+        && isOptString(data, 'leadId', 128)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && isOptString(data, 'customerPhone', 24)
+        && isOptString(data, 'propertyCode', 32)
+        && isOptString(data, 'propertyTitle', 180)
+        && isOptString(data, 'locality', 100)
+        && isOptString(data, 'ownerOrBrokerName', 120)
+        && isOptString(data, 'ownerOrBrokerPhone', 24)
+        && data.scheduledAt is string && data.scheduledAt.size() <= 40
+        && data.status in ['Requested', 'Scheduled', 'Confirmed', 'Completed', 'Rescheduled', 'Cancelled', 'No-show']
+        && isOptString(data, 'confirmationNote', 400)
+        && isOptString(data, 'feedback', 1200)
+        && isOptString(data, 'assignedTo', 160)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCrmDeal(data) {
+      return data.keys().hasAll([
+          'dealCode', 'customerName', 'agreedBrokeragePaise', 'dealStatus',
+          'paymentStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'dealCode', 'leadId', 'customerName', 'customerPhone', 'propertyCode',
+          'propertyTitle', 'locality', 'ownerName', 'monthlyRentPaise',
+          'securityDepositPaise', 'agreedBrokeragePaise', 'tenantBrokeragePaise',
+          'ownerBrokeragePaise', 'brokerSharePaise', 'discountPaise',
+          'amountReceivedPaise', 'paymentStatus', 'paymentMethod', 'dealStatus',
+          'moveInDate', 'closedAt', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.dealCode is string && data.dealCode.size() >= 3 && data.dealCode.size() <= 32
+        && isOptString(data, 'leadId', 128)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && isOptString(data, 'customerPhone', 24)
+        && isOptString(data, 'propertyCode', 32)
+        && isOptString(data, 'propertyTitle', 180)
+        && isOptString(data, 'locality', 100)
+        && isOptString(data, 'ownerName', 120)
+        && isOptNumber(data, 'monthlyRentPaise', 0, 500000000)
+        && isOptNumber(data, 'securityDepositPaise', 0, 2000000000)
+        && data.agreedBrokeragePaise is number && data.agreedBrokeragePaise >= 0 && data.agreedBrokeragePaise <= 500000000
+        && isOptNumber(data, 'tenantBrokeragePaise', 0, 500000000)
+        && isOptNumber(data, 'ownerBrokeragePaise', 0, 500000000)
+        && isOptNumber(data, 'brokerSharePaise', 0, 500000000)
+        && isOptNumber(data, 'discountPaise', 0, 500000000)
+        && isOptNumber(data, 'amountReceivedPaise', 0, 500000000)
+        && data.paymentStatus in ['Unpaid', 'Partially Paid', 'Paid']
+        && isOptString(data, 'paymentMethod', 32)
+        && data.dealStatus in ['Negotiation', 'Token Received', 'Agreement Pending', 'Closed Won', 'Closed Lost']
+        && isOptString(data, 'moveInDate', 40)
+        && isOptString(data, 'closedAt', 40)
+        && isOptString(data, 'notes', 1500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCrmExpense(data) {
+      return data.keys().hasAll(['title', 'category', 'amountPaise', 'incurredOn', 'createdAt'])
+        && data.keys().hasOnly(['title', 'category', 'amountPaise', 'incurredOn', 'notes', 'createdAt'])
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 60
+        && data.amountPaise is number && data.amountPaise >= 0 && data.amountPaise <= 500000000
+        && data.incurredOn is string && data.incurredOn.size() <= 24
+        && isOptString(data, 'notes', 500)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCrmConversation(data) {
+      return data.keys().hasAll(['customerName', 'channel', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'leadId', 'contactId', 'customerName', 'customerPhone', 'channel',
+          'status', 'unreadCount', 'lastMessagePreview', 'lastMessageAt',
+          'assignedTo', 'tags', 'createdAt', 'updatedAt'
+        ])
+        && isOptString(data, 'leadId', 128)
+        && isOptString(data, 'contactId', 128)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && isOptString(data, 'customerPhone', 24)
+        && data.channel in ['WhatsApp', 'Telegram', 'Website', 'Phone Call', 'Instagram', 'Facebook']
+        && data.status in ['Open', 'Pending', 'Closed']
+        && isOptNumber(data, 'unreadCount', 0, 10000)
+        && isOptString(data, 'lastMessagePreview', 300)
+        && isOptString(data, 'lastMessageAt', 40)
+        && isOptString(data, 'assignedTo', 160)
+        && isOptStringList(data, 'tags', 20)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCrmMessage(data) {
+      return data.keys().hasAll(['conversationId', 'channel', 'direction', 'body', 'deliveryStatus', 'createdAt'])
+        && data.keys().hasOnly([
+          'conversationId', 'leadId', 'channel', 'direction', 'body',
+          'deliveryStatus', 'providerMessageId', 'propertyCodeRef', 'createdBy', 'createdAt'
+        ])
+        && data.conversationId is string && data.conversationId.size() >= 1 && data.conversationId.size() <= 128
+        && isOptString(data, 'leadId', 128)
+        && data.channel in ['WhatsApp', 'Telegram', 'Website', 'Phone Call', 'Instagram', 'Facebook']
+        && data.direction in ['inbound', 'outbound']
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 4000
+        && data.deliveryStatus in [
+          'external_click', 'manual_log', 'api_sent', 'api_delivered',
+          'api_read', 'api_failed', 'inbound_webhook'
+        ]
+        && isOptString(data, 'providerMessageId', 160)
+        && isOptString(data, 'propertyCodeRef', 32)
+        && isOptString(data, 'createdBy', 160)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCrmTemplate(data) {
+      return data.keys().hasAll(['name', 'category', 'language', 'channel', 'body', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'category', 'language', 'channel', 'body', 'isDefault', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.category is string && data.category.size() <= 80
+        && data.language in ['English', 'Hindi', 'Marathi']
+        && data.channel in ['WhatsApp', 'Telegram', 'Any']
+        && data.body is string && data.body.size() >= 5 && data.body.size() <= 3000
+        && isOptBool(data, 'isDefault')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCrmCampaign(data) {
+      return data.keys().hasAll(['name', 'utmSource', 'utmMedium', 'utmCampaign', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'name', 'channel', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent',
+          'targetPath', 'budgetPaise', 'notes', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && isOptString(data, 'channel', 60)
+        && data.utmSource is string && data.utmSource.size() <= 80
+        && data.utmMedium is string && data.utmMedium.size() <= 80
+        && data.utmCampaign is string && data.utmCampaign.size() <= 100
+        && isOptString(data, 'utmContent', 100)
+        && isOptString(data, 'targetPath', 200)
+        && isOptNumber(data, 'budgetPaise', 0, 500000000)
+        && isOptString(data, 'notes', 1000)
+        && data.status in ['Active', 'Paused', 'Completed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCrmAutomationRule(data) {
+      return data.keys().hasAll(['name', 'trigger', 'action', 'enabled', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'name', 'description', 'trigger', 'action', 'delayHours', 'enabled',
+          'respectQuietHours', 'runCount', 'lastRunAt', 'createdAt', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 140
+        && isOptString(data, 'description', 400)
+        && data.trigger is string && data.trigger.size() <= 64
+        && data.action is string && data.action.size() <= 64
+        && isOptNumber(data, 'delayHours', 0, 720)
+        && data.enabled is bool
+        && isOptBool(data, 'respectQuietHours')
+        && isOptNumber(data, 'runCount', 0, 1000000)
+        && isOptString(data, 'lastRunAt', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCrmAutomationRun(data) {
+      return data.keys().hasAll(['ruleId', 'ruleName', 'trigger', 'action', 'status', 'createdAt'])
+        && data.keys().hasOnly(['ruleId', 'ruleName', 'trigger', 'action', 'targetRef', 'status', 'detail', 'createdAt'])
+        && data.ruleId is string && data.ruleId.size() <= 128
+        && data.ruleName is string && data.ruleName.size() <= 140
+        && data.trigger is string && data.trigger.size() <= 64
+        && data.action is string && data.action.size() <= 64
+        && isOptString(data, 'targetRef', 120)
+        && data.status in ['Succeeded', 'Skipped (Quiet Hours)', 'Failed']
+        && isOptString(data, 'detail', 400)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCrmAuditLog(data) {
+      return data.keys().hasAll(['actorEmail', 'action', 'entityType', 'entityId', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['actorEmail', 'action', 'entityType', 'entityId', 'summary', 'createdAt'])
+        && data.actorEmail is string && data.actorEmail.size() <= 160
+        && data.action is string && data.action.size() <= 80
+        && data.entityType is string && data.entityType.size() <= 60
+        && data.entityId is string && data.entityId.size() <= 128
+        && data.summary is string && data.summary.size() <= 400
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCrmSettings(data) {
+      return data.keys().hasAll(['businessName', 'analyticsRetentionDays', 'updatedAt'])
+        && data.keys().hasOnly([
+          'businessName', 'whatsappHelpdeskNumber', 'telegramBotUsername',
+          'telegramBotUrl', 'analyticsRetentionDays', 'quietHoursStart',
+          'quietHoursEnd', 'ownerReconfirmDays', 'matchingWeights',
+          'ga4MeasurementId', 'searchConsolePropertyUrl', 'updatedAt'
+        ])
+        && data.businessName is string && data.businessName.size() >= 2 && data.businessName.size() <= 120
+        && isOptString(data, 'whatsappHelpdeskNumber', 24)
+        && isOptString(data, 'telegramBotUsername', 64)
+        && isOptString(data, 'telegramBotUrl', 200)
+        && data.analyticsRetentionDays is number && data.analyticsRetentionDays >= 7 && data.analyticsRetentionDays <= 730
+        && isOptString(data, 'quietHoursStart', 10)
+        && isOptString(data, 'quietHoursEnd', 10)
+        && isOptNumber(data, 'ownerReconfirmDays', 1, 90)
+        && (!('matchingWeights' in data) || data.matchingWeights is map)
+        && isOptString(data, 'ga4MeasurementId', 64)
+        && isOptString(data, 'searchConsolePropertyUrl', 200)
+        && data.updatedAt is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // Public Create-Only CRM Intake & First-Party Analytics
+    // ---------------------------------------------------------
+    match /crm_public_enquiries/{enquiryId} {
+      allow get: if isSoleAdmin() && isValidId(enquiryId);
+      allow list: if isSoleAdmin();
+      allow create: if isValidId(enquiryId)
+        && isValidCrmPublicEnquiry(incoming())
+        && incoming().status == 'new'
+        && incoming().convertedLeadId == ''
+        && incoming().createdAt == request.time;
+      allow update: if isSoleAdmin()
+        && isValidId(enquiryId)
+        && isValidCrmPublicEnquiry(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'convertedLeadId']);
+      allow delete: if isSoleAdmin() && isValidId(enquiryId);
+    }
+
+    match /crm_analytics_events/{eventId} {
+      allow get: if isSoleAdmin() && isValidId(eventId);
+      allow list: if isSoleAdmin();
+      allow create: if isValidId(eventId)
+        && isValidCrmAnalyticsEvent(incoming())
+        && incoming().createdAt == request.time;
+      allow delete: if isSoleAdmin() && isValidId(eventId);
+    }
+
+    // ---------------------------------------------------------
+    // Private Sole-Admin CRM Collections
+    // ---------------------------------------------------------
+    match /crm_leads/{leadId} {
+      allow get: if isSoleAdmin() && isValidId(leadId);
+      allow list: if isSoleAdmin();
+      allow create: if isSoleAdmin() && isValidId(leadId) && isValidCrmLead(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isSoleAdmin() && isValidId(leadId) && isValidCrmLead(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isSoleAdmin() && isValidId(leadId);
+    }
+
+    match /crm_contacts/{contactId} {
+      allow get: if isSoleAdmin() && isValidId(contactId);
+      allow list: if isSoleAdmin();
+      allow create: if isSoleAdmin() && isValidId(contactId) && isValidCrmContact(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isSoleAdmin() && isValidId(contactId) && isValidCrmContact(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isSoleAdmin() && isValidId(contactId);
+    }
+
+    match /crm_requirements/{reqId} {
+      allow get: if isSoleAdmin() && isValidId(reqId);
+      allow list: if isSoleAdmin();
+      allow create: if isSoleAdmin() && isValidId(reqId) && isValidCrmRequirement(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isSoleAdmin() && isValidId(reqId) && isValidCrmRequirement(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isSoleAdmin() && isValidId(reqId);
+    }
+
+    match /crm_tasks/{taskId} {
+      allow get: if isSoleAdmin() && isValidId(taskId);
+      allow list: if isSoleAdmin();
+      allow create: if isSoleAdmin() && isValidId(taskId) && isValidCrmTask(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isSoleAdmin() && isValidId(taskId) && isValidCrmTask(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isSoleAdmin() && isValidId(taskId);
+    }
+
+    match /crm_site_visits/{visitId} {
+      allow get: if isSoleAdmin() && isValidId(visitId);
+      allow list: if isSoleAdmin();
+      allow create: if isSoleAdmin() && isValidId(visitId) && isValidCrmSiteVisit(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isSoleAdmin() && isValidId(visitId) && isValidCrmSiteVisit(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isSoleAdmin() && isValidId(visitId);
+    }
+
+    match /crm_deals/{dealId} {
+      allow get: if isSoleAdmin() && isValidId(dealId);
+      allow list: if isSoleAdmin();
+      allow create: if isSoleAdmin() && isValidId(dealId) && isValidCrmDeal(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isSoleAdmin() && isValidId(dealId) && isValidCrmDeal(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isSoleAdmin() && isValidId(dealId);
+    }
+
+    match /crm_expenses/{expenseId} {
+      allow get: if isSoleAdmin() && isValidId(expenseId);
+      allow list: if isSoleAdmin();
+      allow create: if isSoleAdmin() && isValidId(expenseId) && isValidCrmExpense(incoming()) && incoming().createdAt == request.time;
+      allow delete: if isSoleAdmin() && isValidId(expenseId);
+    }
+
+    match /crm_conversations/{convId} {
+      allow get: if isSoleAdmin() && isValidId(convId);
+      allow list: if isSoleAdmin();
+      allow create: if isSoleAdmin() && isValidId(convId) && isValidCrmConversation(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isSoleAdmin() && isValidId(convId) && isValidCrmConversation(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isSoleAdmin() && isValidId(convId);
+    }
+
+    match /crm_messages/{msgId} {
+      allow get: if isSoleAdmin() && isValidId(msgId);
+      allow list: if isSoleAdmin();
+      allow create: if isSoleAdmin() && isValidId(msgId) && isValidCrmMessage(incoming()) && incoming().createdAt == request.time;
+      allow delete: if isSoleAdmin() && isValidId(msgId);
+    }
+
+    match /crm_templates/{tplId} {
+      allow get: if isSoleAdmin() && isValidId(tplId);
+      allow list: if isSoleAdmin();
+      allow create: if isSoleAdmin() && isValidId(tplId) && isValidCrmTemplate(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isSoleAdmin() && isValidId(tplId) && isValidCrmTemplate(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isSoleAdmin() && isValidId(tplId);
+    }
+
+    match /crm_campaigns/{campId} {
+      allow get: if isSoleAdmin() && isValidId(campId);
+      allow list: if isSoleAdmin();
+      allow create: if isSoleAdmin() && isValidId(campId) && isValidCrmCampaign(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isSoleAdmin() && isValidId(campId) && isValidCrmCampaign(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isSoleAdmin() && isValidId(campId);
+    }
+
+    match /crm_automation_rules/{ruleId} {
+      allow get: if isSoleAdmin() && isValidId(ruleId);
+      allow list: if isSoleAdmin();
+      allow create: if isSoleAdmin() && isValidId(ruleId) && isValidCrmAutomationRule(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isSoleAdmin() && isValidId(ruleId) && isValidCrmAutomationRule(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isSoleAdmin() && isValidId(ruleId);
+    }
+
+    match /crm_automation_runs/{runId} {
+      allow get: if isSoleAdmin() && isValidId(runId);
+      allow list: if isSoleAdmin();
+      allow create: if isSoleAdmin() && isValidId(runId) && isValidCrmAutomationRun(incoming()) && incoming().createdAt == request.time;
+      allow delete: if isSoleAdmin() && isValidId(runId);
+    }
+
+    match /crm_audit_logs/{logId} {
+      allow get: if isSoleAdmin() && isValidId(logId);
+      allow list: if isSoleAdmin();
+      allow create: if isSoleAdmin() && isValidId(logId) && isValidCrmAuditLog(incoming()) && incoming().createdAt == request.time;
+    }
+
+    match /crm_settings/{settingId} {
+      allow get: if isSoleAdmin() && isValidId(settingId);
+      allow list: if isSoleAdmin();
+      allow create, update: if isSoleAdmin() && isValidId(settingId) && isValidCrmSettings(incoming()) && incoming().updatedAt == request.time;
+    }
   }
 }

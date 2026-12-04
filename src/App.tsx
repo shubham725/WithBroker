@@ -17,7 +17,9 @@ import { RoommateSection } from './components/RoommateSection';
 import { SeoLandingView } from './components/SeoLandingView';
 import { SharePropertyModal } from './components/SharePropertyModal';
 import { FloatingWhatsAppButton } from './components/WhatsAppButton';
+import { PrivacyNoticeBar } from './components/PrivacyNoticeBar';
 import { AuthProvider } from './contexts/AuthContext';
+import { trackAnalyticsEvent } from './lib/analyticsTracker';
 import {
   type SeoLandingMatch,
   propertyMatchesSeoArea,
@@ -80,7 +82,7 @@ function WithBrokerAppContent() {
 
   const [view, setView] = useState<'public' | 'admin' | 'owner-form'>(() => initialRoute.view);
   const [activeSeoLanding, setActiveSeoLanding] = useState<SeoLandingMatch | null>(
-    () => initialRoute.seoLanding
+    () => initialRoute.seoPage
   );
   const [requestedPropertyId, setRequestedPropertyId] = useState<string | null>(
     () => initialRoute.propertyId
@@ -199,7 +201,7 @@ function WithBrokerAppContent() {
     const syncRoute = () => {
       const next = readBrowserRoute();
       setView(next.view);
-      setActiveSeoLanding(next.seoLanding);
+      setActiveSeoLanding(next.seoPage);
       setRequestedPropertyId(next.propertyId);
       setRequestedRoommateId(next.roommateId);
       if (!next.propertyId) {
@@ -254,6 +256,56 @@ function WithBrokerAppContent() {
       // Ignore storage quota errors in restricted contexts
     }
   }, [savedIds]);
+
+  // First-party privacy-safe page view tracking (public site only)
+  useEffect(() => {
+    if (view !== 'public') return;
+    const currentPath =
+      activeSeoLanding?.canonicalPath ||
+      (typeof window !== 'undefined' ? window.location.pathname : '/');
+    void trackAnalyticsEvent('page_view', {
+      pagePath: currentPath,
+      locality: activeSeoLanding && 'area' in activeSeoLanding ? activeSeoLanding.area.name : '',
+    });
+  }, [view, activeSeoLanding]);
+
+  // Track public property & roommate detail views
+  useEffect(() => {
+    if (!selectedProperty || view !== 'public') return;
+    void trackAnalyticsEvent('property_view', {
+      propertyCode: selectedProperty.propertyCode || selectedProperty.id,
+      locality: selectedProperty.locality,
+      propertyType: selectedProperty.propertyType,
+    });
+  }, [selectedProperty, view]);
+
+  useEffect(() => {
+    if (!selectedRoommate || view !== 'public') return;
+    void trackAnalyticsEvent('roommate_listing_view', {
+      propertyCode: selectedRoommate.listingCode,
+      locality: selectedRoommate.location,
+      propertyType: selectedRoommate.roomType,
+    });
+  }, [selectedRoommate, view]);
+
+  // Track search/filter changes when user narrows location, type, or budget
+  useEffect(() => {
+    if (view !== 'public') return;
+    const hasCustomFilter =
+      filters.location !== 'all' ||
+      filters.propertyType !== 'all' ||
+      filters.maxRent !== null ||
+      filters.furnishing !== 'all';
+    if (!hasCustomFilter) return;
+    const timer = window.setTimeout(() => {
+      void trackAnalyticsEvent(filters.location !== 'all' ? 'location_search' : 'filter_applied', {
+        locality: filters.location !== 'all' ? filters.location : '',
+        propertyType: filters.propertyType !== 'all' ? filters.propertyType : '',
+        budgetBucket: filters.maxRent ? `<=₹${filters.maxRent}` : '',
+      });
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [filters.location, filters.propertyType, filters.maxRent, filters.furnishing, view]);
 
   // Resolve /property/:id and ?flat=:id deep links cleanly; redirect gracefully if listing does not exist
   useEffect(() => {
@@ -338,14 +390,32 @@ function WithBrokerAppContent() {
 
   // Dynamically update document.title, OpenGraph tags, Twitter Card, canonical URL, robots, and JSON-LD
   useEffect(() => {
+    const isRentedSelected = Boolean(selectedProperty && isPropertyRentedOut(selectedProperty));
+    const isThinLocation =
+      view === 'public' &&
+      !selectedProperty &&
+      !selectedRoommate &&
+      activeSeoLanding?.type === 'location' &&
+      !locationHasActiveListings;
+
     applyClientDocumentMetadata(
       view === 'public' ? selectedProperty : null,
       view,
       view === 'public' ? selectedRoommate : null,
       view === 'public' ? activeSeoLanding : null,
-      locationHasActiveListings
+      {
+        shouldNoIndex: isRentedSelected || isThinLocation,
+        privateNoFollow: view === 'admin' || myRoommatesOpen,
+      }
     );
-  }, [selectedProperty, selectedRoommate, activeSeoLanding, locationHasActiveListings, view]);
+  }, [
+    selectedProperty,
+    selectedRoommate,
+    activeSeoLanding,
+    locationHasActiveListings,
+    myRoommatesOpen,
+    view,
+  ]);
 
   const handleOpenPropertyDetails = (property: PropertyListing) => {
     const code = property.propertyCode || property.id;
@@ -413,9 +483,9 @@ function WithBrokerAppContent() {
     setRequestedRoommateId(null);
     setRouteNotice(null);
     setView(parsed.view);
-    setActiveSeoLanding(parsed.seoLanding);
+    setActiveSeoLanding(parsed.seoPage);
     if (typeof window !== 'undefined') {
-      const nextUrl = parsed.seoLanding ? parsed.seoLanding.canonicalPath : normalized;
+      const nextUrl = parsed.seoPage ? parsed.seoPage.canonicalPath : normalized;
       if (window.location.pathname !== nextUrl || window.location.search || window.location.hash) {
         window.history.pushState(null, '', nextUrl);
       }
@@ -434,9 +504,18 @@ function WithBrokerAppContent() {
   );
 
   const handleToggleSave = (propertyId: string) => {
-    setSavedIds((prev) =>
-      prev.includes(propertyId) ? prev.filter((id) => id !== propertyId) : [...prev, propertyId]
-    );
+    setSavedIds((prev) => {
+      const exists = prev.includes(propertyId);
+      if (!exists) {
+        const matched = allProperties.find((p) => p.id === propertyId);
+        void trackAnalyticsEvent('property_saved', {
+          propertyCode: matched?.propertyCode || propertyId,
+          locality: matched?.locality || '',
+          propertyType: matched?.propertyType || '',
+        });
+      }
+      return exists ? prev.filter((id) => id !== propertyId) : [...prev, propertyId];
+    });
   };
 
   const scrollToFlats = () => {
@@ -535,6 +614,26 @@ function WithBrokerAppContent() {
         window.history.pushState(null, '', '/');
       }
       window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const handleNavigateHomeSection = (sectionId: string) => {
+    setActiveSeoLanding(null);
+    setSelectedProperty(null);
+    setRequestedPropertyId(null);
+    setSelectedRoommate(null);
+    setRequestedRoommateId(null);
+    setRouteNotice(null);
+    if (typeof window !== 'undefined') {
+      if (window.location.pathname !== '/' || window.location.search) {
+        window.history.pushState(null, '', `/#${sectionId}`);
+      }
+      window.setTimeout(() => {
+        const el = document.getElementById(sectionId);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }, 120);
     }
   };
 
@@ -661,6 +760,7 @@ function WithBrokerAppContent() {
         onOpenContactModal={() => setContactModalOpen(true)}
         onOpenAdmin={openAdminDashboard}
         onResetHome={handleResetHome}
+        onNavigateSection={handleNavigateHomeSection}
       />
 
       <main className="flex-1">
@@ -840,6 +940,8 @@ function WithBrokerAppContent() {
         onClose={() => setContactModalOpen(false)}
         onOpenPostModal={() => setPostModalOpen(true)}
       />
+
+      <PrivacyNoticeBar />
     </div>
   );
 }

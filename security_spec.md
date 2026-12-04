@@ -20,3 +20,11 @@
 10. **Timestamp Spoofing**: Client sends backdated `createdAt` or `updatedAt != request.time` -> DENIED.
 11. **Report Tampering**: Non-admin tries to `list` or `update` `/roommate_reports` -> DENIED.
 12. **Resource Exhaustion / Value Poisoning**: Payload with 50KB description or invalid `listingCode` -> DENIED via strict `.size()` and regex guards.
+
+## CRM & First-Party Analytics Invariants
+13. **Zero Public Exposure of CRM Collections**: All 15 operational CRM collections (`crm_leads`, `crm_contacts`, `crm_requirements`, `crm_tasks`, `crm_site_visits`, `crm_deals`, `crm_expenses`, `crm_conversations`, `crm_messages`, `crm_templates`, `crm_campaigns`, `crm_automation_rules`, `crm_automation_runs`, `crm_audit_logs`, `crm_settings`) enforce `isSoleAdmin()` on every `get`, `list`, `create`, `update`, and `delete`.
+14. **Public Enquiry Intake Isolation**: `/crm_public_enquiries` allows public `create` ONLY with `status == 'new'`, `convertedLeadId == ''`, `createdAt == request.time`, valid 10-digit Indian phone, and strict `keys().hasOnly(...)`. Public `get`, `list`, `update`, and `delete` are strictly DENIED.
+15. **Privacy-Safe First-Party Analytics**: `/crm_analytics_events` allows public `create` ONLY for the 21 enumerated event names, with zero PII fields allowed in `keys().hasOnly(...)`, capped string lengths, and `createdAt == request.time`. Public `get`, `list`, `update`, and `delete` are strictly DENIED.
+16. **Immutable Audit Trail**: `/crm_audit_logs` permits `get`, `list`, and `create` only for `isSoleAdmin()` with `createdAt == request.time`; `update` and `delete` are permanently DENIED.
+17. **Webhook & Server API Hardening**: Meta WhatsApp webhook verifies HMAC-SHA256 `X-Hub-Signature-256` using `crypto.timingSafeEqual`; Telegram webhook verifies `X-Telegram-Bot-Api-Secret-Token` using `crypto.timingSafeEqual`; `/api/crm/*` admin routes require a verified sole-admin Firebase ID token.
+

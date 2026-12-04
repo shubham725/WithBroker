@@ -301,7 +301,7 @@ export function buildClientPageMetadata(
     const snippet = (property.shortDescription || property.fullDescription || '').trim();
     const shortSnippet = snippet.length > 110 ? `${snippet.slice(0, 107).trim()}...` : snippet;
     const description = [
-      `Rent: ${rentFormatted}/mo`,
+      `Rent: ${rentFormatted}/month`,
       `Deposit: ${depositText}`,
       `Location: ${locationDisplay}`,
       shortSnippet || `${property.furnishing} ${property.propertyType} on WithBroker.`,
@@ -512,6 +512,39 @@ export function buildClientPageMetadata(
       };
     }
 
+    if (seoPage.type === 'guides-index') {
+      const title = 'Pune Rental & Roommate Guides | WithBroker';
+      const description =
+        'Practical tenant, flatmate, and owner guides for renting 1RK, 1BHK & 2BHK flats and finding verified roommates across Pune.';
+      return {
+        title,
+        description,
+        ogTitle: title,
+        ogDescription: description,
+        ogImage: defaultImage,
+        ogImageAlt: 'WithBroker Pune Rental and Roommate Guides',
+        ogUrl: canonicalUrl,
+        ogType: 'website',
+        canonicalUrl,
+        jsonLd: {
+          '@context': 'https://schema.org',
+          '@graph': [
+            {
+              '@type': 'CollectionPage',
+              name: 'Pune Rental & Roommate Guides',
+              description,
+              url: canonicalUrl,
+              inLanguage: 'en-IN',
+            },
+            buildBreadcrumbList([
+              { name: 'Home', url: `${cleanOrigin}/` },
+              { name: 'Pune Rental Guides', url: canonicalUrl },
+            ]),
+          ],
+        },
+      };
+    }
+
     const { guide } = seoPage;
     return {
       title: guide.seoTitle,
@@ -551,7 +584,7 @@ export function buildClientPageMetadata(
           },
           buildBreadcrumbList([
             { name: 'Home', url: `${cleanOrigin}/` },
-            { name: 'Pune Rental Guides', url: `${cleanOrigin}/flats-for-rent-in-pune` },
+            { name: 'Pune Rental Guides', url: `${cleanOrigin}/guides` },
             { name: guide.title, url: canonicalUrl },
           ]),
           ...(guide.faqs.length > 0 ? [buildFaqPageSchema(guide.faqs)] : []),
@@ -706,12 +739,9 @@ export function applyClientDocumentMetadata(
   options: ApplyDocumentMetadataOptions = {}
 ): void {
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
-  const origin =
-    window.location.origin && window.location.origin.startsWith('http')
-      ? window.location.origin
-      : WEBSITE_URL;
+  const canonicalOrigin = WEBSITE_URL.replace(/\/+$/, '');
 
-  const meta = buildClientPageMetadata(property, view, origin, roommate, seoPage);
+  const meta = buildClientPageMetadata(property, view, canonicalOrigin, roommate, seoPage);
 
   document.title = meta.title;
   upsertCanonicalLink(meta.canonicalUrl);

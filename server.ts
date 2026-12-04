@@ -8,8 +8,10 @@ import {
   fetchPublicPhotoBytes,
   fetchPublicPropertyForOg,
   fetchPublicRoommateForOg,
+  injectNoIndexIntoHtml,
   injectPropertyOgIntoHtml,
   injectRoommateOgIntoHtml,
+  injectSeoLandingIntoHtml,
   resolveRequestOrigin,
 } from './src/lib/propertyOg.ts';
 import sitemapHandler from './api/sitemap.ts';
@@ -17,6 +19,13 @@ import {
   runAdminPropertyAssistant,
   verifySoleAdminFirebaseToken,
 } from './src/lib/adminAiPropertyChat.ts';
+import whatsappWebhookHandler from './api/webhooks/whatsapp.ts';
+import telegramWebhookHandler from './api/webhooks/telegram.ts';
+import crmIntegrationsHandler from './api/crm/integrations.ts';
+import {
+  sendTelegramAdminAlert,
+  verifyCronSecret,
+} from './src/lib/crmServer.ts';
 import {
   DuplicateSubmissionError,
   createPropertySubmission,
@@ -123,7 +132,16 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use('/api/admin/ai-property-chat', express.json({ limit: '12mb' }));
-  app.use(express.json({ limit: '2mb' }));
+  app.use(
+    express.json({
+      limit: '2mb',
+      verify: (req, _res, buf) => {
+        if (req.url?.startsWith('/api/webhooks/whatsapp')) {
+          (req as unknown as { rawBody?: Buffer }).rawBody = buf;
+        }
+      },
+    })
+  );
 
   // Public API: Fetch approved & live properties (Pending/Rejected & private PII never exposed)
   app.get('/api/properties', async (_req, res) => {
@@ -599,6 +617,39 @@ async function startServer() {
     return res.status(200).json(result.data);
   });
 
+  // Official Meta WhatsApp Business Cloud API webhook (GET challenge + POST HMAC-SHA256 verified)
+  app.all('/api/webhooks/whatsapp', async (req, res) => {
+    await whatsappWebhookHandler(req, res);
+  });
+
+  // Official Telegram Bot API webhook (POST secret-token verified)
+  app.post('/api/webhooks/telegram', async (req, res) => {
+    await telegramWebhookHandler(req, res);
+  });
+
+  // Sole-Admin CRM Integrations Status, Live Connection Tests & Telegram Admin Alerts
+  app.all('/api/crm/integrations', async (req, res) => {
+    await crmIntegrationsHandler(req, res);
+  });
+
+  // Scheduled Daily Summary Endpoint (verified by CRM_CRON_SECRET or Sole Admin token)
+  app.post('/api/crm/cron/daily-summary', async (req, res) => {
+    const cronAuthorized = verifyCronSecret(req.headers.authorization, process.env.CRM_CRON_SECRET);
+    if (!cronAuthorized) {
+      const adminAuthCheck = await verifySoleAdminFirebaseToken(req.headers.authorization);
+      if (adminAuthCheck.ok === false) {
+        return res.status(401).json({ error: 'Unauthorized cron or admin request.' });
+      }
+    }
+    const summaryText =
+      typeof req.body?.summary === 'string' && req.body.summary.trim()
+        ? req.body.summary.trim().slice(0, 3000)
+        : 'WithBroker CRM Daily Summary check triggered.';
+    const telegramResult = await sendTelegramAdminAlert(summaryText);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).json({ ok: true, telegram: telegramResult });
+  });
+
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found.' });
   });
@@ -672,6 +723,52 @@ async function startServer() {
       }
     });
 
+    app.get(['/admin', '/my-roommates'], async (req, res, next) => {
+      try {
+        const templatePath = path.resolve(__dirname, 'index.html');
+        let html = fs.readFileSync(templatePath, 'utf-8');
+        const isAdmin = req.path.toLowerCase().startsWith('/admin');
+        html = injectNoIndexIntoHtml(
+          html,
+          isAdmin ? 'Admin Dashboard | WithBroker' : 'My Roommate Posts | WithBroker',
+          isAdmin
+            ? 'Private WithBroker administration portal.'
+            : 'Manage your active roommate listings on WithBroker.'
+        );
+        html = await vite.transformIndexHtml(req.originalUrl, html);
+        res.status(200).set({
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'private, no-store',
+        });
+        return res.send(html);
+      } catch (err) {
+        return next(err);
+      }
+    });
+
+    app.use(async (req, res, next) => {
+      if (req.method !== 'GET' || req.path.startsWith('/api/') || req.path.includes('.')) {
+        return next();
+      }
+      try {
+        const templatePath = path.resolve(__dirname, 'index.html');
+        const baseHtml = fs.readFileSync(templatePath, 'utf-8');
+        const origin = resolveRequestOrigin(req.headers);
+        const seoHtml = injectSeoLandingIntoHtml(baseHtml, req.path, origin);
+        if (!seoHtml) {
+          return next();
+        }
+        const transformed = await vite.transformIndexHtml(req.originalUrl, seoHtml);
+        res.status(200).set({
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'public, max-age=0, s-maxage=300',
+        });
+        return res.send(transformed);
+      } catch (err) {
+        return next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
@@ -705,9 +802,34 @@ async function startServer() {
       return res.send(html);
     });
 
+    app.get(['/admin', '/my-roommates'], (req, res) => {
+      const isAdmin = req.path.toLowerCase().startsWith('/admin');
+      const html = injectNoIndexIntoHtml(
+        distIndexHtml,
+        isAdmin ? 'Admin Dashboard | WithBroker' : 'My Roommate Posts | WithBroker',
+        isAdmin
+          ? 'Private WithBroker administration portal.'
+          : 'Manage your active roommate listings on WithBroker.'
+      );
+      res.status(200).set({
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'private, no-store',
+      });
+      return res.send(html);
+    });
+
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    app.get('*', (req, res) => {
+      const origin = resolveRequestOrigin(req.headers);
+      const seoHtml = injectSeoLandingIntoHtml(distIndexHtml, req.path, origin);
+      if (seoHtml) {
+        res.status(200).set({
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'public, max-age=0, s-maxage=600, stale-while-revalidate=1800',
+        });
+        return res.send(seoHtml);
+      }
+      return res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 

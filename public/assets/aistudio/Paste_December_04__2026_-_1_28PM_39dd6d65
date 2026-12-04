@@ -1,0 +1,1656 @@
+# MASTER PROMPT — WITHBROKER ADVANCED CRM, BUSINESS MANAGEMENT, USER ANALYTICS & OMNICHANNEL LEAD TRACKING SYSTEM
+
+Act as a Senior Full-Stack Software Architect, CRM Product Engineer, Database Architect, UI/UX Designer, Business Automation Specialist, Cybersecurity Engineer and Quality Assurance Engineer with extensive experience building production-ready real estate CRM platforms.
+
+## PROJECT INFORMATION
+
+Project Name: WITHBROKER
+
+Website: https://www.withbrokers.in/
+
+Tagline: RENT • SEARCH • CONNECT
+
+Business Type: Rental property, roommate, flatmate and shared accommodation discovery platform.
+
+Primary Market: Pune, Maharashtra, India.
+
+Primary Users:
+- Property owners
+- Property brokers
+- Tenants
+- Students
+- Working professionals
+- People searching for roommates
+- Existing tenants looking for room partners
+- Business administrator
+
+## PRIMARY OBJECTIVE
+
+Upgrade my existing WithBroker web application by integrating a complete, advanced, production-ready CRM and business management system into my EXISTING ADMIN PANEL.
+
+The CRM must manage the complete business lifecycle, from website visitor acquisition and initial customer enquiry to property matching, communication, site visits, successful rentals and brokerage revenue.
+
+I want to manage my entire WithBroker business from one centralized dashboard.
+
+Do not simply provide suggestions, mockups or documentation. Inspect the existing project and implement the actual working features.
+
+---
+
+# PHASE 1 — STRICT EXISTING PROJECT PROTECTION
+
+Before writing any code, inspect the complete existing project.
+
+Identify:
+- Existing frontend framework and architecture.
+- Existing admin panel and routes.
+- Existing authentication.
+- Existing Supabase or other database configuration.
+- Existing property management system.
+- Existing roommate listing system.
+- Existing property submission forms.
+- Existing user roles and permissions.
+- Existing SEO implementation.
+- Existing WhatsApp sharing and enquiry functionality.
+- Existing mobile responsive design.
+- Existing API integrations.
+- Existing deployment configuration.
+
+MANDATORY RULES:
+
+1. Do not create a completely new website.
+2. Do not redesign the existing public website.
+3. Do not replace the existing admin panel.
+4. Do not remove existing admin features.
+5. Do not delete existing database records.
+6. Do not break existing authentication.
+7. Do not break property submission, approval or listing functionality.
+8. Do not break existing roommate functionality.
+9. Do not modify existing SEO unless necessary to fix an identified issue.
+10. Preserve existing URLs and routing.
+11. Preserve the current website branding and theme.
+12. Add CRM functionality as modular extensions.
+13. Reuse existing components, services and database tables where appropriate.
+14. Use backward-compatible database migrations.
+15. Create backups and a migration rollback strategy before destructive changes.
+16. Do not execute destructive database changes without explicit approval.
+17. Every new and existing admin page must be responsive on mobile, tablet, laptop and desktop.
+
+Use the existing technology stack wherever possible. Do not unnecessarily migrate to another framework.
+
+---
+
+# PHASE 2 — ADMIN PANEL NAVIGATION
+
+Extend the existing admin sidebar with the following modules.
+
+Preserve all existing menu items.
+
+New CRM navigation:
+
+**Overview**
+- Dashboard
+- Live Website Activity
+- Business Performance
+
+**CRM Management**
+- All Leads
+- New Leads
+- Tenant Requirements
+- Property Owners
+- Brokers
+- Roommate Requirements
+- Contacts
+- Lead Pipeline
+
+**Property Management**
+- Existing Property Listings
+- Pending Approvals
+- Available Properties
+- Rented Properties
+- Roommate Listings
+- Property Matching
+
+**Communication**
+- Unified Inbox
+- WhatsApp Enquiries
+- Telegram Enquiries
+- Website Enquiries
+- Message Templates
+- Communication History
+
+**Business Operations**
+- Follow-ups
+- Tasks
+- Site Visits
+- Deals
+- Revenue and Brokerage
+- Calendar
+
+**Analytics**
+- Website Analytics
+- User Activity
+- Search Analytics
+- Lead Sources
+- Conversion Analytics
+- Area-wise Analytics
+- Campaign Analytics
+
+**Administration**
+- Reports and Exports
+- Notifications
+- Integrations
+- Automation Rules
+- User Management
+- Audit Logs
+- CRM Settings
+
+Add notification badges for unread enquiries, overdue follow-ups and pending approvals.
+
+Do not duplicate existing features unnecessarily.
+
+---
+
+# PHASE 3 — ADVANCED CRM DASHBOARD
+
+Build a modern, professional, data-driven dashboard using actual database records.
+
+Display KPI cards:
+
+- Total website visitors
+- Unique consented visitors
+- Active website sessions
+- Today's visitors
+- Total registered users
+- Total leads
+- Today's new leads
+- Uncontacted leads
+- Hot leads
+- Active tenant requirements
+- Total property owners
+- Total brokers
+- Active properties
+- Pending property approvals
+- Roommate requirements
+- WhatsApp enquiries
+- Telegram enquiries
+- Scheduled site visits
+- Overdue follow-ups
+- Successful rentals
+- Total brokerage earned
+- Outstanding brokerage
+- Lead conversion rate
+
+Dashboard visualizations:
+
+1. Website traffic over time.
+2. Daily, weekly and monthly lead growth.
+3. Lead conversion funnel.
+4. Leads by acquisition channel.
+5. Most searched Pune areas.
+6. Most viewed properties.
+7. Property demand by type.
+8. Tenant budget distribution.
+9. Monthly brokerage revenue.
+10. Property owner acquisition.
+11. New vs returning visitors.
+12. Upcoming follow-ups and site visits.
+
+Add date range filters:
+- Today
+- Yesterday
+- Last 7 days
+- Last 30 days
+- This month
+- Last month
+- Custom date range
+
+All dashboard cards should be clickable and navigate to their relevant filtered pages.
+
+Do not use random numbers, fake statistics or hardcoded production data.
+
+Show appropriate loading, empty, error and disconnected states.
+
+---
+
+# PHASE 4 — ADVANCED USER ACTIVITY TRACKING
+
+Implement privacy-conscious first-party website analytics.
+
+Track useful website events:
+
+- page_view
+- session_start
+- property_view
+- property_search
+- location_search
+- filter_applied
+- property_shared
+- property_saved
+- whatsapp_click
+- telegram_click
+- phone_call_click
+- enquiry_form_started
+- enquiry_form_submitted
+- property_submission_started
+- property_submission_completed
+- roommate_listing_view
+- roommate_requirement_submitted
+- signup_completed
+- login_completed
+- site_visit_requested
+- consent_updated
+
+For each permitted event, store relevant metadata:
+
+- Event ID
+- Anonymous session ID
+- User ID, if authenticated
+- Event name
+- Page path
+- Property ID, if applicable
+- Roommate listing ID, if applicable
+- Selected area
+- Selected property category
+- Search budget range
+- Referrer domain
+- UTM campaign parameters
+- Device category
+- Browser category
+- Event timestamp
+
+Avoid storing sensitive URL query parameters, passwords, tokens, private messages or personally identifiable information in analytics events.
+
+Implement a User Activity Explorer in the admin panel.
+
+Show:
+- Recent website activity.
+- Session journeys.
+- Most visited pages.
+- Viewed properties.
+- Popular search filters.
+- Enquiry button clicks.
+- Device distribution.
+- Entry and exit pages.
+- Session duration estimates.
+- Returning visitor statistics.
+- Form abandonment rates.
+- Conversion paths.
+
+Example permitted activity timeline:
+
+10:00 AM — Visited homepage.
+
+10:01 AM — Searched for 1BHK in Wadgaon Sheri.
+
+10:03 AM — Viewed a property.
+
+10:05 AM — Clicked WhatsApp enquiry.
+
+10:07 AM — Submitted rental requirement.
+
+Associate anonymous activity with an identified CRM lead only when appropriate consent and lawful processing conditions are satisfied.
+
+Do not attempt to identify anonymous visitors through fingerprinting, hidden tracking or unauthorized data collection.
+
+Do not track precise GPS location, keystrokes, passwords or personal device data.
+
+Implement consent management, analytics opt-out and configurable data retention.
+
+---
+
+# PHASE 5 — COMPLETE LEAD MANAGEMENT SYSTEM
+
+Create a centralized CRM lead management module.
+
+Support lead types:
+
+- Tenant
+- Property owner
+- Broker
+- Roommate seeker
+- Existing tenant looking for a roommate
+- General enquiry
+
+Support lead acquisition sources:
+
+- Website enquiry
+- WhatsApp
+- Telegram
+- Instagram
+- Facebook
+- Google Search
+- Paid advertisement
+- Referral
+- Phone call
+- Manual entry
+- CSV import
+- Direct website visit
+- Unknown source
+
+Every lead should have:
+
+- Unique lead ID, generated automatically.
+- Customer name.
+- Mobile number, if provided.
+- WhatsApp number, if provided.
+- Email address, if provided.
+- Telegram chat ID, if connected with consent.
+- Lead type.
+- Lead source.
+- First-touch source.
+- Last-touch source.
+- Campaign information.
+- Preferred location.
+- Property requirement.
+- Budget range.
+- Deposit budget.
+- Move-in date.
+- Preferred communication channel.
+- Lead priority.
+- Lead score.
+- Lead status.
+- Assigned administrator or staff member.
+- Notes.
+- Tags.
+- Follow-up date.
+- Last contacted date.
+- Created date.
+- Updated date.
+- Consent and contact preferences.
+
+Lead management actions:
+
+- Create lead.
+- Edit lead.
+- Assign lead.
+- Change lead status.
+- Add notes.
+- Add tags.
+- Set reminders.
+- Schedule visits.
+- Suggest properties.
+- Open WhatsApp conversation.
+- Open Telegram conversation.
+- Record phone call outcomes manually.
+- Mark as won or lost.
+- Merge duplicate contacts.
+- Archive lead.
+- Export permitted records.
+
+Add advanced search, filters, sorting and pagination.
+
+Detect duplicate leads using normalized phone numbers, emails and known account identifiers.
+
+Do not automatically merge unrelated people who share a phone number.
+
+---
+
+# PHASE 6 — VISUAL LEAD PIPELINE
+
+Implement an interactive Kanban-style lead pipeline.
+
+Lead stages:
+
+1. New Lead
+2. Contact Pending
+3. Contacted
+4. Requirement Confirmed
+5. Qualified
+6. Property Matching
+7. Property Suggested
+8. Site Visit Scheduled
+9. Site Visit Completed
+10. Negotiation
+11. Deal Confirmed
+12. Closed Won
+13. Closed Lost
+
+Allow drag-and-drop between stages on laptop and desktop.
+
+On mobile, provide an accessible stage selector and touch-friendly controls.
+
+Each lead card should display:
+
+- Customer name or anonymous lead reference.
+- Lead ID.
+- Lead source icon.
+- Requirement summary.
+- Budget.
+- Area.
+- Priority.
+- Last contact date.
+- Upcoming follow-up.
+- Assigned staff member.
+
+When a lead changes stages:
+
+- Update the database.
+- Record the stage change in the activity history.
+- Update dashboard statistics.
+- Trigger configured automation rules.
+- Record who performed the action.
+
+Require a lost reason when marking a lead as Closed Lost.
+
+Support both default pipelines and configurable stages for owner acquisition, tenant rental and roommate matching.
+
+---
+
+# PHASE 7 — TENANT REQUIREMENT MANAGEMENT
+
+Create a dedicated tenant requirements module.
+
+Add structured requirement forms to existing public enquiry flows without disrupting them.
+
+Tenant requirement fields:
+
+- Customer name
+- Mobile number or preferred contact method
+- Preferred Pune areas
+- Property type: 1RK, 1BHK, 2BHK, 3BHK, 4BHK, PG, independent room or shared room
+- Minimum budget
+- Maximum budget
+- Maximum deposit
+- Furnishing preference
+- Family or bachelor accommodation requirement
+- Couple-friendly requirement
+- Occupancy count
+- Parking requirement
+- Pet-friendly requirement
+- Required amenities
+- Preferred move-in date
+- Rental duration
+- Brokerage preference
+- Additional requirements
+- Contact consent
+
+Show all requirements in the CRM.
+
+Allow the admin to create requirements manually from phone calls, WhatsApp enquiries and Telegram messages.
+
+Requirement statuses:
+
+- Active
+- Matching in progress
+- Property suggested
+- Visit scheduled
+- Fulfilled
+- Expired
+- Cancelled
+
+Allow one contact to have multiple rental requirements.
+
+Do not force customers to provide unnecessary information.
+
+---
+
+# PHASE 8 — PROPERTY OWNER AND BROKER CRM
+
+Build dedicated owner and broker management modules.
+
+Maintain a centralized contact profile containing:
+
+- Owner or broker name
+- Contact information
+- Preferred communication channel
+- Operating areas
+- Associated properties
+- Available property count
+- Rented property count
+- Property submission history
+- Enquiry history
+- Last communication
+- Follow-up date
+- Verification status
+- Notes
+- Brokerage terms, if applicable
+
+Owner and broker lifecycle:
+
+- New owner enquiry
+- Contact pending
+- Contacted
+- Property details collected
+- Listing submitted
+- Listing approved
+- Property published
+- Tenant interested
+- Property rented
+
+Link existing property records to owner or broker contacts without creating unnecessary duplicate property data.
+
+Add owner follow-up reminders.
+
+Add a property availability confirmation workflow.
+
+Example:
+
+If a property has not been reconfirmed for a configurable period, create an admin task to confirm whether the property is still available.
+
+Never automatically mark a property as verified without actual verification.
+
+---
+
+# PHASE 9 — ROOMMATE MANAGEMENT CRM
+
+Integrate the existing roommate listing feature into the CRM.
+
+Support:
+
+1. People searching for a room in an already occupied flat.
+2. Existing tenants searching for a room partner.
+3. People looking to rent a new flat together.
+4. Single occupancy requirements.
+5. Shared occupancy requirements.
+
+Capture relevant requirements:
+
+- Preferred area.
+- Monthly rent budget.
+- Deposit.
+- Independent or shared room.
+- Roommate gender preference, where appropriate.
+- Move-in date.
+- Furnishing.
+- Existing occupancy.
+- Number of available spaces.
+- Relevant lifestyle preferences voluntarily provided.
+- Additional requirements.
+
+Allow the admin to match compatible roommate seekers and available spaces.
+
+Maintain privacy. Do not expose private contact information or personal preferences publicly without permission.
+
+---
+
+# PHASE 10 — SMART PROPERTY MATCHING ENGINE
+
+Create a smart property recommendation and matching engine.
+
+Compare tenant requirements with available approved properties.
+
+Matching factors:
+
+- Location
+- Rent budget
+- Deposit budget
+- Property type
+- Furnishing
+- Availability date
+- Occupancy
+- Parking
+- Required amenities
+- Other explicitly selected requirements
+
+Generate a transparent match score between 0 and 100.
+
+Suggested configurable weights:
+
+- Location: 30%
+- Rent budget: 30%
+- Property type: 15%
+- Availability: 10%
+- Furnishing: 10%
+- Amenities: 5%
+
+Treat mandatory requirements as hard filters.
+
+Exclude rented, rejected, deleted and unavailable properties.
+
+Show:
+- Best matching properties.
+- Match percentage.
+- Reasons for matching.
+- Unmatched requirements.
+- Rent difference.
+- Availability status.
+
+Allow the admin to select multiple properties and create a professional property recommendation message.
+
+Support sending recommendations using permitted WhatsApp or Telegram workflows.
+
+Use a deterministic matching algorithm initially to avoid unnecessary AI API costs.
+
+An optional Gemini-based natural language requirement extraction feature may be added later, with admin review and appropriate data protection.
+
+---
+
+# PHASE 11 — WHATSAPP CRM INTEGRATION
+
+Integrate WhatsApp into the CRM using two different modes.
+
+## Mode A — Free Click-to-WhatsApp
+
+Implement this mode first.
+
+Use the existing WithBroker WhatsApp business contact number.
+
+Add:
+- WhatsApp enquiry buttons.
+- Prefilled enquiry messages.
+- Property-specific reference IDs.
+- Lead reference IDs.
+- WhatsApp source attribution.
+- Open WhatsApp conversation from CRM.
+- Copy message templates.
+- Share individual or multiple property links.
+- Manual communication history.
+- Manual customer response status.
+
+Example prefilled message:
+
+Hello WithBroker,
+
+I am interested in this property.
+
+Property ID: WB-PROP-XXXX
+Area: Wadgaon Sheri, Pune
+Rent: ₹15,000
+Property Link: [Actual property URL]
+Reference: [Unique enquiry reference]
+
+Please share more details.
+
+Record the click as whatsapp_click.
+
+A WhatsApp click does not confirm that a message was sent, delivered, read or replied to.
+
+Do not classify a click as a confirmed customer enquiry until actual enquiry information is received or manually confirmed.
+
+## Mode B — Advanced WhatsApp Business Cloud API
+
+Prepare an optional official Meta WhatsApp Business Platform integration.
+
+Support, where permitted by the API:
+
+- Incoming business messages.
+- Automatic lead creation.
+- Customer identity matching.
+- Two-way messaging.
+- Message templates.
+- Inbound attachments.
+- Sent status.
+- Delivered status.
+- Read status when available.
+- Failed message status.
+- Message history.
+- Conversation assignment.
+- Unread message counts.
+- Automated enquiry acknowledgement.
+- Property recommendations.
+- Follow-up reminders.
+- Site visit confirmations.
+
+Implement secure server-side webhook endpoints.
+
+Webhook requirements:
+
+- Verify Meta webhook challenges.
+- Validate webhook signatures.
+- Reject unauthorized requests.
+- Deduplicate provider message IDs.
+- Handle retries safely.
+- Store message delivery events.
+- Use server-side credentials.
+- Process messages asynchronously through a durable queue where possible.
+
+Respect WhatsApp opt-in requirements, current messaging restrictions, approved template requirements and the customer service window.
+
+Do not send unsolicited bulk messages.
+
+Add opt-out handling.
+
+Never use unofficial WhatsApp Web scraping, QR-code session hijacking or unauthorized personal WhatsApp automation.
+
+Do not attempt to read personal WhatsApp conversations or existing WhatsApp Community messages without explicitly supported API capabilities and permissions.
+
+Show the current integration status:
+
+- Not configured
+- Test mode
+- Connected
+- Disconnected
+- Error
+
+If credentials are unavailable, keep Mode A fully functional.
+
+Do not display fake incoming messages or simulated delivery statuses as real data.
+
+---
+
+# PHASE 12 — TELEGRAM BOT AND CRM INTEGRATION
+
+Create an official Telegram Bot API integration for WithBroker.
+
+The bot should act as a rental enquiry assistant.
+
+Bot welcome message:
+
+Welcome to WithBroker!
+
+Find flats, rooms and roommates in Pune.
+
+Choose an option below.
+
+Bot menu:
+
+- Find a Flat
+- Find a Room
+- Find a Roommate
+- List Your Property
+- Share Your Requirement
+- Check Existing Enquiry
+- Contact Admin
+- Visit Website
+
+Implement guided enquiry collection:
+
+1. Select enquiry type.
+2. Select preferred Pune location.
+3. Select property type.
+4. Enter rental budget.
+5. Enter expected move-in date.
+6. Share optional additional requirements.
+7. Provide contact details voluntarily.
+8. Confirm data submission and communication preferences.
+9. Generate lead ID.
+10. Save the lead into the CRM.
+11. Send an enquiry confirmation.
+
+Admin Telegram notifications:
+
+- New website enquiry.
+- New WhatsApp enquiry received through official integration.
+- New Telegram enquiry.
+- New property submitted.
+- New roommate listing.
+- High-priority lead.
+- Follow-up due.
+- Site visit reminder.
+- Deal closed.
+- Daily business summary.
+
+Example admin notification:
+
+NEW WITHBROKER LEAD
+
+Lead ID: WB-LEAD-XXXX
+Source: Website
+Type: Tenant
+Requirement: 1BHK
+Location: Kharadi
+Budget: ₹15,000
+Priority: High
+
+View Lead: [Secure admin dashboard link]
+
+Do not include sensitive customer details in public Telegram groups.
+
+Send admin notifications only to verified authorized admin chat IDs.
+
+Bot commands:
+
+/start
+/help
+/findflat
+/findroom
+/roommate
+/listproperty
+/status
+/stop
+
+Telegram security requirements:
+
+- Store bot token only on the server.
+- Validate Telegram webhook secret tokens.
+- Deduplicate update IDs.
+- Restrict admin bot commands to authorized chat IDs.
+- Use expiring signed tokens for account linking.
+- Never include personal data in public deep links.
+- Only contact users who have initiated or authorized communication with the bot.
+
+Do not scrape Telegram groups, member lists or private chats.
+
+---
+
+# PHASE 13 — UNIFIED COMMUNICATION INBOX
+
+Create an advanced unified communication inbox inside the existing admin panel.
+
+Channels:
+
+- Website enquiries
+- WhatsApp Business API
+- Telegram Bot
+- Manually recorded phone enquiries
+- Manually recorded Instagram or Facebook enquiries
+
+Add Instagram and Facebook API integration only if officially supported credentials and permissions are configured.
+
+Desktop inbox layout:
+
+Left panel:
+- Conversation list
+- Channel icon
+- Unread count
+- Search and filters
+- Last message preview
+
+Center panel:
+- Conversation history
+- Message composer
+- Quick replies
+- Property sharing
+- Attachments where supported
+
+Right panel:
+- Contact details
+- Lead status
+- Rental requirement
+- Notes
+- Matched properties
+- Follow-up history
+
+Mobile inbox layout:
+
+- Conversation list screen.
+- Individual conversation screen.
+- Collapsible contact details.
+- Sticky message composer.
+- Touch-friendly action buttons.
+
+Message statuses must reflect actual channel capabilities.
+
+Distinguish external app opens, manually recorded messages and API-confirmed messages.
+
+Add message templates in English, Hindi and Marathi.
+
+---
+
+# PHASE 14 — FOLLOW-UP AND TASK MANAGEMENT
+
+Build a complete follow-up and task management system.
+
+Task types:
+
+- Call tenant.
+- Contact property owner.
+- Send property recommendations.
+- Confirm property availability.
+- Schedule site visit.
+- Follow up after visit.
+- Confirm rental deal.
+- Collect brokerage.
+- Review pending property.
+- Review roommate requirement.
+
+Each task should contain:
+
+- Task title.
+- Linked lead or property.
+- Assigned staff member.
+- Priority.
+- Due date and time.
+- Reminder settings.
+- Notes.
+- Task status.
+- Completion history.
+
+Task views:
+
+- Today
+- Upcoming
+- Overdue
+- Completed
+- Calendar view
+- My tasks
+
+Send configured internal Telegram notifications for upcoming or overdue tasks.
+
+Prevent duplicate reminders.
+
+Use Asia/Kolkata for business-facing date and time displays.
+
+---
+
+# PHASE 15 — SITE VISIT MANAGEMENT
+
+Create a dedicated property visit scheduling module.
+
+Fields:
+
+- Visit ID
+- Customer
+- Associated lead
+- Property
+- Owner or broker
+- Visit date
+- Visit time
+- Assigned coordinator
+- Visit status
+- Customer feedback
+- Next follow-up
+- Additional notes
+
+Visit statuses:
+
+- Requested
+- Scheduled
+- Confirmed
+- Completed
+- Rescheduled
+- Cancelled
+- No-show
+
+Add calendar, list and mobile card views.
+
+Allow the admin to send visit confirmations through supported communication channels.
+
+Do not claim that an appointment is confirmed until the necessary confirmation is recorded.
+
+Record property visit feedback and negotiation outcomes.
+
+---
+
+# PHASE 16 — DEALS, BROKERAGE AND REVENUE
+
+Create a financial tracking module specifically for the rental business.
+
+Each deal should contain:
+
+- Deal ID
+- Tenant
+- Owner or broker
+- Property
+- Monthly rent
+- Security deposit
+- Agreed brokerage
+- Brokerage payable by tenant
+- Brokerage payable by owner
+- Brokerage shared with another broker
+- Discounts
+- Amount received
+- Outstanding amount
+- Business expenses
+- Payment method
+- Payment status
+- Deal closing date
+- Payment references
+- Notes
+
+Automatically calculate:
+
+- Total brokerage revenue
+- Brokerage collected
+- Pending brokerage
+- Broker commissions
+- Total expenses
+- Net business income
+
+Use appropriate decimal or integer minor-unit currency storage.
+
+Do not use floating-point calculations for money.
+
+Currency: INR (₹).
+
+Display Indian number formatting.
+
+Add:
+- Daily revenue.
+- Weekly revenue.
+- Monthly revenue.
+- Revenue by area.
+- Revenue by property type.
+- Revenue by lead source.
+- Outstanding payments.
+- Expense reports.
+
+Support CSV export and printable deal summaries.
+
+Do not store sensitive payment credentials.
+
+---
+
+# PHASE 17 — MARKETING AND CAMPAIGN TRACKING
+
+Implement campaign attribution for WithBroker marketing.
+
+Track:
+
+- Google organic search
+- Instagram
+- Facebook
+- WhatsApp
+- Telegram
+- Direct traffic
+- Referral links
+- Paid campaigns
+
+Capture standard UTM parameters:
+
+- utm_source
+- utm_medium
+- utm_campaign
+- utm_content
+- utm_term
+
+Implement a campaign URL generator inside the admin panel.
+
+Example:
+
+https://www.withbrokers.in/?utm_source=instagram&utm_medium=social&utm_campaign=pune_roommates
+
+For each campaign, show:
+
+- Website sessions.
+- Unique consented visitors.
+- Property views.
+- Enquiry clicks.
+- Confirmed enquiries.
+- Qualified leads.
+- Site visits.
+- Successful deals.
+- Campaign spending, if provided.
+- Cost per lead.
+- Cost per acquisition.
+- Attributed revenue.
+- Return on advertising spend.
+
+Distinguish confirmed attribution from inferred or unknown attribution.
+
+Do not automatically assume that a WhatsApp or Telegram link click resulted in a successful enquiry.
+
+Prepare optional Google Analytics, Search Console and Meta integrations using official APIs and consent-aware configuration.
+
+Do not fabricate external platform metrics.
+
+---
+
+# PHASE 18 — PUNE REAL ESTATE DEMAND ANALYTICS
+
+Create a dedicated business intelligence section focused on Pune.
+
+Track aggregated demand for:
+
+- Wadgaon Sheri
+- Viman Nagar
+- Kharadi
+- Kalyani Nagar
+- Koregaon Park
+- Lohegaon
+- Chandan Nagar
+- Magarpatta
+- Hadapsar
+- Mundhwa
+- Keshav Nagar
+- Baner
+- Wakad
+- Hinjewadi
+- Dhanori
+- Vishrantwadi
+- Other Pune areas
+
+Display:
+
+- Most searched areas.
+- Tenant enquiries by area.
+- Available properties by area.
+- Property demand versus supply.
+- Typical asking rent from available inventory.
+- Most popular budget ranges.
+- Most requested property types.
+- Roommate demand.
+- Properties with the most genuine enquiries.
+- Locations with insufficient inventory.
+
+Add a business opportunities section.
+
+Example:
+
+High demand, low inventory detected in Viman Nagar for 1BHK rentals within a particular budget range.
+
+Recommend that the administrator acquire more listings in that area.
+
+Generate insights only from sufficient actual data.
+
+Do not invent market prices or claim website data represents the entire Pune rental market.
+
+---
+
+# PHASE 19 — AUTOMATION ENGINE
+
+Build a configurable event-trigger-action automation system.
+
+Example automation rules:
+
+**New lead received**
+- Create CRM lead.
+- Set status to New.
+- Notify admin on Telegram.
+- Create follow-up task.
+
+**Property submitted**
+- Notify admin.
+- Add to existing approval workflow.
+
+**Property approved**
+- Publish through the existing listing system.
+- Find compatible active rental requirements.
+- Notify admin about potential matches.
+
+**Follow-up overdue**
+- Mark task overdue.
+- Notify assigned admin.
+
+**Site visit scheduled**
+- Create reminder.
+- Send confirmation if communication is authorized.
+
+**Property rented**
+- Update availability.
+- Stop recommending the property.
+- Notify affected admin users.
+
+**Deal closed**
+- Update conversion statistics.
+- Record financial details.
+- Complete related tasks.
+
+**Daily business report**
+- Generate a summary of new leads, property submissions, visits and pending follow-ups.
+- Deliver to configured authorized Telegram admin chats.
+
+Provide automation settings:
+
+- Enable or disable.
+- Trigger conditions.
+- Action configuration.
+- Delay.
+- Quiet hours.
+- Retry policies.
+- Execution history.
+- Error logs.
+
+Use supported scheduled functions, jobs or cron services.
+
+Do not rely on an open browser tab to execute background jobs.
+
+Make all automation jobs idempotent to prevent duplicated messages and tasks.
+
+---
+
+# PHASE 20 — DATABASE ARCHITECTURE
+
+Inspect the existing Supabase PostgreSQL database before adding tables.
+
+Reuse existing property, roommate, user and authentication tables.
+
+Create only necessary missing CRM tables.
+
+Suggested modular tables:
+
+- crm_contacts
+- crm_leads
+- crm_requirements
+- crm_lead_stage_history
+- crm_notes
+- crm_tasks
+- crm_followups
+- crm_property_matches
+- crm_site_visits
+- crm_deals
+- crm_payments
+- crm_expenses
+- crm_conversations
+- crm_messages
+- crm_message_templates
+- crm_communication_preferences
+- crm_integrations
+- crm_campaigns
+- crm_automation_rules
+- crm_automation_runs
+- crm_notifications
+- analytics_sessions
+- analytics_events
+- analytics_daily_metrics
+- webhook_events
+- consent_records
+- admin_audit_logs
+
+Use:
+
+- UUID primary keys.
+- Foreign keys.
+- Database constraints.
+- Appropriate indexes.
+- Unique provider event IDs.
+- Created_at timestamps.
+- Updated_at timestamps.
+- Appropriate archival fields.
+- Transaction-safe operations.
+- UTC timestamp storage.
+- Row Level Security.
+
+Avoid creating redundant data models.
+
+Generate complete SQL migration files.
+
+Add a documented database relationship structure.
+
+Create database indexes for lead status, assigned user, source, location, created date, follow-up date and other frequently filtered fields.
+
+Implement server-side pagination and efficient aggregate queries.
+
+Do not download the entire database to the browser for analytics.
+
+---
+
+# PHASE 21 — AUTHENTICATION, SECURITY AND PRIVACY
+
+Maintain the existing administrator authentication system.
+
+Initially support the existing single administrator.
+
+Prepare optional role-based access control for future expansion.
+
+Suggested roles:
+
+- Super Admin
+- CRM Manager
+- Sales Executive
+- Property Manager
+- Support Executive
+- Read-only Analyst
+
+Implement least-privilege permissions.
+
+Mandatory security requirements:
+
+- Supabase Row Level Security on all exposed tables.
+- Server-side authorization.
+- Secure admin routes.
+- Input validation.
+- SQL injection prevention.
+- XSS prevention.
+- Rate limiting.
+- Webhook signature validation.
+- Secure file upload validation.
+- Secure session management.
+- Audit logging.
+- Data export access restrictions.
+- Contact information masking for limited roles.
+- Configurable retention and deletion workflows.
+- Consent and communication preference management.
+
+Never expose Supabase secret or service-role keys, WhatsApp access tokens, Telegram bot tokens or other private API credentials in frontend code.
+
+The CRM must not allow normal website users to access private contact records, conversations, analytics or financial data.
+
+Keep all CRM routes out of public search engine indexing.
+
+Remember that noindex is not an access-control mechanism.
+
+Implement an updated privacy notice and appropriate consent controls.
+
+Avoid unnecessary collection of personal data.
+
+Do not use fingerprinting, hidden session recording or unauthorized monitoring of private communications.
+
+---
+
+# PHASE 22 — ADVANCED RESPONSIVE UI/UX DESIGN
+
+Act as an experienced SaaS product designer.
+
+Build the CRM as a modern, premium real estate business dashboard.
+
+Maintain the existing WithBroker branding:
+- Purple brand accents.
+- White and neutral backgrounds.
+- Professional typography.
+- Clear visual hierarchy.
+- Consistent icons.
+- Clean cards.
+- Minimal gradients.
+- Professional spacing.
+- Accessible color contrast.
+
+Avoid generic AI-generated dashboard styling, excessive gradients, unnecessary animations and cluttered interfaces.
+
+Desktop layout:
+- Collapsible sidebar.
+- Top navigation.
+- Global search.
+- Notification center.
+- Responsive dashboard grid.
+- Advanced data tables.
+- Filter panels.
+- Detail drawers.
+
+Laptop layout:
+- Collapsible navigation.
+- Compact cards.
+- Flexible chart widths.
+- No content overflow.
+
+Tablet layout:
+- Collapsible menu.
+- Two-column cards when space permits.
+- Touch-friendly controls.
+
+Mobile layout:
+- Responsive header.
+- Navigation drawer.
+- Optional bottom navigation for primary CRM sections.
+- Single-column layouts.
+- Mobile-friendly cards instead of oversized desktop tables.
+- Full-width forms.
+- Responsive charts.
+- Sticky primary action buttons when useful.
+- Accessible modal and drawer behavior.
+
+Test at:
+- 360px
+- 375px
+- 390px
+- 430px
+- 768px
+- 1024px
+- 1280px
+- 1440px
+- 1920px
+
+No unwanted horizontal scrolling.
+
+All buttons must work.
+
+All filters must work.
+
+All cards must display real data.
+
+Every page must support loading, success, empty and error states.
+
+Maintain keyboard navigation and accessible form labels.
+
+Do not change the existing public-facing website design.
+
+---
+
+# PHASE 23 — GLOBAL SEARCH AND QUICK ACTIONS
+
+Add a powerful global search to the CRM.
+
+Allow searching by:
+
+- Lead ID
+- Customer name
+- Authorized phone number
+- Property ID
+- Location
+- Property type
+- Owner name
+- Broker name
+- Deal ID
+
+Implement debounced search and permission-aware results.
+
+Add quick actions:
+
+- Create Lead
+- Add Requirement
+- Add Property
+- Add Follow-up
+- Schedule Visit
+- Send Property Recommendation
+- Open WhatsApp
+- Add Deal
+
+Optimize for administrators using mobile phones throughout the day.
+
+---
+
+# PHASE 24 — REPORTS AND EXPORTS
+
+Create reports for:
+
+- All leads.
+- Tenant requirements.
+- Property owners.
+- Brokers.
+- Active properties.
+- Roommate requirements.
+- Source performance.
+- Area demand.
+- Follow-up performance.
+- Site visits.
+- Closed deals.
+- Brokerage revenue.
+- Expenses.
+- Monthly business performance.
+
+Support:
+- CSV export.
+- Excel-compatible export.
+- Printable report views.
+- Date range filters.
+- Source filters.
+- Location filters.
+- Status filters.
+
+Restrict exports to authorized staff.
+
+Audit sensitive data exports.
+
+Prevent spreadsheet formula injection in CSV exports.
+
+---
+
+# PHASE 25 — INTEGRATIONS AND FREE-FIRST ARCHITECTURE
+
+Prioritize low-cost and free-tier-compatible solutions.
+
+Reuse the existing project infrastructure.
+
+Preferred architecture where compatible:
+
+- Existing frontend framework.
+- Existing Supabase PostgreSQL database.
+- Supabase Auth.
+- Supabase Realtime where appropriate.
+- Supabase Edge Functions or existing secure server API routes.
+- Existing Vercel deployment.
+- Official Telegram Bot API.
+- Free WhatsApp click-to-chat functionality.
+- Optional Meta WhatsApp Cloud API.
+- Optional Google Analytics and Search Console.
+- Existing charting library or a lightweight alternative.
+
+Do not automatically subscribe to paid services.
+
+Create an integration settings page.
+
+Each integration must show:
+
+- Connection status.
+- Setup instructions.
+- Last successful synchronization.
+- Last error.
+- Test connection action.
+- Enable or disable controls.
+- Applicable usage or billing information.
+
+Create an environment variable example file with placeholders only.
+
+Never include real secret credentials in generated files.
+
+If an integration requires paid usage, external approval or credentials, clearly document it and leave the integration disabled until configured.
+
+---
+
+# PHASE 26 — PERFORMANCE AND SCALABILITY
+
+Optimize CRM for growing data volumes.
+
+Implement:
+
+- Server-side pagination.
+- Database indexes.
+- Debounced search.
+- Efficient filtering.
+- Lazy loading.
+- Route-based code splitting.
+- Cached aggregate metrics.
+- Batched analytics events.
+- Limited Realtime subscriptions.
+- Scheduled aggregation of analytics data.
+- Configurable event retention.
+- Error monitoring.
+- API request limits.
+
+Do not query millions of raw analytics events on every dashboard load.
+
+Use daily aggregated statistics for historical reports.
+
+Prevent duplicate webhook events and unnecessary API calls.
+
+Preserve existing website performance and SEO.
+
+---
+
+# PHASE 27 — TESTING AND QUALITY ASSURANCE
+
+After implementation, test:
+
+1. Existing website functionality.
+2. Existing admin functionality.
+3. Existing authentication and permissions.
+4. Property submission and approval.
+5. Roommate submission and approval.
+6. CRM lead creation.
+7. Tenant requirement submission.
+8. Lead assignment and stage changes.
+9. Duplicate contact handling.
+10. Property matching.
+11. WhatsApp click tracking.
+12. WhatsApp API webhooks when configured.
+13. Telegram bot integration when configured.
+14. Follow-up reminders.
+15. Automation execution and retry handling.
+16. Site visit scheduling.
+17. Revenue calculations.
+18. Analytics accuracy.
+19. Consent management.
+20. CSV exports.
+21. Mobile responsiveness.
+22. Database security.
+23. Admin access restrictions.
+24. SEO regression testing.
+25. Production build.
+
+Test unauthorized users attempting to access CRM tables, routes and APIs.
+
+Test duplicate webhook deliveries.
+
+Test disabled integrations and missing credentials.
+
+Test network errors, empty data and expired sessions.
+
+Fix all reproducible errors.
+
+Run existing and new automated tests.
+
+Do not claim tests passed unless they were actually executed.
+
+---
+
+# PHASE 28 — IMPLEMENTATION ORDER
+
+Implement the project in this order:
+
+**Milestone 1 — Foundation**
+- Existing code audit.
+- Database migrations.
+- Admin permissions.
+- CRM navigation.
+- Responsive dashboard.
+
+**Milestone 2 — Core CRM**
+- Contacts.
+- Leads.
+- Requirements.
+- Kanban pipeline.
+- Property and roommate matching.
+
+**Milestone 3 — Business Operations**
+- Follow-ups.
+- Tasks.
+- Site visits.
+- Deals.
+- Revenue tracking.
+
+**Milestone 4 — Analytics**
+- First-party website event tracking.
+- Traffic analytics.
+- Lead attribution.
+- Pune demand analytics.
+- Reports.
+
+**Milestone 5 — Communication**
+- Free WhatsApp click-to-chat tracking.
+- Telegram bot.
+- Admin Telegram notifications.
+- Unified inbox.
+- Optional official WhatsApp Cloud API.
+
+**Milestone 6 — Automation and Testing**
+- Automation engine.
+- Scheduled reports.
+- Security testing.
+- Responsive testing.
+- Production build.
+- Deployment documentation.
+
+Ensure each milestone works before introducing the next.
+
+---
+
+# FINAL DELIVERABLES
+
+Provide:
+
+1. Complete working CRM integrated into the existing admin panel.
+2. Responsive mobile, tablet and desktop UI.
+3. Database SQL migrations.
+4. Row Level Security policies.
+5. Working CRM APIs.
+6. Lead management pipeline.
+7. Tenant and owner requirement management.
+8. Property matching engine.
+9. Website activity analytics.
+10. WhatsApp integration modes.
+11. Telegram bot integration.
+12. Notification and automation system.
+13. Reports and financial tracking.
+14. Environment variable template.
+15. Integration setup instructions.
+16. Deployment instructions.
+17. Test results.
+18. List of modified and newly created files.
+19. Known limitations.
+20. Remaining manual configuration steps.
+
+# FINAL MANDATORY INSTRUCTION
+
+Do not build only a beautiful dashboard with dummy data.
+
+Build a real, functional and secure CRM system connected to my existing WithBroker application and database.
+
+All forms, buttons, filters, analytics, charts, lead actions and business operations must work.
+
+Do not remove or replace any existing website or admin functionality.
+
+Do not change the existing public UI.
+
+Maintain compatibility with my current deployment.
+
+Begin by inspecting my complete existing project, then implement the CRM milestone by milestone.

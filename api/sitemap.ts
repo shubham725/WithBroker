@@ -1,6 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  PUNE_SEO_AREAS,
+  SEO_CATEGORY_PAGES,
+  SEO_GUIDES,
+} from '../src/data/seoCatalog';
 
 export const CANONICAL_ORIGIN = 'https://www.withbrokers.in';
 const DEFAULT_PROJECT_ID = 'arcane-fort-qvc14';
@@ -180,12 +185,31 @@ export function buildSitemapXml(options: BuildSitemapOptions): string {
     );
   };
 
-  // Core public routes
+  // 1. Core public application entry routes
   pushUrl(`${CANONICAL_ORIGIN}/`, 'daily', '1.0', today);
   pushUrl(`${CANONICAL_ORIGIN}/roommates`, 'daily', '0.9', today);
   pushUrl(`${CANONICAL_ORIGIN}/owner-add-property`, 'weekly', '0.8', today);
 
-  // Active rental flat listings (fallback to baseline verified flats only when Firestore query is empty/unreachable)
+  // 2. High-intent Pune category, roommate & owner acquisition hubs
+  for (const category of SEO_CATEGORY_PAGES) {
+    pushUrl(`${CANONICAL_ORIGIN}${category.path}`, 'daily', '0.9', today);
+  }
+
+  // 3. Pune local SEO area hubs (20 Pune localities × flats, rooms, roommates, shared rooms)
+  for (const area of PUNE_SEO_AREAS) {
+    pushUrl(`${CANONICAL_ORIGIN}/flats-for-rent-in-${area.slug}-pune`, 'daily', '0.85', today);
+    pushUrl(`${CANONICAL_ORIGIN}/rooms-for-rent-in-${area.slug}-pune`, 'daily', '0.8', today);
+    pushUrl(`${CANONICAL_ORIGIN}/roommates-in-${area.slug}-pune`, 'daily', '0.8', today);
+    pushUrl(`${CANONICAL_ORIGIN}/shared-room-in-${area.slug}-pune`, 'weekly', '0.75', today);
+  }
+
+  // 4. Pune rental & roommate guides hub + articles
+  pushUrl(`${CANONICAL_ORIGIN}/guides`, 'weekly', '0.8', today);
+  for (const guide of SEO_GUIDES) {
+    pushUrl(`${CANONICAL_ORIGIN}${guide.path}`, 'monthly', '0.75', guide.updatedAt || today);
+  }
+
+  // 5. Active rental flat listings (fallback to baseline verified flats only when Firestore query is empty/unreachable)
   const effectiveProperties: SitemapEntry[] =
     options.properties.length > 0
       ? options.properties
@@ -203,7 +227,7 @@ export function buildSitemapXml(options: BuildSitemapOptions): string {
     );
   }
 
-  // Active roommate listings (live Firestore + baseline verified roommate listing)
+  // 6. Active roommate listings (live Firestore + baseline verified roommate listing)
   const roommateMap = new Map<string, SitemapEntry>();
   for (const rm of options.roommates) {
     if (!VALID_CODE_PATTERN.test(rm.code)) continue;
@@ -232,7 +256,9 @@ export function buildSitemapXml(options: BuildSitemapOptions): string {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlNodes.join('\n')}\n</urlset>\n`;
 }
 
-async function runFirestoreStructuredQuery(structuredQuery: Record<string, unknown>): Promise<FirestoreRunQueryRow[] | null> {
+async function runFirestoreStructuredQuery(
+  structuredQuery: Record<string, unknown>
+): Promise<FirestoreRunQueryRow[] | null> {
   const cfg = loadFirebaseConfig();
   const keyParam = cfg.apiKey ? `?key=${encodeURIComponent(cfg.apiKey)}` : '';
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(cfg.databaseId)}/documents:runQuery${keyParam}`;

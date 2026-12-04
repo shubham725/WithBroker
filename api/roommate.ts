@@ -197,8 +197,15 @@ function extractRoommateCode(req: VercelRequest): string {
   return '';
 }
 
-async function fetchPublicRoommate(rawCode: string): Promise<OgRoommateData | null> {
+function normalizeRoommateCode(rawCode: string): string {
   const trimmed = String(rawCode || '').trim();
+  const rmMatch = /(WB-RM-\d{4,8})$/i.exec(trimmed);
+  if (rmMatch?.[1]) return rmMatch[1].toUpperCase();
+  return trimmed;
+}
+
+async function fetchPublicRoommate(rawCode: string): Promise<OgRoommateData | null> {
+  const trimmed = normalizeRoommateCode(rawCode);
   if (!VALID_ID_RE.test(trimmed)) return null;
 
   const docId = trimmed.toUpperCase();
@@ -310,29 +317,51 @@ function buildRoommateOgMeta(roommate: OgRoommateData, origin: string) {
     roommate.updatedAtVersion
   );
 
+  const isFilled = roommate.status === 'Fulfilled';
   const jsonLd = {
     '@context': 'https://schema.org',
-    '@type': 'Accommodation',
-    name: `${countLabel} Required · ${roommate.roomType} in ${roommate.location}`,
-    description: ogDescription,
-    image: imageUrl,
-    url: canonicalUrl,
-    address: {
-      '@type': 'PostalAddress',
-      streetAddress: locationDisplay,
-      addressLocality: 'Pune',
-      addressRegion: 'Maharashtra',
-      addressCountry: 'IN',
-    },
-    offers: {
-      '@type': 'Offer',
-      price: String(roommate.rent),
-      priceCurrency: 'INR',
-      availability:
-        roommate.status === 'Fulfilled'
-          ? 'https://schema.org/OutOfStock'
-          : 'https://schema.org/InStock',
-    },
+    '@graph': [
+      {
+        '@type': 'Accommodation',
+        name: `${countLabel} Required · ${roommate.roomType} in ${roommate.location}`,
+        description: ogDescription,
+        image: imageUrl,
+        url: canonicalUrl,
+        address: {
+          '@type': 'PostalAddress',
+          streetAddress: locationDisplay,
+          addressLocality: 'Pune',
+          addressRegion: 'Maharashtra',
+          addressCountry: 'IN',
+        },
+        offers: {
+          '@type': 'Offer',
+          price: String(roommate.rent),
+          priceCurrency: 'INR',
+          availability: isFilled
+            ? 'https://schema.org/OutOfStock'
+            : 'https://schema.org/InStock',
+        },
+      },
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Home', item: `${cleanOrigin}/` },
+          {
+            '@type': 'ListItem',
+            position: 2,
+            name: 'Roommates in Pune',
+            item: `${cleanOrigin}/roommates-in-pune`,
+          },
+          {
+            '@type': 'ListItem',
+            position: 3,
+            name: `${countLabel} Required in ${roommate.location}`,
+            item: canonicalUrl,
+          },
+        ],
+      },
+    ],
   };
 
   return {
@@ -340,6 +369,7 @@ function buildRoommateOgMeta(roommate: OgRoommateData, origin: string) {
     ogDescription,
     ogImage: imageUrl,
     ogUrl: canonicalUrl,
+    robotsContent: isFilled ? 'noindex, follow' : 'index, follow, max-image-preview:large',
     jsonLdString: JSON.stringify(jsonLd).replace(/</g, '\\u003c'),
   };
 }
@@ -353,6 +383,7 @@ function injectRoommateOgIntoHtml(
   const headTags = [
     `<title>${escapeHtmlAttr(meta.ogTitle)}</title>`,
     `<meta name="description" content="${escapeHtmlAttr(meta.ogDescription)}" />`,
+    `<meta name="robots" content="${escapeHtmlAttr(meta.robotsContent)}" />`,
     `<link rel="canonical" href="${escapeHtmlAttr(meta.ogUrl)}" />`,
     `<meta property="og:site_name" content="WithBroker" />`,
     `<meta property="og:type" content="website" />`,
@@ -375,6 +406,7 @@ function injectRoommateOgIntoHtml(
     .replace(/<title>[\s\S]*?<\/title>/gi, '')
     .replace(/<link\b[^>]*rel=["']canonical["'][^>]*>/gi, '')
     .replace(/<meta\b[^>]*name=["']description["'][^>]*>/gi, '')
+    .replace(/<meta\b[^>]*name=["']robots["'][^>]*>/gi, '')
     .replace(/<meta\b[^>]*property=["']og:[^"']+["'][^>]*>/gi, '')
     .replace(/<meta\b[^>]*name=["']twitter:[^"']+["'][^>]*>/gi, '')
     .replace(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/gi, '');

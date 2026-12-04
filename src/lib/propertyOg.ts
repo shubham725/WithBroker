@@ -3,11 +3,21 @@ import path from 'path';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { SAMPLE_PROPERTIES } from '../data/properties';
 import { BASELINE_ROOMMATE_LISTINGS } from '../data/roommates';
+import {
+  PUNE_SEO_AREAS,
+  SEO_CATEGORY_PAGES,
+  SEO_GUIDES,
+  buildLocationSeoCopy,
+  extractPropertyCodeFromSlug,
+  extractRoommateCodeFromSlug,
+  resolveSeoLandingRoute,
+} from '../data/seoCatalog';
 
 const PHOTO_PREFIX = 'fbphoto://';
 const VALID_ID_RE = /^[A-Za-z0-9_-]{3,48}$/;
 const VALID_PHOTO_ID_RE = /^[A-Za-z0-9_-]{4,128}$/;
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const DEFAULT_CANONICAL_ORIGIN = 'https://www.withbrokers.in';
 
 export interface OgPropertyData {
   propertyCode: string;
@@ -181,25 +191,25 @@ function findSampleFallback(rawId: string): OgPropertyData | null {
 
 /**
  * Fetches an approved public property strictly from `/public_properties` (zero PII, zero Pending/Rejected).
- * Falls back to the 9 baseline verified Pune properties before first admin seeding.
+ * Supports both canonical codes (`/property/WB-1001`) and descriptive slugs (`/property/1bhk-flat-wadgaon-sheri-WB-1001`).
  */
 export async function fetchPublicPropertyForOg(rawId: string): Promise<OgPropertyData | null> {
-  const trimmed = String(rawId || '').trim();
-  if (!VALID_ID_RE.test(trimmed)) {
+  const extracted = extractPropertyCodeFromSlug(rawId);
+  if (!VALID_ID_RE.test(extracted)) {
     return null;
   }
 
   // 1. Direct lookup in Firestore `/public_properties/{id}`
-  const directDoc = await fetchFirestoreDocument('public_properties', trimmed);
+  const directDoc = await fetchFirestoreDocument('public_properties', extracted);
   if (directDoc) {
-    const mapped = mapFirestoreDocToOg(trimmed, directDoc);
+    const mapped = mapFirestoreDocToOg(extracted, directDoc);
     if (mapped) return mapped;
   }
 
   // 2. If user shared a legacy slug like `wb-flat-1`, map to its propertyCode (`WB-1001`) and check Firestore first
-  const sampleMatch = findSampleFallback(trimmed);
+  const sampleMatch = findSampleFallback(extracted);
   if (sampleMatch) {
-    if (sampleMatch.propertyCode !== trimmed) {
+    if (sampleMatch.propertyCode !== extracted) {
       const codeDoc = await fetchFirestoreDocument('public_properties', sampleMatch.propertyCode);
       if (codeDoc) {
         const mapped = mapFirestoreDocToOg(sampleMatch.propertyCode, codeDoc);
@@ -272,22 +282,22 @@ function findBaselineRoommateFallback(rawCode: string): OgRoommateData | null {
  * with fallback to baseline Pune roommate listings.
  */
 export async function fetchPublicRoommateForOg(rawCode: string): Promise<OgRoommateData | null> {
-  const trimmed = String(rawCode || '').trim();
-  if (!VALID_ID_RE.test(trimmed)) {
+  const extracted = extractRoommateCodeFromSlug(rawCode);
+  if (!VALID_ID_RE.test(extracted)) {
     return null;
   }
 
-  const normalized = trimmed.toUpperCase();
+  const normalized = extracted.toUpperCase();
   const directDoc =
     (await fetchFirestoreDocument('public_roommates', normalized)) ||
-    (normalized !== trimmed ? await fetchFirestoreDocument('public_roommates', trimmed) : null);
+    (normalized !== extracted ? await fetchFirestoreDocument('public_roommates', extracted) : null);
 
   if (directDoc) {
     const mapped = mapFirestoreRoommateToOg(normalized, directDoc);
     if (mapped) return mapped;
   }
 
-  return findBaselineRoommateFallback(trimmed);
+  return findBaselineRoommateFallback(extracted);
 }
 
 /**
@@ -330,7 +340,7 @@ export async function fetchPublicPhotoBytes(
  */
 export function resolveRequestOrigin(
   headers: Record<string, string | string[] | undefined>,
-  fallbackOrigin = 'https://www.withbrokers.in'
+  fallbackOrigin = DEFAULT_CANONICAL_ORIGIN
 ): string {
   const rawHost =
     (Array.isArray(headers['x-forwarded-host'])
@@ -376,6 +386,32 @@ function formatInrPlain(amount: number): string {
   return `₹${Math.round(amount).toLocaleString('en-IN')}`;
 }
 
+function safeJsonLd(data: unknown): string {
+  return JSON.stringify(data).replace(/</g, '\\u003c');
+}
+
+function stripExistingSeoHeadTags(baseHtml: string): string {
+  return baseHtml
+    .replace(/<title>[\s\S]*?<\/title>/gi, '')
+    .replace(/<meta\b[^>]*name=["']description["'][^>]*>/gi, '')
+    .replace(/<meta\b[^>]*name=["']robots["'][^>]*>/gi, '')
+    .replace(/<meta\b[^>]*property=["']og:[^"']+["'][^>]*>/gi, '')
+    .replace(/<meta\b[^>]*name=["']twitter:[^"']+["'][^>]*>/gi, '')
+    .replace(/<link\b[^>]*rel=["']canonical["'][^>]*>/gi, '')
+    .replace(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/gi, '');
+}
+
+function replaceNoscriptFallback(html: string, semanticNoscriptHtml: string): string {
+  const wrapped = `<noscript>\n      ${semanticNoscriptHtml}\n    </noscript>`;
+  if (/<noscript>[\s\S]*?<\/noscript>/i.test(html)) {
+    return html.replace(/<noscript>[\s\S]*?<\/noscript>/i, wrapped);
+  }
+  if (/<div\s+id=["']root["']\s*><\/div>/i.test(html)) {
+    return html.replace(/<div\s+id=["']root["']\s*><\/div>/i, `<div id="root"></div>\n    ${wrapped}`);
+  }
+  return html;
+}
+
 export function resolveAbsoluteShareImageUrl(
   firstImage: string,
   origin: string,
@@ -410,7 +446,9 @@ export function buildPropertyOgMetadata(property: OgPropertyData, origin: string
     ? property.locality
     : `${property.locality}, Pune`;
 
-  const statusPrefix = property.workflowStatus === 'Rented' ? '[Rented Out] ' : '';
+  const isRented =
+    property.workflowStatus === 'Rented' || property.availabilityLabel === 'Rented Out';
+  const statusPrefix = isRented ? '[Rented Out] ' : '';
   const ogTitle = `${statusPrefix}${property.title} – ${rentFormatted}/month | WithBroker`;
 
   const snippetSource = (property.shortDescription || property.fullDescription || '').trim();
@@ -435,27 +473,59 @@ export function buildPropertyOgMetadata(property: OgPropertyData, origin: string
 
   const jsonLd = {
     '@context': 'https://schema.org',
-    '@type': 'Apartment',
-    name: property.title,
-    description: ogDescription,
-    image: imageUrl,
-    url: canonicalUrl,
-    address: {
-      '@type': 'PostalAddress',
-      streetAddress: property.locality,
-      addressLocality: 'Pune',
-      addressRegion: 'Maharashtra',
-      addressCountry: 'IN',
-    },
-    offers: {
-      '@type': 'Offer',
-      price: String(property.monthlyRent),
-      priceCurrency: 'INR',
-      availability:
-        property.workflowStatus === 'Rented'
-          ? 'https://schema.org/OutOfStock'
-          : 'https://schema.org/InStock',
-    },
+    '@graph': [
+      {
+        '@type': 'RealEstateListing',
+        name: property.title,
+        description: ogDescription,
+        image: imageUrl,
+        url: canonicalUrl,
+        mainEntity: {
+          '@type': 'Apartment',
+          name: property.title,
+          description: ogDescription,
+          image: imageUrl,
+          address: {
+            '@type': 'PostalAddress',
+            streetAddress: property.locality,
+            addressLocality: 'Pune',
+            addressRegion: 'Maharashtra',
+            addressCountry: 'IN',
+          },
+        },
+        offers: {
+          '@type': 'Offer',
+          price: String(property.monthlyRent),
+          priceCurrency: 'INR',
+          availability: isRented
+            ? 'https://schema.org/OutOfStock'
+            : 'https://schema.org/InStock',
+        },
+      },
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          {
+            '@type': 'ListItem',
+            position: 1,
+            name: 'Home',
+            item: `${cleanOrigin}/`,
+          },
+          {
+            '@type': 'ListItem',
+            position: 2,
+            name: 'Flats for Rent in Pune',
+            item: `${cleanOrigin}/flats-for-rent-in-pune`,
+          },
+          {
+            '@type': 'ListItem',
+            position: 3,
+            name: property.title,
+            item: canonicalUrl,
+          },
+        ],
+      },
+    ],
   };
 
   return {
@@ -464,13 +534,14 @@ export function buildPropertyOgMetadata(property: OgPropertyData, origin: string
     ogDescription,
     ogImage: imageUrl,
     ogUrl: canonicalUrl,
-    jsonLdString: JSON.stringify(jsonLd).replace(/</g, '\\u003c'),
+    robotsContent: isRented ? 'noindex, follow' : 'index, follow, max-image-preview:large',
+    jsonLdString: safeJsonLd(jsonLd),
   };
 }
 
 /**
- * Injects dynamic property Open Graph, Twitter Card, Canonical URL, and Schema.org JSON-LD tags
- * directly into the initial HTML `<head>` so WhatsApp, Facebook, Telegram, and X crawlers
+ * Injects dynamic property Open Graph, Twitter Card, Canonical URL, Robots, and Schema.org JSON-LD tags
+ * directly into the initial HTML `<head>` so search engines and WhatsApp/social crawlers
  * read the exact flat's photo, title, rent, and location without executing JavaScript.
  */
 export function injectPropertyOgIntoHtml(
@@ -483,6 +554,7 @@ export function injectPropertyOgIntoHtml(
   const ogBlock = [
     `<title>${escapeHtmlAttr(meta.titleTag)}</title>`,
     `<meta name="description" content="${escapeHtmlAttr(meta.ogDescription)}" />`,
+    `<meta name="robots" content="${escapeHtmlAttr(meta.robotsContent)}" />`,
     `<link rel="canonical" href="${escapeHtmlAttr(meta.ogUrl)}" />`,
     `<meta property="og:site_name" content="WithBroker" />`,
     `<meta property="og:type" content="website" />`,
@@ -501,13 +573,7 @@ export function injectPropertyOgIntoHtml(
     `<script type="application/ld+json">${meta.jsonLdString}</script>`,
   ].join('\n    ');
 
-  // Remove static default title/meta tags before injecting property-specific tags
-  let html = baseHtml
-    .replace(/<title>[\s\S]*?<\/title>/i, '')
-    .replace(/<meta\s+name=["']description["'][^>]*>/gi, '')
-    .replace(/<meta\s+property=["']og:[^"']+["'][^>]*>/gi, '')
-    .replace(/<meta\s+name=["']twitter:[^"']+["'][^>]*>/gi, '')
-    .replace(/<link\s+rel=["']canonical["'][^>]*>/gi, '');
+  let html = stripExistingSeoHeadTags(baseHtml);
 
   if (/<head[^>]*>/i.test(html)) {
     html = html.replace(/<head([^>]*)>/i, `<head$1>\n    ${ogBlock}`);
@@ -515,7 +581,13 @@ export function injectPropertyOgIntoHtml(
     html = `${ogBlock}\n${html}`;
   }
 
-  return html;
+  const noscriptBody = `<main style="max-width:780px;margin:2rem auto;padding:1rem;font-family:system-ui,sans-serif">
+        <h1>${escapeHtmlAttr(property.title)}</h1>
+        <p>${escapeHtmlAttr(meta.ogDescription)}</p>
+        <p><a href="/flats-for-rent-in-pune">Explore more flats for rent in Pune</a> · <a href="/">WithBroker Home</a></p>
+      </main>`;
+
+  return replaceNoscriptFallback(html, noscriptBody);
 }
 
 export function buildRoommateOgMetadata(roommate: OgRoommateData, origin: string) {
@@ -532,7 +604,8 @@ export function buildRoommateOgMetadata(roommate: OgRoommateData, origin: string
     ? locationDisplay
     : `${locationDisplay}, Pune`;
 
-  const statusPrefix = roommate.status === 'Fulfilled' ? '[Filled] ' : '';
+  const isFilled = roommate.status === 'Fulfilled';
+  const statusPrefix = isFilled ? '[Filled] ' : '';
   const ogTitle = `${statusPrefix}${countLabel} Required · ${roommate.roomType} – ${rentFormatted}/person | WithBroker`;
 
   const snippetSource = (roommate.description || '').trim();
@@ -558,27 +631,53 @@ export function buildRoommateOgMetadata(roommate: OgRoommateData, origin: string
 
   const jsonLd = {
     '@context': 'https://schema.org',
-    '@type': 'Accommodation',
-    name: `${countLabel} Required · ${roommate.roomType} in ${roommate.location}`,
-    description: ogDescription,
-    image: imageUrl,
-    url: canonicalUrl,
-    address: {
-      '@type': 'PostalAddress',
-      streetAddress: locationDisplay,
-      addressLocality: 'Pune',
-      addressRegion: 'Maharashtra',
-      addressCountry: 'IN',
-    },
-    offers: {
-      '@type': 'Offer',
-      price: String(roommate.rent),
-      priceCurrency: 'INR',
-      availability:
-        roommate.status === 'Fulfilled'
-          ? 'https://schema.org/OutOfStock'
-          : 'https://schema.org/InStock',
-    },
+    '@graph': [
+      {
+        '@type': 'Accommodation',
+        name: `${countLabel} Required · ${roommate.roomType} in ${roommate.location}`,
+        description: ogDescription,
+        image: imageUrl,
+        url: canonicalUrl,
+        address: {
+          '@type': 'PostalAddress',
+          streetAddress: locationDisplay,
+          addressLocality: 'Pune',
+          addressRegion: 'Maharashtra',
+          addressCountry: 'IN',
+        },
+        offers: {
+          '@type': 'Offer',
+          price: String(roommate.rent),
+          priceCurrency: 'INR',
+          availability: isFilled
+            ? 'https://schema.org/OutOfStock'
+            : 'https://schema.org/InStock',
+        },
+      },
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          {
+            '@type': 'ListItem',
+            position: 1,
+            name: 'Home',
+            item: `${cleanOrigin}/`,
+          },
+          {
+            '@type': 'ListItem',
+            position: 2,
+            name: 'Roommates in Pune',
+            item: `${cleanOrigin}/roommates-in-pune`,
+          },
+          {
+            '@type': 'ListItem',
+            position: 3,
+            name: `${countLabel} Required in ${roommate.location}`,
+            item: canonicalUrl,
+          },
+        ],
+      },
+    ],
   };
 
   return {
@@ -587,7 +686,8 @@ export function buildRoommateOgMetadata(roommate: OgRoommateData, origin: string
     ogDescription,
     ogImage: imageUrl,
     ogUrl: canonicalUrl,
-    jsonLdString: JSON.stringify(jsonLd).replace(/</g, '\\u003c'),
+    robotsContent: isFilled ? 'noindex, follow' : 'index, follow, max-image-preview:large',
+    jsonLdString: safeJsonLd(jsonLd),
   };
 }
 
@@ -601,6 +701,7 @@ export function injectRoommateOgIntoHtml(
   const ogBlock = [
     `<title>${escapeHtmlAttr(meta.titleTag)}</title>`,
     `<meta name="description" content="${escapeHtmlAttr(meta.ogDescription)}" />`,
+    `<meta name="robots" content="${escapeHtmlAttr(meta.robotsContent)}" />`,
     `<link rel="canonical" href="${escapeHtmlAttr(meta.ogUrl)}" />`,
     `<meta property="og:site_name" content="WithBroker" />`,
     `<meta property="og:type" content="website" />`,
@@ -619,12 +720,7 @@ export function injectRoommateOgIntoHtml(
     `<script type="application/ld+json">${meta.jsonLdString}</script>`,
   ].join('\n    ');
 
-  let html = baseHtml
-    .replace(/<title>[\s\S]*?<\/title>/i, '')
-    .replace(/<meta\s+name=["']description["'][^>]*>/gi, '')
-    .replace(/<meta\s+property=["']og:[^"']+["'][^>]*>/gi, '')
-    .replace(/<meta\s+name=["']twitter:[^"']+["'][^>]*>/gi, '')
-    .replace(/<link\s+rel=["']canonical["'][^>]*>/gi, '');
+  let html = stripExistingSeoHeadTags(baseHtml);
 
   if (/<head[^>]*>/i.test(html)) {
     html = html.replace(/<head([^>]*)>/i, `<head$1>\n    ${ogBlock}`);
@@ -632,6 +728,294 @@ export function injectRoommateOgIntoHtml(
     html = `${ogBlock}\n${html}`;
   }
 
+  const noscriptBody = `<main style="max-width:780px;margin:2rem auto;padding:1rem;font-family:system-ui,sans-serif">
+        <h1>${escapeHtmlAttr(meta.ogTitle)}</h1>
+        <p>${escapeHtmlAttr(meta.ogDescription)}</p>
+        <p><a href="/roommates-in-pune">Explore more roommates in Pune</a> · <a href="/">WithBroker Home</a></p>
+      </main>`;
+
+  return replaceNoscriptFallback(html, noscriptBody);
+}
+
+/**
+ * Injects complete SSR SEO metadata, Open Graph/Twitter cards, Schema.org JSON-LD
+ * (BreadcrumbList, FAQPage, Article / CollectionPage), and semantic `<noscript>` content
+ * for all Pune SEO landing pages (20 areas × 4 intents, category/owner hubs, and 7 rental guides).
+ */
+export function injectSeoLandingIntoHtml(
+  baseHtml: string,
+  pathname: string,
+  origin: string
+): string | null {
+  const match = resolveSeoLandingRoute(pathname);
+  if (!match) return null;
+
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  const canonicalUrl = `${DEFAULT_CANONICAL_ORIGIN}${match.canonicalPath}`;
+  const ogImage = `${cleanOrigin}/assets/properties/flat-1/photo-1.jpeg`;
+
+  let title = 'Flats for Rent in Pune | Rooms & Roommates | WithBroker';
+  let description =
+    'Find flats, rooms and roommates in Pune on WithBroker. Explore verified 1RK, 1BHK and 2BHK rental listings across Pune localities.';
+  let ogType: 'website' | 'article' = 'website';
+  let h1 = 'Flats for Rent in Pune';
+  let intro = description;
+  let faqs: Array<{ question: string; answer: string }> = [];
+  let extraLinks: Array<{ href: string; label: string }> = [];
+  const graph: Array<Record<string, unknown>> = [];
+
+  if (match.type === 'location') {
+    const copy = buildLocationSeoCopy(match.area, match.variant);
+    title = copy.title;
+    description = copy.description;
+    h1 = copy.h1;
+    intro = `${match.area.intro} ${match.area.commuteNote}`;
+    faqs = match.area.faqs;
+
+    const parentPath =
+      match.variant === 'roommates' || match.variant === 'shared-room'
+        ? '/roommates-in-pune'
+        : '/flats-for-rent-in-pune';
+    const parentLabel =
+      match.variant === 'roommates' || match.variant === 'shared-room'
+        ? 'Roommates in Pune'
+        : 'Flats for Rent in Pune';
+
+    extraLinks = [
+      { href: `/flats-for-rent-in-${match.area.slug}-pune`, label: `Flats in ${match.area.name}` },
+      { href: `/rooms-for-rent-in-${match.area.slug}-pune`, label: `Rooms in ${match.area.name}` },
+      { href: `/roommates-in-${match.area.slug}-pune`, label: `Roommates in ${match.area.name}` },
+      { href: `/shared-room-in-${match.area.slug}-pune`, label: `Shared rooms in ${match.area.name}` },
+      ...match.area.nearbySlugs.slice(0, 4).map((slug) => {
+        const nearby = PUNE_SEO_AREAS.find((a) => a.slug === slug);
+        return {
+          href: `/flats-for-rent-in-${slug}-pune`,
+          label: `Flats in ${nearby?.name || slug}, Pune`,
+        };
+      }),
+    ];
+
+    graph.push(
+      {
+        '@type': 'CollectionPage',
+        name: h1,
+        description,
+        url: canonicalUrl,
+        about: {
+          '@type': 'Place',
+          name: `${match.area.name}, Pune, Maharashtra, India`,
+        },
+      },
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Home', item: `${DEFAULT_CANONICAL_ORIGIN}/` },
+          {
+            '@type': 'ListItem',
+            position: 2,
+            name: parentLabel,
+            item: `${DEFAULT_CANONICAL_ORIGIN}${parentPath}`,
+          },
+          { '@type': 'ListItem', position: 3, name: h1, item: canonicalUrl },
+        ],
+      }
+    );
+  } else if (match.type === 'category') {
+    title = match.category.title;
+    description = match.category.description;
+    h1 = match.category.h1;
+    intro = match.category.intro;
+    faqs = match.category.faqs;
+    extraLinks = match.category.relatedPaths.map((p) => {
+      const cat = SEO_CATEGORY_PAGES.find((c) => c.path === p);
+      return { href: p, label: cat?.h1 || p };
+    });
+
+    graph.push(
+      {
+        '@type': 'CollectionPage',
+        name: h1,
+        description,
+        url: canonicalUrl,
+      },
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Home', item: `${DEFAULT_CANONICAL_ORIGIN}/` },
+          { '@type': 'ListItem', position: 2, name: h1, item: canonicalUrl },
+        ],
+      }
+    );
+  } else if (match.type === 'guide') {
+    ogType = 'article';
+    title = match.guide.seoTitle;
+    description = match.guide.description;
+    h1 = match.guide.title;
+    intro = match.guide.intro;
+    faqs = match.guide.faqs;
+    extraLinks = [
+      { href: '/guides', label: 'All Pune Rental Guides' },
+      ...match.guide.relatedAreaSlugs.map((slug) => {
+        const area = PUNE_SEO_AREAS.find((a) => a.slug === slug);
+        return {
+          href: `/flats-for-rent-in-${slug}-pune`,
+          label: `Flats in ${area?.name || slug}`,
+        };
+      }),
+    ];
+
+    graph.push(
+      {
+        '@type': 'Article',
+        headline: match.guide.title,
+        description,
+        url: canonicalUrl,
+        dateModified: match.guide.updatedAt,
+        datePublished: match.guide.updatedAt,
+        author: {
+          '@type': 'Organization',
+          name: 'WithBroker',
+          url: `${DEFAULT_CANONICAL_ORIGIN}/`,
+        },
+        publisher: {
+          '@type': 'Organization',
+          name: 'WithBroker',
+          url: `${DEFAULT_CANONICAL_ORIGIN}/`,
+        },
+        image: ogImage,
+      },
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Home', item: `${DEFAULT_CANONICAL_ORIGIN}/` },
+          {
+            '@type': 'ListItem',
+            position: 2,
+            name: 'Pune Rental Guides',
+            item: `${DEFAULT_CANONICAL_ORIGIN}/guides`,
+          },
+          { '@type': 'ListItem', position: 3, name: match.guide.title, item: canonicalUrl },
+        ],
+      }
+    );
+  } else {
+    title = 'Pune Rental & Roommate Guides | WithBroker';
+    description =
+      'Practical tenant, flatmate, and owner guides for renting 1RK, 1BHK & 2BHK flats and finding verified roommates across Pune.';
+    h1 = 'Pune Rental & Roommate Guides';
+    intro = description;
+    extraLinks = SEO_GUIDES.map((g) => ({ href: g.path, label: g.title }));
+
+    graph.push(
+      {
+        '@type': 'CollectionPage',
+        name: h1,
+        description,
+        url: canonicalUrl,
+      },
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Home', item: `${DEFAULT_CANONICAL_ORIGIN}/` },
+          { '@type': 'ListItem', position: 2, name: h1, item: canonicalUrl },
+        ],
+      }
+    );
+  }
+
+  if (faqs.length > 0) {
+    graph.push({
+      '@type': 'FAQPage',
+      mainEntity: faqs.map((item) => ({
+        '@type': 'Question',
+        name: item.question,
+        acceptedAnswer: {
+          '@type': 'Answer',
+          text: item.answer,
+        },
+      })),
+    });
+  }
+
+  const jsonLdString = safeJsonLd({
+    '@context': 'https://schema.org',
+    '@graph': graph,
+  });
+
+  const headTags = [
+    `<title>${escapeHtmlAttr(title)}</title>`,
+    `<meta name="description" content="${escapeHtmlAttr(description)}" />`,
+    `<meta name="robots" content="index, follow, max-image-preview:large" />`,
+    `<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />`,
+    `<meta property="og:site_name" content="WithBroker" />`,
+    `<meta property="og:type" content="${ogType}" />`,
+    `<meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}" />`,
+    `<meta property="og:title" content="${escapeHtmlAttr(title)}" />`,
+    `<meta property="og:description" content="${escapeHtmlAttr(description)}" />`,
+    `<meta property="og:image" content="${escapeHtmlAttr(ogImage)}" />`,
+    `<meta property="og:image:secure_url" content="${escapeHtmlAttr(ogImage)}" />`,
+    `<meta property="og:image:width" content="1200" />`,
+    `<meta property="og:image:height" content="630" />`,
+    `<meta property="og:image:alt" content="${escapeHtmlAttr(h1)}" />`,
+    `<meta name="twitter:card" content="summary_large_image" />`,
+    `<meta name="twitter:title" content="${escapeHtmlAttr(title)}" />`,
+    `<meta name="twitter:description" content="${escapeHtmlAttr(description)}" />`,
+    `<meta name="twitter:image" content="${escapeHtmlAttr(ogImage)}" />`,
+    `<script type="application/ld+json">${jsonLdString}</script>`,
+  ].join('\n    ');
+
+  let html = stripExistingSeoHeadTags(baseHtml);
+  if (/<head[^>]*>/i.test(html)) {
+    html = html.replace(/<head([^>]*)>/i, `<head$1>\n    ${headTags}`);
+  } else {
+    html = `${headTags}\n${html}`;
+  }
+
+  const linksHtml = extraLinks
+    .map((l) => `<li><a href="${escapeHtmlAttr(l.href)}">${escapeHtmlAttr(l.label)}</a></li>`)
+    .join('');
+
+  const faqHtml =
+    faqs.length > 0
+      ? `<section><h2>Frequently Asked Questions</h2>${faqs
+          .map(
+            (f) =>
+              `<h3>${escapeHtmlAttr(f.question)}</h3><p>${escapeHtmlAttr(f.answer)}</p>`
+          )
+          .join('')}</section>`
+      : '';
+
+  const noscriptBody = `<main style="max-width:860px;margin:2rem auto;padding:1rem;font-family:system-ui,sans-serif;line-height:1.6">
+        <nav aria-label="Breadcrumb"><a href="/">Home</a> / ${escapeHtmlAttr(h1)}</nav>
+        <h1>${escapeHtmlAttr(h1)}</h1>
+        <p>${escapeHtmlAttr(intro)}</p>
+        ${faqHtml}
+        ${linksHtml ? `<section><h2>Related Pune Rental Pages</h2><ul>${linksHtml}</ul></section>` : ''}
+      </main>`;
+
+  return replaceNoscriptFallback(html, noscriptBody);
+}
+
+/**
+ * Injects `noindex, nofollow` tags for private/admin/utility routes (`/admin`, `/my-roommates`).
+ */
+export function injectNoIndexIntoHtml(
+  baseHtml: string,
+  title: string,
+  description: string
+): string {
+  const headTags = [
+    `<title>${escapeHtmlAttr(title)}</title>`,
+    `<meta name="description" content="${escapeHtmlAttr(description)}" />`,
+    `<meta name="robots" content="noindex, nofollow" />`,
+  ].join('\n    ');
+
+  let html = stripExistingSeoHeadTags(baseHtml);
+  if (/<head[^>]*>/i.test(html)) {
+    html = html.replace(/<head([^>]*)>/i, `<head$1>\n    ${headTags}`);
+  } else {
+    html = `${headTags}\n${html}`;
+  }
   return html;
 }
 
@@ -654,11 +1038,12 @@ export function buildStandalonePropertyFallbackHtml(
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>WithBroker — Rental Apartments in Pune</title>
-    <meta name="description" content="Explore verified 1RK, 1BHK, 2BHK and 3BHK rental flats in Pune on WithBroker." />
+    <title>Flats for Rent in Pune | Rooms &amp; Roommates | WithBroker</title>
+    <meta name="description" content="Find flats, rooms and roommates in Pune. Explore 1RK, 1BHK and 2BHK rental properties on WithBroker." />
+    <meta name="robots" content="noindex, follow" />
     <meta property="og:site_name" content="WithBroker" />
     <meta property="og:type" content="website" />
-    <meta property="og:title" content="WithBroker — Rental Apartments in Pune" />
+    <meta property="og:title" content="Flats for Rent in Pune | Rooms &amp; Roommates | WithBroker" />
     <meta property="og:description" content="Explore verified 1RK, 1BHK, 2BHK and 3BHK rental flats in Pune on WithBroker." />
     <meta property="og:image" content="${escapeHtmlAttr(`${cleanOrigin}/assets/properties/flat-1/photo-1.jpeg`)}" />
     <meta property="og:url" content="${escapeHtmlAttr(cleanOrigin)}" />
@@ -679,6 +1064,7 @@ export function buildStandalonePropertyFallbackHtml(
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>${escapeHtmlAttr(meta.titleTag)}</title>
     <meta name="description" content="${escapeHtmlAttr(meta.ogDescription)}" />
+    <meta name="robots" content="${escapeHtmlAttr(meta.robotsContent)}" />
     <link rel="canonical" href="${escapeHtmlAttr(meta.ogUrl)}" />
     <meta property="og:site_name" content="WithBroker" />
     <meta property="og:type" content="website" />

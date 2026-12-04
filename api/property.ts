@@ -187,8 +187,17 @@ function extractPropertyId(req: VercelRequest): string {
   return '';
 }
 
-async function fetchPublicProperty(rawId: string): Promise<OgPropertyData | null> {
+function normalizePropertyCode(rawId: string): string {
   const trimmed = String(rawId || '').trim();
+  const wbMatch = /(WB-\d{4,8})$/i.exec(trimmed);
+  if (wbMatch?.[1]) return wbMatch[1].toUpperCase();
+  const legacyMatch = /(wb-flat-\d+)$/i.exec(trimmed);
+  if (legacyMatch?.[1]) return legacyMatch[1].toLowerCase();
+  return trimmed;
+}
+
+async function fetchPublicProperty(rawId: string): Promise<OgPropertyData | null> {
+  const trimmed = normalizePropertyCode(rawId);
   if (!VALID_ID_RE.test(trimmed)) return null;
 
   const docId = LEGACY_SLUG_TO_CODE[trimmed.toLowerCase()] || trimmed;
@@ -292,29 +301,52 @@ function buildOgMeta(property: OgPropertyData, origin: string) {
     property.updatedAtVersion
   );
 
+  const isRented = property.workflowStatus === 'Rented';
   const jsonLd = {
     '@context': 'https://schema.org',
-    '@type': 'Apartment',
-    name: property.title,
-    description: ogDescription,
-    image: imageUrl,
-    url: canonicalUrl,
-    address: {
-      '@type': 'PostalAddress',
-      streetAddress: property.locality,
-      addressLocality: 'Pune',
-      addressRegion: 'Maharashtra',
-      addressCountry: 'IN',
-    },
-    offers: {
-      '@type': 'Offer',
-      price: String(property.monthlyRent),
-      priceCurrency: 'INR',
-      availability:
-        property.workflowStatus === 'Rented'
-          ? 'https://schema.org/OutOfStock'
-          : 'https://schema.org/InStock',
-    },
+    '@graph': [
+      {
+        '@type': 'RealEstateListing',
+        name: property.title,
+        description: ogDescription,
+        image: imageUrl,
+        url: canonicalUrl,
+        mainEntity: {
+          '@type': 'Apartment',
+          name: property.title,
+          description: ogDescription,
+          image: imageUrl,
+          address: {
+            '@type': 'PostalAddress',
+            streetAddress: property.locality,
+            addressLocality: 'Pune',
+            addressRegion: 'Maharashtra',
+            addressCountry: 'IN',
+          },
+        },
+        offers: {
+          '@type': 'Offer',
+          price: String(property.monthlyRent),
+          priceCurrency: 'INR',
+          availability: isRented
+            ? 'https://schema.org/OutOfStock'
+            : 'https://schema.org/InStock',
+        },
+      },
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Home', item: `${cleanOrigin}/` },
+          {
+            '@type': 'ListItem',
+            position: 2,
+            name: 'Flats for Rent in Pune',
+            item: `${cleanOrigin}/flats-for-rent-in-pune`,
+          },
+          { '@type': 'ListItem', position: 3, name: property.title, item: canonicalUrl },
+        ],
+      },
+    ],
   };
 
   return {
@@ -322,6 +354,7 @@ function buildOgMeta(property: OgPropertyData, origin: string) {
     ogDescription,
     ogImage: imageUrl,
     ogUrl: canonicalUrl,
+    robotsContent: isRented ? 'noindex, follow' : 'index, follow, max-image-preview:large',
     jsonLdString: JSON.stringify(jsonLd).replace(/</g, '\\u003c'),
   };
 }
@@ -331,6 +364,7 @@ function injectPropertyOgIntoHtml(baseHtml: string, property: OgPropertyData, or
   const headTags = [
     `<title>${escapeHtmlAttr(meta.ogTitle)}</title>`,
     `<meta name="description" content="${escapeHtmlAttr(meta.ogDescription)}" />`,
+    `<meta name="robots" content="${escapeHtmlAttr(meta.robotsContent)}" />`,
     `<link rel="canonical" href="${escapeHtmlAttr(meta.ogUrl)}" />`,
     `<meta property="og:site_name" content="WithBroker" />`,
     `<meta property="og:type" content="website" />`,
@@ -353,6 +387,7 @@ function injectPropertyOgIntoHtml(baseHtml: string, property: OgPropertyData, or
     .replace(/<title>[\s\S]*?<\/title>/gi, '')
     .replace(/<link\b[^>]*rel=["']canonical["'][^>]*>/gi, '')
     .replace(/<meta\b[^>]*name=["']description["'][^>]*>/gi, '')
+    .replace(/<meta\b[^>]*name=["']robots["'][^>]*>/gi, '')
     .replace(/<meta\b[^>]*property=["']og:[^"']+["'][^>]*>/gi, '')
     .replace(/<meta\b[^>]*name=["']twitter:[^"']+["'][^>]*>/gi, '')
     .replace(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/gi, '');
