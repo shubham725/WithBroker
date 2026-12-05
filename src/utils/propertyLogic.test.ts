@@ -326,11 +326,11 @@ test('getPropertyDirectUrl, buildWhatsAppPropertyShareText, and injectPropertyOg
   const htmlA = injectPropertyOgIntoHtml(baseHtml, ogDataA, 'https://www.withbrokers.in');
   const htmlB = injectPropertyOgIntoHtml(baseHtml, ogDataUploaded, 'https://www.withbrokers.in');
 
-  assert.ok(htmlA.includes('property="og:title" content="1BHK Furnished Flat Near Phoenix Mall – ₹21,000/month | WithBroker"'));
+  assert.ok(htmlA.includes('property="og:title" content="1BHK Furnished Flat Near Phoenix Mall – ₹21,000/month | WithBroker Pune"'));
   assert.ok(htmlA.includes('property="og:image" content="https://www.withbrokers.in/assets/properties/flat-1/photo-2.jpeg?v=1764057600"'));
   assert.ok(htmlA.includes('property="og:url" content="https://www.withbrokers.in/property/WB-1001"'));
   assert.ok(htmlA.includes('name="twitter:card" content="summary_large_image"'));
-  assert.ok(htmlA.includes('property="og:site_name" content="WithBroker"'));
+  assert.ok(htmlA.includes('property="og:site_name" content="WithBroker Pune"'));
 
   // Uploaded Firestore photo resolves to public HTTPS image endpoint & special chars are safely escaped
   assert.ok(htmlB.includes('property="og:image" content="https://www.withbrokers.in/api/property-image/photo-12345-abcdef?v=1764057999"'));

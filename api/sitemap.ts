@@ -185,8 +185,11 @@ export function buildSitemapXml(options: BuildSitemapOptions): string {
     );
   };
 
-  // 1. Core public application entry routes
+  // 1. Core public application entry & trust pages
   pushUrl(`${CANONICAL_ORIGIN}/`, 'daily', '1.0', today);
+  pushUrl(`${CANONICAL_ORIGIN}/about`, 'monthly', '0.8', today);
+  pushUrl(`${CANONICAL_ORIGIN}/contact`, 'monthly', '0.8', today);
+  pushUrl(`${CANONICAL_ORIGIN}/faq`, 'monthly', '0.8', today);
   pushUrl(`${CANONICAL_ORIGIN}/roommates`, 'daily', '0.9', today);
   pushUrl(`${CANONICAL_ORIGIN}/owner-add-property`, 'weekly', '0.8', today);
 

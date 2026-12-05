@@ -1,6 +1,8 @@
 import React from 'react';
-import { ExternalLink, MapPin, PhoneCall } from 'lucide-react';
+import { ExternalLink, Instagram, MapPin, PhoneCall } from 'lucide-react';
 import {
+  INSTAGRAM_HANDLE,
+  INSTAGRAM_URL,
   WHATSAPP_COMMUNITY_URL,
   WHATSAPP_NUMBER_DISPLAY,
   WITHBROKER_LOGO_URL,
@@ -74,15 +76,15 @@ export const Footer: React.FC<FooterProps> = ({
             >
               <img
                 src={WITHBROKER_LOGO_URL}
-                alt="WithBroker — Rent, Search, Connect"
+                alt="WithBroker Pune — Rent, Search, Connect"
                 width={136}
                 height={32}
                 className="h-8 w-auto object-contain"
               />
             </a>
             <p className="mt-4 text-xs leading-relaxed text-[#D6CBEB]">
-              Verified rental apartment and roommate discovery across Pune — transparent rent,
-              deposit, and direct WhatsApp connect, expanding to more locations.
+              WithBroker Pune (www.withbrokers.in) — property rental and roommate discovery across
+              Pune, Maharashtra with transparent rent, deposit, and direct WhatsApp connect.
             </p>
           </div>
 
@@ -124,13 +126,31 @@ export const Footer: React.FC<FooterProps> = ({
                 </a>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={onOpenContactModal}
-                  className="text-left transition-colors hover:text-white"
+                <a
+                  href="/about"
+                  onClick={(e) => handlePathLink(e, '/about')}
+                  className="transition-colors hover:text-white"
                 >
-                  About Us &amp; Contact
-                </button>
+                  About Us
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/contact"
+                  onClick={(e) => handlePathLink(e, '/contact')}
+                  className="transition-colors hover:text-white"
+                >
+                  Contact Us
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/faq"
+                  onClick={(e) => handlePathLink(e, '/faq')}
+                  className="transition-colors hover:text-white"
+                >
+                  FAQ
+                </a>
               </li>
             </ul>
           </div>
@@ -224,6 +244,26 @@ export const Footer: React.FC<FooterProps> = ({
                 <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#B6A5DB]" aria-hidden="true" />
                 <span>Pune, Maharashtra, India</span>
               </li>
+              <li>
+                <a
+                  href={INSTAGRAM_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 text-xs font-medium text-[#EAE2FA] transition-colors hover:text-white"
+                >
+                  <Instagram className="h-4 w-4 text-[#B6A5DB]" aria-hidden="true" />
+                  <span>Instagram ({INSTAGRAM_HANDLE})</span>
+                </a>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={onOpenContactModal}
+                  className="text-left text-xs font-medium text-[#D5B6FF] transition-colors hover:text-white hover:underline"
+                >
+                  Send Rental Enquiry →
+                </button>
+              </li>
             </ul>
 
             <a
@@ -298,7 +338,7 @@ export const Footer: React.FC<FooterProps> = ({
 
         {/* Bottom Legal & Tagline Strip */}
         <div className="mt-8 border-t border-white/12 pt-5 pb-14 text-xs text-[#B6A5DB] sm:flex sm:items-center sm:justify-between sm:pb-0">
-          <p>© 2026 WithBroker. All Rights Reserved.</p>
+          <p>© 2026 WithBroker Pune (www.withbrokers.in). All Rights Reserved.</p>
           <p className="mt-2 font-medium tracking-wider text-[#E4D9F7] sm:mt-0">
             RENT · SEARCH · CONNECT
           </p>

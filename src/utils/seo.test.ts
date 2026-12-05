@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
+  CORE_PUNE_TARGET_AREA_SLUGS,
   PUNE_SEO_AREAS,
   SEO_CATEGORY_PAGES,
   SEO_GUIDES,
@@ -15,25 +18,72 @@ import {
   parseAppRoute,
 } from './seoMetadata';
 import {
+  buildCoreEntityGraph,
+  buildPropertyOgMetadata,
+  buildRoommateOgMetadata,
   injectNoIndexIntoHtml,
   injectPropertyOgIntoHtml,
   injectSeoLandingIntoHtml,
 } from '../lib/propertyOg';
 import { buildSitemapXml } from '../../api/sitemap';
-import { SAMPLE_PROPERTIES } from '../data/properties';
+import {
+  HOMEPAGE_SEO_DESCRIPTION,
+  HOMEPAGE_SEO_TITLE,
+  INSTAGRAM_URL,
+  SAMPLE_PROPERTIES,
+  SITE_NAME,
+} from '../data/properties';
 
 const MOCK_HTML = `<!doctype html><html lang="en"><head><meta charset="UTF-8" /><title>Default</title><meta name="description" content="Default" /><link rel="canonical" href="https://www.withbrokers.in/" /><script type="application/ld+json">{"@type":"WebSite"}</script></head><body><div id="root"></div><noscript>Default</noscript></body></html>`;
 
-test('SEO catalog covers 20 Pune areas, category hubs, and 7 rental guides with unique slugs', () => {
+test('SEO catalog covers 20 Pune areas (including all 8 target localities), category hubs, and 7 rental guides with unique slugs', () => {
   assert.equal(PUNE_SEO_AREAS.length, 20);
   assert.equal(new Set(PUNE_SEO_AREAS.map((a) => a.slug)).size, 20);
+  const slugSet = new Set(PUNE_SEO_AREAS.map((a) => a.slug));
+  for (const requiredSlug of [
+    'wadgaon-sheri',
+    'viman-nagar',
+    'kharadi',
+    'lohegaon',
+    'kalyani-nagar',
+    'koregaon-park',
+    'dhanori',
+    'hadapsar',
+  ]) {
+    assert.ok(slugSet.has(requiredSlug), `Missing priority Pune locality: ${requiredSlug}`);
+    assert.ok(CORE_PUNE_TARGET_AREA_SLUGS.includes(requiredSlug as (typeof CORE_PUNE_TARGET_AREA_SLUGS)[number]));
+  }
   assert.ok(SEO_CATEGORY_PAGES.length >= 10);
   assert.equal(new Set(SEO_CATEGORY_PAGES.map((c) => c.path)).size, SEO_CATEGORY_PAGES.length);
   assert.equal(SEO_GUIDES.length, 7);
   assert.equal(new Set(SEO_GUIDES.map((g) => g.path)).size, 7);
 });
 
-test('resolveSeoLandingRoute resolves Pune location, category, guide, and /guides routes', () => {
+test('resolveSeoLandingRoute resolves About, Contact, FAQ, Pune location, category, guide, and /guides routes', () => {
+  const about = resolveSeoLandingRoute('/about');
+  assert.equal(about?.type, 'about');
+  assert.equal(about?.canonicalPath, '/about');
+
+  const aboutAlias = resolveSeoLandingRoute('/about-us/');
+  assert.equal(aboutAlias?.type, 'about');
+  assert.equal(aboutAlias?.canonicalPath, '/about');
+
+  const contact = resolveSeoLandingRoute('/contact');
+  assert.equal(contact?.type, 'contact');
+  assert.equal(contact?.canonicalPath, '/contact');
+
+  const contactAlias = resolveSeoLandingRoute('/contact-us');
+  assert.equal(contactAlias?.type, 'contact');
+  assert.equal(contactAlias?.canonicalPath, '/contact');
+
+  const faq = resolveSeoLandingRoute('/faq');
+  assert.equal(faq?.type, 'faq');
+  assert.equal(faq?.canonicalPath, '/faq');
+
+  const faqAlias = resolveSeoLandingRoute('/faqs');
+  assert.equal(faqAlias?.type, 'faq');
+  assert.equal(faqAlias?.canonicalPath, '/faq');
+
   const loc = resolveSeoLandingRoute('/flats-for-rent-in-wadgaon-sheri-pune/');
   assert.equal(loc?.type, 'location');
   assert.equal(loc?.type === 'location' ? loc.area.name : '', 'Wadgaon Sheri');
@@ -70,9 +120,105 @@ test('descriptive property and roommate slugs extract canonical listing codes', 
   );
 });
 
+test('WithBroker Pune brand identity, Organization + WebSite JSON-LD, and Instagram sameAs are consistent', () => {
+  const homeMeta = buildClientPageMetadata(null, 'public', 'https://www.withbrokers.in');
+  assert.equal(homeMeta.title, 'Flats for Rent in Pune | Rooms & Roommates | WithBroker Pune');
+  assert.equal(
+    homeMeta.description,
+    'Find 1RK, 1BHK, 2BHK and 3BHK flats, rental rooms and roommates in Pune with WithBroker. Explore property listings or list your property for free.'
+  );
+  assert.equal(homeMeta.title, HOMEPAGE_SEO_TITLE);
+  assert.equal(homeMeta.description, HOMEPAGE_SEO_DESCRIPTION);
+  assert.equal(homeMeta.canonicalUrl, 'https://www.withbrokers.in/');
+
+  const graph = (homeMeta.jsonLd['@graph'] as Array<Record<string, unknown>>) || [];
+  const org = graph.find((item) => item['@type'] === 'Organization');
+  const website = graph.find((item) => item['@type'] === 'WebSite');
+  assert.ok(org, 'Homepage JSON-LD must include Organization');
+  assert.ok(website, 'Homepage JSON-LD must include WebSite');
+  assert.equal(org.name, 'WithBroker');
+  assert.equal(org.url, 'https://www.withbrokers.in/');
+  assert.ok(Array.isArray(org.sameAs) && org.sameAs.includes(INSTAGRAM_URL));
+  assert.equal(website.name, SITE_NAME);
+  assert.equal(website.url, 'https://www.withbrokers.in/');
+
+  const ssrEntityGraph = buildCoreEntityGraph();
+  const ssrOrg = ssrEntityGraph.find((item) => item['@type'] === 'Organization');
+  const ssrSite = ssrEntityGraph.find((item) => item['@type'] === 'WebSite');
+  assert.ok(ssrOrg && ssrSite);
+  assert.ok(Array.isArray(ssrOrg.sameAs) && ssrOrg.sameAs.includes(INSTAGRAM_URL));
+  assert.equal(ssrSite.name, 'WithBroker Pune');
+});
+
+test('canonical URLs are locked to https://www.withbrokers.in even when rendered on preview hostnames', () => {
+  const propMeta = buildPropertyOgMetadata(
+    {
+      propertyCode: 'WB-1001',
+      title: '1BHK Flat in Wadgaon Sheri',
+      propertyType: '1BHK',
+      locality: 'Wadgaon Sheri',
+      subLocality: 'Near Phoenix Mall',
+      monthlyRent: 15000,
+      furnishing: 'Semi-Furnished',
+      availabilityLabel: 'Available',
+      workflowStatus: 'Available',
+      shortDescription: 'Clean 1BHK flat',
+      fullDescription: 'Clean 1BHK flat in Wadgaon Sheri',
+      firstImage: '/assets/properties/flat-1/photo-1.jpeg',
+      updatedAtVersion: '',
+    },
+    'https://preview-branch.vercel.app'
+  );
+  assert.equal(propMeta.ogUrl, 'https://www.withbrokers.in/property/WB-1001');
+
+  const rmMeta = buildRoommateOgMetadata(
+    {
+      listingCode: 'WB-RM-1001',
+      location: 'Viman Nagar',
+      publicBuildingName: 'Clover Park',
+      roomType: 'Private Room',
+      furnishing: 'Fully Furnished',
+      preferredGender: 'Female',
+      peopleRequired: 1,
+      rent: 11000,
+      deposit: 22000,
+      description: 'Roommate wanted in Viman Nagar',
+      firstImage: '/assets/properties/flat-1/photo-1.jpeg',
+      updatedAtVersion: '',
+      status: 'Active',
+      flatOccupancy: '2BHK',
+      urgent: false,
+    },
+    'https://preview-branch.vercel.app'
+  );
+  assert.equal(rmMeta.ogUrl, 'https://www.withbrokers.in/roommate/WB-RM-1001');
+});
+
 test('parseAppRoute and buildClientPageMetadata produce unique titles, canonicals, and schema graphs', () => {
   const adminRoute = parseAppRoute('/admin', '', '');
   assert.equal(adminRoute.view, 'admin');
+
+  const aboutRoute = parseAppRoute('/about', '', '');
+  assert.equal(aboutRoute.seoPage?.type, 'about');
+  const aboutMeta = buildClientPageMetadata(null, 'public', 'https://www.withbrokers.in', null, aboutRoute.seoPage);
+  assert.equal(aboutMeta.canonicalUrl, 'https://www.withbrokers.in/about');
+  const aboutGraph = (aboutMeta.jsonLd['@graph'] as Array<Record<string, unknown>>) || [];
+  assert.ok(aboutGraph.some((schema) => schema['@type'] === 'AboutPage'));
+  assert.ok(aboutGraph.some((schema) => schema['@type'] === 'Organization'));
+
+  const contactRoute = parseAppRoute('/contact', '', '');
+  assert.equal(contactRoute.seoPage?.type, 'contact');
+  const contactMeta = buildClientPageMetadata(null, 'public', 'https://www.withbrokers.in', null, contactRoute.seoPage);
+  assert.equal(contactMeta.canonicalUrl, 'https://www.withbrokers.in/contact');
+  const contactGraph = (contactMeta.jsonLd['@graph'] as Array<Record<string, unknown>>) || [];
+  assert.ok(contactGraph.some((schema) => schema['@type'] === 'ContactPage'));
+
+  const faqRoute = parseAppRoute('/faq', '', '');
+  assert.equal(faqRoute.seoPage?.type, 'faq');
+  const faqMeta = buildClientPageMetadata(null, 'public', 'https://www.withbrokers.in', null, faqRoute.seoPage);
+  assert.equal(faqMeta.canonicalUrl, 'https://www.withbrokers.in/faq');
+  const faqGraph = (faqMeta.jsonLd['@graph'] as Array<Record<string, unknown>>) || [];
+  assert.ok(faqGraph.some((schema) => schema['@type'] === 'FAQPage'));
 
   const locRoute = parseAppRoute('/flats-for-rent-in-kharadi-pune', '', '');
   assert.equal(locRoute.seoPage?.type, 'location');
@@ -86,6 +232,10 @@ test('parseAppRoute and buildClientPageMetadata produce unique titles, canonical
   assert.ok(locMeta.title.includes('Kharadi'));
   assert.equal(locMeta.canonicalUrl, 'https://www.withbrokers.in/flats-for-rent-in-kharadi-pune');
   const graph = (locMeta.jsonLd['@graph'] as Array<Record<string, unknown>>) || [];
+  assert.ok(
+    graph.some((schema) => schema['@type'] === 'Organization'),
+    'Location page must emit Organization schema'
+  );
   assert.ok(
     graph.some((schema) => schema['@type'] === 'BreadcrumbList'),
     'Location page must emit BreadcrumbList schema'
@@ -121,8 +271,26 @@ test('SSR HTML injectors replace default head tags and emit clean JSON-LD and no
       'rel="canonical" href="https://www.withbrokers.in/flats-for-rent-in-wadgaon-sheri-pune"'
     )
   );
+  assert.ok(locationHtml.includes('"@type":"Organization"'));
   assert.ok(locationHtml.includes('"@type":"FAQPage"'));
   assert.ok(locationHtml.includes('<h1>Flats for Rent in Wadgaon Sheri, Pune</h1>'));
+  assert.ok(locationHtml.includes('content="WithBroker Pune"'));
+
+  const aboutHtml = injectSeoLandingIntoHtml(MOCK_HTML, '/about-us', 'https://preview.vercel.app');
+  assert.ok(aboutHtml);
+  assert.ok(aboutHtml.includes('rel="canonical" href="https://www.withbrokers.in/about"'));
+  assert.ok(aboutHtml.includes('"@type":"AboutPage"'));
+  assert.ok(aboutHtml.includes(INSTAGRAM_URL));
+
+  const contactHtml = injectSeoLandingIntoHtml(MOCK_HTML, '/contact', 'https://www.withbrokers.in');
+  assert.ok(contactHtml);
+  assert.ok(contactHtml.includes('rel="canonical" href="https://www.withbrokers.in/contact"'));
+  assert.ok(contactHtml.includes('"@type":"ContactPage"'));
+
+  const faqHtml = injectSeoLandingIntoHtml(MOCK_HTML, '/faq', 'https://www.withbrokers.in');
+  assert.ok(faqHtml);
+  assert.ok(faqHtml.includes('rel="canonical" href="https://www.withbrokers.in/faq"'));
+  assert.ok(faqHtml.includes('"@type":"FAQPage"'));
 
   const noIndexHtml = injectNoIndexIntoHtml(MOCK_HTML, 'Admin | WithBroker', 'Private');
   assert.ok(noIndexHtml.includes('<meta name="robots" content="noindex, nofollow" />'));
@@ -148,6 +316,17 @@ test('SSR HTML injectors replace default head tags and emit clean JSON-LD and no
   );
   assert.ok(rentedHtml.includes('<meta name="robots" content="noindex, follow" />'));
   assert.ok(rentedHtml.includes('"@type":"RealEstateListing"'));
+  assert.ok(rentedHtml.includes('"@type":"Organization"'));
+});
+
+test('index.html has exact homepage title, description, canonical, Instagram sameAs, and zero unrelated domain references', () => {
+  const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+  assert.ok(indexHtml.includes(`<title>${HOMEPAGE_SEO_TITLE.replace(/&/g, '&amp;')}</title>`));
+  assert.ok(indexHtml.includes(`content="${HOMEPAGE_SEO_DESCRIPTION}"`));
+  assert.ok(indexHtml.includes('rel="canonical" href="https://www.withbrokers.in/"'));
+  assert.ok(indexHtml.includes('property="og:site_name" content="WithBroker Pune"'));
+  assert.ok(indexHtml.includes(INSTAGRAM_URL));
+  assert.ok(!/withbroker\.in\b/i.test(indexHtml), 'index.html must never reference unrelated withbroker.in');
 });
 
 test('buildSeoPropertyAltText generates descriptive Pune alt text', () => {
@@ -163,17 +342,22 @@ test('buildSeoPropertyAltText generates descriptive Pune alt text', () => {
   assert.equal(alt, '1BHK semi-furnished flat for rent in Wadgaon Sheri, Pune — Photo 2');
 });
 
-test('sitemap includes Pune areas, categories, guides, and excludes admin routes', () => {
+test('sitemap includes About, Contact, FAQ, Pune areas, categories, guides, and excludes admin routes', () => {
   const xml = buildSitemapXml({
     properties: [{ code: 'WB-1001', lastmod: '2026-11-29' }],
     roommates: [{ code: 'WB-RM-1001', lastmod: '2026-11-29' }],
-    today: '2026-11-30',
+    today: '2026-12-05',
   });
+  assert.ok(xml.includes('https://www.withbrokers.in/about'));
+  assert.ok(xml.includes('https://www.withbrokers.in/contact'));
+  assert.ok(xml.includes('https://www.withbrokers.in/faq'));
   assert.ok(xml.includes('https://www.withbrokers.in/flats-for-rent-in-wadgaon-sheri-pune'));
+  assert.ok(xml.includes('https://www.withbrokers.in/flats-for-rent-in-hadapsar-pune'));
   assert.ok(xml.includes('https://www.withbrokers.in/roommates-in-viman-nagar-pune'));
   assert.ok(xml.includes('https://www.withbrokers.in/1bhk-flats-for-rent-in-pune'));
   assert.ok(xml.includes('https://www.withbrokers.in/guides/how-to-find-a-flat-for-rent-in-pune'));
   assert.ok(xml.includes('https://www.withbrokers.in/guides'));
   assert.ok(!xml.includes('/admin'));
   assert.ok(!xml.includes('/my-roommates'));
+  assert.ok(!/withbroker\.in\b/i.test(xml));
 });

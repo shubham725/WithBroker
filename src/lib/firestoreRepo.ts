@@ -31,6 +31,10 @@ import {
   generateAutoPropertyDescription,
   inferAreaMeta,
 } from '../utils/propertyLogic';
+import {
+  buildCanonicalPublicPropertyPayload,
+  buildCanonicalSubmissionPayload,
+} from '../utils/submissionSanitizer';
 import type { AiExtractedPropertyDraft } from '../types/aiPropertyChat';
 import { OperationType, db, handleFirestoreError } from './firebase';
 
@@ -708,59 +712,25 @@ export async function listAdminSubmissionsAndStats(): Promise<{
 }
 
 function buildPublicDocPayloadFromRaw(
+  propertyCode: string,
   raw: Record<string, unknown>,
-  status: 'Available' | 'Rented'
+  status: 'Available' | 'Rented',
+  existingPublicSubmittedAt?: unknown
 ): Record<string, unknown> {
-  const isRented = status === 'Rented';
-  const locality = String(raw.locality || 'Pune');
-  const subLocality = String(raw.subLocality || locality);
-  const inferred = inferAreaMeta(`${subLocality} ${locality}`);
-  const rawSlug = String(raw.localitySlug || '');
-  const localitySlug = rawSlug && rawSlug !== 'other' ? rawSlug : inferred.slug;
+  const submittedAt =
+    existingPublicSubmittedAt instanceof Timestamp
+      ? existingPublicSubmittedAt
+      : raw.submittedAt instanceof Timestamp
+        ? raw.submittedAt
+        : serverTimestamp();
+  const approvedAt =
+    raw.approvedAt instanceof Timestamp ? raw.approvedAt : serverTimestamp();
 
-  return {
-    propertyCode: raw.propertyCode,
-    title: raw.title,
-    propertyType: raw.propertyType,
-    locality,
-    subLocality,
-    localitySlug,
-    societyName: raw.societyName ?? null,
-    publicAreaNote: raw.publicAreaNote || `${locality} (exact address shared upon inquiry)`,
-    lat: typeof raw.lat === 'number' ? raw.lat : inferred.lat,
-    lng: typeof raw.lng === 'number' ? raw.lng : inferred.lng,
-    monthlyRent: Number(raw.monthlyRent),
-    securityDeposit: raw.securityDeposit ?? null,
-    brokerageStatus: raw.brokerageStatus || 'Applicable',
-    brokerageAmount: Number(raw.brokerageAmount ?? 0),
-    maintenanceCharges: raw.maintenanceCharges ?? null,
-    furnishing: raw.furnishing,
-    carpetArea: raw.carpetArea ?? null,
-    builtUpArea: raw.builtUpArea ?? null,
-    floorNumber: raw.floorNumber ?? null,
-    totalFloors: raw.totalFloors ?? null,
-    floorInfo: raw.floorInfo ?? null,
-    facing: raw.facing ?? null,
-    bathrooms: Number(raw.bathrooms ?? 1),
-    bathroomType: raw.bathroomType || '1 Bathroom',
-    balconies: Number(raw.balconies ?? 0),
-    parking: raw.parking || 'Ask on inquiry',
-    waterAvailability: raw.waterAvailability || '24 Hours Water Supply',
-    liftAvailability: raw.liftAvailability || 'Ask on inquiry',
-    suitableFor: raw.suitableFor || 'Family / Bachelors',
-    availableFrom: isRented ? 'Rented Out' : raw.availableFrom || 'Immediate',
-    availabilityLabel: isRented ? 'Rented Out' : 'Available',
-    workflowStatus: status,
-    submitterRole: raw.submitterRole || 'Owner',
-    shortDescription: raw.shortDescription || '',
-    fullDescription: raw.fullDescription || '',
-    additionalNotes: raw.additionalNotes || '',
-    facilities: Array.isArray(raw.facilities) ? raw.facilities.slice(0, 15) : [],
-    images: Array.isArray(raw.images) ? raw.images.slice(0, 15) : [],
-    submittedAt: raw.submittedAt instanceof Timestamp ? raw.submittedAt : serverTimestamp(),
-    approvedAt: raw.approvedAt instanceof Timestamp ? raw.approvedAt : serverTimestamp(),
+  return buildCanonicalPublicPropertyPayload(propertyCode, raw, status, {
+    submittedAt,
+    approvedAt,
     updatedAt: serverTimestamp(),
-  };
+  });
 }
 
 async function setPhotosPublicFlag(images: string[], isPublic: boolean): Promise<void> {
@@ -820,31 +790,58 @@ export async function adminUpdateSubmissionStatus(
   const raw = snap.data() as Record<string, unknown>;
   const images = Array.isArray(raw.images) ? raw.images.map(String) : [];
 
-  const updatedSubData: Record<string, unknown> = {
-    ...raw,
-    workflowStatus: nextStatus,
-    rejectionReason:
-      nextStatus === 'Rejected' && rejectionReason?.trim()
-        ? rejectionReason.trim().slice(0, 500)
-        : null,
-    approvedAt:
-      nextStatus === 'Available'
-        ? raw.approvedAt instanceof Timestamp
-          ? raw.approvedAt
-          : serverTimestamp()
-        : raw.approvedAt ?? null,
-    updatedAt: serverTimestamp(),
-  };
+  const submittedAtValue =
+    raw.submittedAt instanceof Timestamp ? raw.submittedAt : serverTimestamp();
+  const approvedAtValue =
+    nextStatus === 'Available'
+      ? raw.approvedAt instanceof Timestamp
+        ? raw.approvedAt
+        : serverTimestamp()
+      : raw.approvedAt instanceof Timestamp
+        ? raw.approvedAt
+        : null;
+
+  const updatedSubData = buildCanonicalSubmissionPayload(
+    propertyCode,
+    raw,
+    {
+      workflowStatus: nextStatus,
+      rejectionReason:
+        nextStatus === 'Rejected' && rejectionReason?.trim()
+          ? rejectionReason.trim().slice(0, 500)
+          : null,
+    },
+    {
+      submittedAt: submittedAtValue,
+      approvedAt: approvedAtValue,
+      updatedAt: serverTimestamp(),
+    }
+  );
 
   try {
-    await updateDoc(subRef, updatedSubData);
+    await setDoc(subRef, updatedSubData);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `${SUBMISSIONS_COLLECTION}/${propertyCode}`);
   }
 
   const pubRef = doc(db, PUBLIC_COLLECTION, propertyCode);
   if (nextStatus === 'Available' || nextStatus === 'Rented') {
-    const publicPayload = buildPublicDocPayloadFromRaw(updatedSubData, nextStatus);
+    let existingPublicSubmittedAt: unknown = undefined;
+    try {
+      const existingPubSnap = await getDoc(pubRef);
+      if (existingPubSnap.exists()) {
+        existingPublicSubmittedAt = existingPubSnap.data()?.submittedAt;
+      }
+    } catch {
+      // Proceed with submission submittedAt if public doc lookup fails
+    }
+
+    const publicPayload = buildPublicDocPayloadFromRaw(
+      propertyCode,
+      updatedSubData,
+      nextStatus,
+      existingPublicSubmittedAt
+    );
     try {
       await setDoc(pubRef, publicPayload);
     } catch (error) {
@@ -899,6 +896,8 @@ export async function adminEditSubmission(
     carpetArea: string | null;
     fullDescription: string;
     submitterRole: SubmitterRole;
+    submitterName?: string;
+    submitterMobile?: string;
   }
 ): Promise<void> {
   const subRef = doc(db, SUBMISSIONS_COLLECTION, propertyCode);
@@ -920,53 +919,80 @@ export async function adminEditSubmission(
       ? `Floor ${edits.floorNumber} of ${edits.totalFloors}`
       : edits.floorNumber
         ? `Floor ${edits.floorNumber}`
-        : null;
+        : raw.floorInfo ?? null;
 
-  const updatedSubData: Record<string, unknown> = {
-    ...raw,
-    title: edits.title.trim().slice(0, 180),
-    propertyType: edits.propertyType,
-    locality: edits.locality.trim().slice(0, 180),
-    subLocality: area.label.slice(0, 140),
-    localitySlug: area.slug,
-    societyName: edits.societyName?.trim() ? edits.societyName.trim().slice(0, 160) : null,
-    publicAreaNote: `${edits.locality.trim().slice(0, 160)} (exact address shared upon inquiry)`,
-    lat: area.lat,
-    lng: area.lng,
-    monthlyRent: Math.round(edits.monthlyRent),
-    securityDeposit:
-      edits.securityDeposit !== null ? Math.round(edits.securityDeposit) : null,
-    brokerageAmount: Math.round(edits.brokerageAmount),
-    brokerageStatus: edits.brokerageAmount > 0 ? 'Applicable' : 'No Brokerage',
-    furnishing: edits.furnishing,
-    availableFrom: edits.availableFrom.trim().slice(0, 60) || 'Immediate',
-    bathrooms: Math.max(1, Math.min(10, Math.round(edits.bathrooms))),
-    balconies: Math.max(0, Math.min(10, Math.round(edits.balconies))),
-    floorNumber: edits.floorNumber?.trim() ? edits.floorNumber.trim().slice(0, 30) : null,
-    totalFloors: edits.totalFloors?.trim() ? edits.totalFloors.trim().slice(0, 30) : null,
-    floorInfo: floorInfo ? floorInfo.slice(0, 80) : null,
-    carpetArea: edits.carpetArea?.trim() ? edits.carpetArea.trim().slice(0, 60) : null,
-    shortDescription: edits.fullDescription.trim().slice(0, 220),
-    fullDescription: edits.fullDescription.trim().slice(0, 2500),
-    submitterRole: edits.submitterRole,
-    updatedAt: serverTimestamp(),
-  };
+  const trimmedDesc = edits.fullDescription.trim();
+  const submittedAtValue =
+    raw.submittedAt instanceof Timestamp ? raw.submittedAt : serverTimestamp();
+  const approvedAtValue =
+    raw.approvedAt instanceof Timestamp ? raw.approvedAt : null;
+
+  const updatedSubData = buildCanonicalSubmissionPayload(
+    propertyCode,
+    raw,
+    {
+      title: edits.title,
+      propertyType: edits.propertyType,
+      locality: edits.locality,
+      subLocality: area.label,
+      localitySlug: area.slug,
+      societyName: edits.societyName,
+      publicAreaNote: `${edits.locality.trim().slice(0, 160)} (exact address shared upon inquiry)`,
+      lat: area.lat,
+      lng: area.lng,
+      monthlyRent: edits.monthlyRent,
+      securityDeposit: edits.securityDeposit,
+      brokerageAmount: edits.brokerageAmount,
+      brokerageStatus: edits.brokerageAmount > 0 ? 'Applicable' : 'No Brokerage',
+      furnishing: edits.furnishing,
+      availableFrom: edits.availableFrom.trim() || 'Immediate',
+      bathrooms: edits.bathrooms,
+      balconies: edits.balconies,
+      floorNumber: edits.floorNumber,
+      totalFloors: edits.totalFloors,
+      floorInfo,
+      carpetArea: edits.carpetArea,
+      shortDescription: trimmedDesc.slice(0, 220),
+      fullDescription: trimmedDesc,
+      submitterRole: edits.submitterRole,
+      ...(edits.submitterName !== undefined ? { submitterName: edits.submitterName } : {}),
+      ...(edits.submitterMobile !== undefined ? { submitterMobile: edits.submitterMobile } : {}),
+    },
+    {
+      submittedAt: submittedAtValue,
+      approvedAt: approvedAtValue,
+      updatedAt: serverTimestamp(),
+    }
+  );
 
   try {
-    await updateDoc(subRef, updatedSubData);
+    await setDoc(subRef, updatedSubData);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `${SUBMISSIONS_COLLECTION}/${propertyCode}`);
   }
 
   // Auto-sync live public listing if currently live (`Available` or `Rented`)
-  const status = String(raw.workflowStatus || 'Pending');
+  const status = String(updatedSubData.workflowStatus || 'Pending');
   if (status === 'Available' || status === 'Rented') {
+    const pubRef = doc(db, PUBLIC_COLLECTION, propertyCode);
+    let existingPublicSubmittedAt: unknown = undefined;
+    try {
+      const existingPubSnap = await getDoc(pubRef);
+      if (existingPubSnap.exists()) {
+        existingPublicSubmittedAt = existingPubSnap.data()?.submittedAt;
+      }
+    } catch {
+      // Proceed with submission submittedAt
+    }
+
     const publicPayload = buildPublicDocPayloadFromRaw(
+      propertyCode,
       updatedSubData,
-      status as 'Available' | 'Rented'
+      status as 'Available' | 'Rented',
+      existingPublicSubmittedAt
     );
     try {
-      await setDoc(doc(db, PUBLIC_COLLECTION, propertyCode), publicPayload);
+      await setDoc(pubRef, publicPayload);
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `${PUBLIC_COLLECTION}/${propertyCode}`);
     }

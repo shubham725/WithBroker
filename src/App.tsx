@@ -761,6 +761,7 @@ function WithBrokerAppContent() {
         onOpenAdmin={openAdminDashboard}
         onResetHome={handleResetHome}
         onNavigateSection={handleNavigateHomeSection}
+        onNavigatePath={navigateToSeoPath}
       />
 
       <main className="flex-1">
@@ -778,6 +779,7 @@ function WithBrokerAppContent() {
             onResetHome={handleResetHome}
             onOpenPostModal={() => setPostModalOpen(true)}
             onOpenPostRoommate={handleOpenPostRoommate}
+            onOpenContactModal={() => setContactModalOpen(true)}
           />
         ) : (
           <>

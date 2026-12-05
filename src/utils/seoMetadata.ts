@@ -1,5 +1,17 @@
-import { WEBSITE_URL } from '../data/properties';
 import {
+  HOMEPAGE_SEO_DESCRIPTION,
+  HOMEPAGE_SEO_TITLE,
+  INSTAGRAM_URL,
+  SITE_NAME,
+  WEBSITE_URL,
+  WHATSAPP_COMMUNITY_URL,
+  WITHBROKER_LOGO_URL,
+} from '../data/properties';
+import {
+  ABOUT_PAGE_META,
+  CONTACT_PAGE_META,
+  FAQ_PAGE_META,
+  OFFICIAL_FAQ_ITEMS,
   type SeoLandingMatch,
   buildLocationSeoCopy,
   extractPropertyCodeFromSlug,
@@ -34,7 +46,6 @@ const KNOWN_PUBLIC_PATHS = new Set([
   '/index.html',
   '/flats',
   '/areas',
-  '/about',
   '/roommates',
   '/find-roommate',
 ]);
@@ -280,6 +291,61 @@ function buildFaqPageSchema(
   };
 }
 
+function buildClientCoreEntityGraph(cleanOrigin: string): Array<Record<string, unknown>> {
+  const logoUrl = `${cleanOrigin}${WITHBROKER_LOGO_URL}`;
+  return [
+    {
+      '@type': 'Organization',
+      '@id': `${cleanOrigin}/#organization`,
+      name: 'WithBroker',
+      alternateName: [SITE_NAME, 'withbrokers.in'],
+      slogan: 'RENT • SEARCH • CONNECT',
+      description:
+        'WithBroker Pune (www.withbrokers.in) is a Pune, Maharashtra property rental and roommate discovery platform helping tenants, students, working professionals, and flat owners connect for 1RK, 1BHK, 2BHK, and 3BHK rental properties and shared flats.',
+      url: `${cleanOrigin}/`,
+      logo: {
+        '@type': 'ImageObject',
+        '@id': `${cleanOrigin}/#logo`,
+        url: logoUrl,
+        contentUrl: logoUrl,
+        caption: 'WithBroker Pune Official Logo',
+      },
+      image: logoUrl,
+      telephone: '+91-9834626078',
+      contactPoint: [
+        {
+          '@type': 'ContactPoint',
+          telephone: '+91-9834626078',
+          contactType: 'customer support',
+          areaServed: 'IN',
+          availableLanguage: ['English', 'Hindi', 'Marathi'],
+        },
+      ],
+      areaServed: {
+        '@type': 'City',
+        name: 'Pune',
+        address: {
+          '@type': 'PostalAddress',
+          addressLocality: 'Pune',
+          addressRegion: 'Maharashtra',
+          addressCountry: 'IN',
+        },
+      },
+      sameAs: [INSTAGRAM_URL, WHATSAPP_COMMUNITY_URL],
+    },
+    {
+      '@type': 'WebSite',
+      '@id': `${cleanOrigin}/#website`,
+      name: SITE_NAME,
+      alternateName: ['WithBroker', 'withbrokers.in'],
+      url: `${cleanOrigin}/`,
+      inLanguage: 'en-IN',
+      publisher: { '@id': `${cleanOrigin}/#organization` },
+      description: HOMEPAGE_SEO_DESCRIPTION,
+    },
+  ];
+}
+
 export function buildClientPageMetadata(
   property: PropertyListing | null,
   view: 'public' | 'admin' | 'owner-form',
@@ -289,6 +355,7 @@ export function buildClientPageMetadata(
 ): PageMetaPayload {
   const cleanOrigin = (origin || WEBSITE_URL).replace(/\/+$/, '');
   const defaultImage = `${cleanOrigin}/assets/properties/flat-1/photo-1.jpeg`;
+  const coreEntityGraph = buildClientCoreEntityGraph(cleanOrigin);
 
   if (property) {
     const rentFormatted = formatINR(property.monthlyRent);
@@ -341,6 +408,7 @@ export function buildClientPageMetadata(
       jsonLd: {
         '@context': 'https://schema.org',
         '@graph': [
+          ...coreEntityGraph,
           {
             '@type': 'Apartment',
             name: property.title,
@@ -406,6 +474,7 @@ export function buildClientPageMetadata(
       jsonLd: {
         '@context': 'https://schema.org',
         '@graph': [
+          ...coreEntityGraph,
           {
             '@type': 'Accommodation',
             name: headline,
@@ -439,6 +508,105 @@ export function buildClientPageMetadata(
   if (seoPage && view === 'public') {
     const canonicalUrl = `${cleanOrigin}${seoPage.canonicalPath}`;
 
+    if (seoPage.type === 'about') {
+      return {
+        title: ABOUT_PAGE_META.title,
+        description: ABOUT_PAGE_META.description,
+        ogTitle: ABOUT_PAGE_META.title,
+        ogDescription: ABOUT_PAGE_META.description,
+        ogImage: defaultImage,
+        ogImageAlt: ABOUT_PAGE_META.h1,
+        ogUrl: canonicalUrl,
+        ogType: 'website',
+        canonicalUrl,
+        jsonLd: {
+          '@context': 'https://schema.org',
+          '@graph': [
+            ...coreEntityGraph,
+            {
+              '@type': 'AboutPage',
+              name: ABOUT_PAGE_META.h1,
+              description: ABOUT_PAGE_META.description,
+              url: canonicalUrl,
+              inLanguage: 'en-IN',
+              isPartOf: { '@id': `${cleanOrigin}/#website` },
+              mainEntity: { '@id': `${cleanOrigin}/#organization` },
+            },
+            buildBreadcrumbList([
+              { name: 'Home', url: `${cleanOrigin}/` },
+              { name: 'About WithBroker Pune', url: canonicalUrl },
+            ]),
+          ],
+        },
+      };
+    }
+
+    if (seoPage.type === 'contact') {
+      return {
+        title: CONTACT_PAGE_META.title,
+        description: CONTACT_PAGE_META.description,
+        ogTitle: CONTACT_PAGE_META.title,
+        ogDescription: CONTACT_PAGE_META.description,
+        ogImage: defaultImage,
+        ogImageAlt: CONTACT_PAGE_META.h1,
+        ogUrl: canonicalUrl,
+        ogType: 'website',
+        canonicalUrl,
+        jsonLd: {
+          '@context': 'https://schema.org',
+          '@graph': [
+            ...coreEntityGraph,
+            {
+              '@type': 'ContactPage',
+              name: CONTACT_PAGE_META.h1,
+              description: CONTACT_PAGE_META.description,
+              url: canonicalUrl,
+              inLanguage: 'en-IN',
+              isPartOf: { '@id': `${cleanOrigin}/#website` },
+              mainEntity: { '@id': `${cleanOrigin}/#organization` },
+            },
+            buildBreadcrumbList([
+              { name: 'Home', url: `${cleanOrigin}/` },
+              { name: 'Contact Us', url: canonicalUrl },
+            ]),
+          ],
+        },
+      };
+    }
+
+    if (seoPage.type === 'faq') {
+      return {
+        title: FAQ_PAGE_META.title,
+        description: FAQ_PAGE_META.description,
+        ogTitle: FAQ_PAGE_META.title,
+        ogDescription: FAQ_PAGE_META.description,
+        ogImage: defaultImage,
+        ogImageAlt: FAQ_PAGE_META.h1,
+        ogUrl: canonicalUrl,
+        ogType: 'website',
+        canonicalUrl,
+        jsonLd: {
+          '@context': 'https://schema.org',
+          '@graph': [
+            ...coreEntityGraph,
+            {
+              '@type': 'WebPage',
+              name: FAQ_PAGE_META.h1,
+              description: FAQ_PAGE_META.description,
+              url: canonicalUrl,
+              inLanguage: 'en-IN',
+              isPartOf: { '@id': `${cleanOrigin}/#website` },
+            },
+            buildBreadcrumbList([
+              { name: 'Home', url: `${cleanOrigin}/` },
+              { name: 'FAQ', url: canonicalUrl },
+            ]),
+            buildFaqPageSchema(OFFICIAL_FAQ_ITEMS),
+          ],
+        },
+      };
+    }
+
     if (seoPage.type === 'location') {
       const copy = buildLocationSeoCopy(seoPage.area, seoPage.variant);
       const isRm = seoPage.variant === 'roommates' || seoPage.variant === 'shared-room';
@@ -455,12 +623,14 @@ export function buildClientPageMetadata(
         jsonLd: {
           '@context': 'https://schema.org',
           '@graph': [
+            ...coreEntityGraph,
             {
               '@type': 'CollectionPage',
               name: copy.h1,
               description: copy.description,
               url: canonicalUrl,
               inLanguage: 'en-IN',
+              isPartOf: { '@id': `${cleanOrigin}/#website` },
             },
             buildBreadcrumbList([
               { name: 'Home', url: `${cleanOrigin}/` },
@@ -495,12 +665,14 @@ export function buildClientPageMetadata(
         jsonLd: {
           '@context': 'https://schema.org',
           '@graph': [
+            ...coreEntityGraph,
             {
               '@type': pageSchemaType,
               name: category.h1,
               description: category.description,
               url: canonicalUrl,
               inLanguage: 'en-IN',
+              isPartOf: { '@id': `${cleanOrigin}/#website` },
             },
             buildBreadcrumbList([
               { name: 'Home', url: `${cleanOrigin}/` },
@@ -529,12 +701,14 @@ export function buildClientPageMetadata(
         jsonLd: {
           '@context': 'https://schema.org',
           '@graph': [
+            ...coreEntityGraph,
             {
               '@type': 'CollectionPage',
               name: 'Pune Rental & Roommate Guides',
               description,
               url: canonicalUrl,
               inLanguage: 'en-IN',
+              isPartOf: { '@id': `${cleanOrigin}/#website` },
             },
             buildBreadcrumbList([
               { name: 'Home', url: `${cleanOrigin}/` },
@@ -559,6 +733,7 @@ export function buildClientPageMetadata(
       jsonLd: {
         '@context': 'https://schema.org',
         '@graph': [
+          ...coreEntityGraph,
           {
             '@type': 'Article',
             headline: guide.title,
@@ -610,71 +785,49 @@ export function buildClientPageMetadata(
       canonicalUrl: url,
       jsonLd: {
         '@context': 'https://schema.org',
-        '@type': 'WebPage',
-        name: title,
-        description,
-        url,
+        '@graph': [
+          ...coreEntityGraph,
+          {
+            '@type': 'WebPage',
+            name: title,
+            description,
+            url,
+            inLanguage: 'en-IN',
+            isPartOf: { '@id': `${cleanOrigin}/#website` },
+          },
+        ],
       },
     };
   }
 
-  const defaultTitle = 'Flats for Rent in Pune | Rooms & Roommates | WithBroker';
-  const defaultDesc =
-    'Find flats, rooms and roommates in Pune. Explore verified 1RK, 1BHK and 2BHK rental properties or post your available flat or room on WithBroker.';
+  const defaultTitle = HOMEPAGE_SEO_TITLE;
+  const defaultDesc = HOMEPAGE_SEO_DESCRIPTION;
   const defaultUrl = `${cleanOrigin}/`;
 
   return {
-    title: view === 'admin' ? 'Admin Console | WithBroker' : defaultTitle,
+    title: view === 'admin' ? `Admin Console | ${SITE_NAME}` : defaultTitle,
     description: defaultDesc,
     ogTitle: defaultTitle,
     ogDescription: defaultDesc,
     ogImage: defaultImage,
-    ogImageAlt: 'WithBroker — Verified Rental Flats, Rooms and Roommates in Pune',
+    ogImageAlt: 'WithBroker Pune — Flats for Rent, Rooms and Roommates in Pune',
     ogUrl: defaultUrl,
     ogType: 'website',
     canonicalUrl: defaultUrl,
     jsonLd: {
       '@context': 'https://schema.org',
       '@graph': [
-        {
-          '@type': 'WebSite',
-          '@id': `${cleanOrigin}/#website`,
-          name: 'WithBroker',
-          alternateName: ['WithBrokers', 'WithBroker Pune'],
-          url: defaultUrl,
-          inLanguage: 'en-IN',
-          description: defaultDesc,
-        },
-        {
-          '@type': 'Organization',
-          '@id': `${cleanOrigin}/#organization`,
-          name: 'WithBroker',
-          slogan: 'RENT • SEARCH • CONNECT',
-          url: defaultUrl,
-          logo: `${cleanOrigin}/assets/aistudio/withbroker-logo.png`,
-          image: defaultImage,
-          telephone: '+91-9834626078',
-          areaServed: {
-            '@type': 'City',
-            name: 'Pune',
-            address: {
-              '@type': 'PostalAddress',
-              addressLocality: 'Pune',
-              addressRegion: 'Maharashtra',
-              addressCountry: 'IN',
-            },
-          },
-          sameAs: ['https://chat.whatsapp.com/CgdMS4NKPhREBqfuUPRcct'],
-        },
+        ...coreEntityGraph,
         {
           '@type': 'WebApplication',
           '@id': `${cleanOrigin}/#webapp`,
-          name: 'WithBroker',
+          name: SITE_NAME,
           applicationCategory: 'LifestyleApplication',
           operatingSystem: 'All',
           url: defaultUrl,
           description: defaultDesc,
           image: defaultImage,
+          publisher: { '@id': `${cleanOrigin}/#organization` },
           offers: {
             '@type': 'Offer',
             price: '0',
@@ -755,7 +908,8 @@ export function applyClientDocumentMetadata(
         : 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1';
   upsertMetaTag('name', 'robots', robotsDirective);
 
-  upsertMetaTag('property', 'og:site_name', 'WithBroker');
+  upsertMetaTag('property', 'og:site_name', SITE_NAME);
+  upsertMetaTag('property', 'og:locale', 'en_IN');
   upsertMetaTag('property', 'og:type', meta.ogType);
   upsertMetaTag('property', 'og:url', meta.ogUrl);
   upsertMetaTag('property', 'og:title', meta.ogTitle);

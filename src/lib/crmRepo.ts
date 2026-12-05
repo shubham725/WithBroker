@@ -94,6 +94,24 @@ function str(val: unknown, maxLen = 200): string {
   return String(val ?? '').trim().slice(0, maxLen);
 }
 
+function optNum(val: unknown, min = 0, max = 100000000): number | null {
+  if (val === null || val === undefined || val === '') return null;
+  const n = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function stripUndefinedFields<T extends Record<string, unknown>>(items: T[], maxItems = 100): Record<string, unknown>[] {
+  if (!Array.isArray(items)) return [];
+  return items.slice(0, maxItems).map((item) => {
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(item)) {
+      if (v !== undefined) clean[k] = v;
+    }
+    return clean;
+  });
+}
+
 function strArr(val: unknown, maxItems = 20, itemMax = 120): string[] {
   if (!Array.isArray(val)) return [];
   return val
@@ -661,37 +679,40 @@ export async function createCrmLead(
   }
 ): Promise<string> {
   const id = makeId('lead');
-  const leadCode = input.leadCode || makeShortCode('WB-LD');
+  const rawCode = str(input.leadCode || makeShortCode('WB-LD'), 32);
+  const leadCode = rawCode.length >= 3 ? rawCode : makeShortCode('WB-LD');
   const normPhone = normalizeIndianPhone(input.phone);
-  const score =
-    typeof input.score === 'number'
-      ? Math.max(0, Math.min(100, Math.round(input.score)))
+  const rawScore =
+    typeof input.score === 'number' && Number.isFinite(input.score)
+      ? input.score
       : computeLeadScore(input);
+  const score = Math.max(0, Math.min(100, Math.round(Number.isFinite(rawScore) ? rawScore : 20)));
+  const cleanName = str(input.name, 120) || 'Unnamed Lead';
 
   const payload = {
-    leadCode: str(leadCode, 32),
-    name: str(input.name || 'Unnamed Lead', 120),
+    leadCode,
+    name: cleanName,
     phone: str(input.phone, 24),
     normalizedPhone: str(normPhone, 16),
     whatsapp: str(input.whatsapp || normPhone, 24),
     email: str(input.email, 160),
-    leadType: input.leadType,
-    source: input.source,
+    leadType: input.leadType || 'Tenant',
+    source: input.source || 'Manual Entry',
     stage: input.stage || 'New Lead',
     priority: input.priority || 'Warm',
     score,
     preferredLocations: strArr(input.preferredLocations, 20),
-    budgetMin: input.budgetMin ?? null,
-    budgetMax: input.budgetMax ?? null,
+    budgetMin: optNum(input.budgetMin, 0, 100000000),
+    budgetMax: optNum(input.budgetMax, 0, 100000000),
     propertyTypes: strArr(input.propertyTypes, 10),
     moveInTimeline: str(input.moveInTimeline, 80),
     occupancyType: str(input.occupancyType, 60),
     propertyIdRef: str(input.propertyIdRef, 32),
     tags: strArr(input.tags, 20),
-    notes: Array.isArray(input.notes) ? input.notes.slice(0, 100) : [],
+    notes: stripUndefinedFields((input.notes ?? []) as unknown as Record<string, unknown>[], 100),
     stageHistory:
       Array.isArray(input.stageHistory) && input.stageHistory.length > 0
-        ? input.stageHistory.slice(0, 100)
+        ? stripUndefinedFields(input.stageHistory as unknown as Record<string, unknown>[], 100)
         : [
             {
               fromStage: null,
@@ -728,28 +749,30 @@ export async function createCrmLead(
 export async function updateCrmLead(leadId: string, existingLead: CrmLead, patch: Partial<CrmLead>): Promise<void> {
   const merged = { ...existingLead, ...patch };
   const normPhone = normalizeIndianPhone(merged.phone);
+  const rawCode = str(merged.leadCode, 32);
+  const rawScore = merged.score ?? computeLeadScore(merged);
   const payload = {
-    leadCode: str(merged.leadCode, 32),
-    name: str(merged.name, 120),
+    leadCode: rawCode.length >= 3 ? rawCode : makeShortCode('WB-LD'),
+    name: str(merged.name, 120) || 'Unnamed Lead',
     phone: str(merged.phone, 24),
     normalizedPhone: str(normPhone, 16),
     whatsapp: str(merged.whatsapp, 24),
     email: str(merged.email, 160),
-    leadType: merged.leadType,
-    source: merged.source,
-    stage: merged.stage,
-    priority: merged.priority,
-    score: Math.max(0, Math.min(100, Math.round(merged.score ?? computeLeadScore(merged)))),
+    leadType: merged.leadType || 'Tenant',
+    source: merged.source || 'Manual Entry',
+    stage: merged.stage || 'New Lead',
+    priority: merged.priority || 'Warm',
+    score: Math.max(0, Math.min(100, Math.round(Number.isFinite(rawScore) ? rawScore : 20))),
     preferredLocations: strArr(merged.preferredLocations, 20),
-    budgetMin: merged.budgetMin ?? null,
-    budgetMax: merged.budgetMax ?? null,
+    budgetMin: optNum(merged.budgetMin, 0, 100000000),
+    budgetMax: optNum(merged.budgetMax, 0, 100000000),
     propertyTypes: strArr(merged.propertyTypes, 10),
     moveInTimeline: str(merged.moveInTimeline, 80),
     occupancyType: str(merged.occupancyType, 60),
     propertyIdRef: str(merged.propertyIdRef, 32),
     tags: strArr(merged.tags, 20),
-    notes: Array.isArray(merged.notes) ? merged.notes.slice(0, 100) : [],
-    stageHistory: Array.isArray(merged.stageHistory) ? merged.stageHistory.slice(0, 100) : [],
+    notes: stripUndefinedFields((merged.notes ?? []) as unknown as Record<string, unknown>[], 100),
+    stageHistory: stripUndefinedFields((merged.stageHistory ?? []) as unknown as Record<string, unknown>[], 100),
     lostReason: str(merged.lostReason, 240),
     assignedTo: str(merged.assignedTo, 160),
     nextFollowUpAt: merged.nextFollowUpAt ? str(merged.nextFollowUpAt, 40) : null,

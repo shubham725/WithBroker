@@ -68,6 +68,7 @@ export const CrmLeadsAndPipeline: React.FC<CrmLeadsAndPipelineProps> = ({
   const [noteInput, setNoteInput] = useState('');
   const [noteChannel, setNoteChannel] = useState<'note' | 'call' | 'whatsapp' | 'telegram' | 'visit'>('note');
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [dragLeadId, setDragLeadId] = useState<string | null>(null);
   const [lostPrompt, setLostPrompt] = useState<{ lead: CrmLead; reason: string } | null>(null);
 
@@ -107,6 +108,7 @@ export const CrmLeadsAndPipeline: React.FC<CrmLeadsAndPipelineProps> = ({
     setFTimeline('Immediate');
     setFPropertyRef('');
     setFNextFollowUp('');
+    setFormError(null);
     setShowModal(true);
   };
 
@@ -125,6 +127,7 @@ export const CrmLeadsAndPipeline: React.FC<CrmLeadsAndPipelineProps> = ({
     setFTimeline(lead.moveInTimeline || '');
     setFPropertyRef(lead.propertyIdRef || '');
     setFNextFollowUp(lead.nextFollowUpAt ? lead.nextFollowUpAt.slice(0, 16) : '');
+    setFormError(null);
     setShowModal(true);
   };
 
@@ -168,9 +171,16 @@ export const CrmLeadsAndPipeline: React.FC<CrmLeadsAndPipelineProps> = ({
     e.preventDefault();
     if (!fName.trim()) return;
     setSaving(true);
+    setFormError(null);
     try {
-      const budgetMaxNum = fBudgetMax.trim() ? Number(fBudgetMax) : null;
-      const followIso = fNextFollowUp ? new Date(fNextFollowUp).toISOString() : null;
+      const parsedBudget = fBudgetMax.trim() ? Number(fBudgetMax) : null;
+      const budgetMaxNum =
+        parsedBudget !== null && Number.isFinite(parsedBudget) && parsedBudget >= 0
+          ? Math.round(parsedBudget)
+          : null;
+      const followDate = fNextFollowUp ? new Date(fNextFollowUp) : null;
+      const followIso =
+        followDate && !Number.isNaN(followDate.getTime()) ? followDate.toISOString() : null;
       if (editingLead) {
         const stageChanged = editingLead.stage !== fStage;
         const nextHistory = stageChanged
@@ -244,6 +254,8 @@ export const CrmLeadsAndPipeline: React.FC<CrmLeadsAndPipelineProps> = ({
       }
       setShowModal(false);
       await onRefresh();
+    } catch (err: unknown) {
+      setFormError(err instanceof Error ? err.message : 'Unable to save lead. Please try again.');
     } finally {
       setSaving(false);
     }
@@ -267,7 +279,7 @@ export const CrmLeadsAndPipeline: React.FC<CrmLeadsAndPipelineProps> = ({
             toStage: nextStage,
             changedAt: new Date().toISOString(),
             changedBy: adminEmail,
-            note: lostReason ? `Lost reason: ${lostReason.trim()}` : undefined,
+            ...(lostReason.trim() ? { note: `Lost reason: ${lostReason.trim()}` } : {}),
           },
         ],
       });
@@ -957,6 +969,12 @@ export const CrmLeadsAndPipeline: React.FC<CrmLeadsAndPipelineProps> = ({
                     <li key={i}>{r}</li>
                   ))}
                 </ul>
+              </div>
+            )}
+
+            {formError && (
+              <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                {formError}
               </div>
             )}
 

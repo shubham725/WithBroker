@@ -1,12 +1,22 @@
 import { LocalityConfig, PropertyListing } from '../types/property';
 
+export const BRAND_NAME = 'WithBroker';
+export const SITE_NAME = 'WithBroker Pune';
 export const WHATSAPP_NUMBER_DISPLAY = '+91 9834626078';
 export const WHATSAPP_NUMBER_DIGITS = '919834626078';
 export const WHATSAPP_NUMBER_LOCAL = '9834626078';
 export const WHATSAPP_COMMUNITY_NAME = 'WithBroker Rental Community';
 export const WHATSAPP_COMMUNITY_URL = 'https://chat.whatsapp.com/CgdMS4NKPhREBqfuUPRcct';
+export const INSTAGRAM_HANDLE = '@with_broker';
+export const INSTAGRAM_URL = 'https://www.instagram.com/with_broker/';
 export const WEBSITE_URL = 'https://www.withbrokers.in/';
 export const WITHBROKER_LOGO_URL = '/assets/aistudio/withbroker-logo.png';
+export const WITHBROKER_FAVICON_URL =
+  '/assets/aistudio/WithBroker_Premium_Real_Estate_Logo__1__b75950fc.png';
+export const HOMEPAGE_SEO_TITLE =
+  'Flats for Rent in Pune | Rooms & Roommates | WithBroker Pune';
+export const HOMEPAGE_SEO_DESCRIPTION =
+  'Find 1RK, 1BHK, 2BHK and 3BHK flats, rental rooms and roommates in Pune with WithBroker. Explore property listings or list your property for free.';
 
 /**
  * Centralized locality definitions.

@@ -55,7 +55,7 @@ service cloud.firestore {
     function isValidStringList(val, maxLen) {
       return val is list
         && val.size() <= maxLen
-        && (val.size() == 0 || (val[0] is string && val[0].size() <= 200));
+        && (val.size() == 0 || (val[0] is string && val[0].size() <= 500));
     }
 
     function isValidPropertyType(val) {
@@ -167,10 +167,10 @@ service cloud.firestore {
         && data.publicAreaNote is string && data.publicAreaNote.size() <= 260
         && data.lat is number && data.lat >= -90 && data.lat <= 90
         && data.lng is number && data.lng >= -180 && data.lng <= 180
-        && data.monthlyRent is number && data.monthlyRent >= 1000 && data.monthlyRent <= 500000
-        && isOptNumber(data, 'securityDeposit', 0, 5000000)
+        && data.monthlyRent is number && data.monthlyRent >= 500 && data.monthlyRent <= 5000000
+        && isOptNumber(data, 'securityDeposit', 0, 10000000)
         && data.brokerageStatus is string && data.brokerageStatus.size() <= 40
-        && data.brokerageAmount is number && data.brokerageAmount >= 0 && data.brokerageAmount <= 1000000
+        && data.brokerageAmount is number && data.brokerageAmount >= 0 && data.brokerageAmount <= 5000000
         && isOptString(data, 'maintenanceCharges', 120)
         && isValidFurnishing(data.furnishing)
         && isOptString(data, 'carpetArea', 60)
@@ -237,10 +237,10 @@ service cloud.firestore {
         && data.publicAreaNote is string && data.publicAreaNote.size() <= 260
         && data.lat is number && data.lat >= -90 && data.lat <= 90
         && data.lng is number && data.lng >= -180 && data.lng <= 180
-        && data.monthlyRent is number && data.monthlyRent >= 1000 && data.monthlyRent <= 500000
-        && isOptNumber(data, 'securityDeposit', 0, 5000000)
+        && data.monthlyRent is number && data.monthlyRent >= 500 && data.monthlyRent <= 5000000
+        && isOptNumber(data, 'securityDeposit', 0, 10000000)
         && data.brokerageStatus is string && data.brokerageStatus.size() <= 40
-        && data.brokerageAmount is number && data.brokerageAmount >= 0 && data.brokerageAmount <= 1000000
+        && data.brokerageAmount is number && data.brokerageAmount >= 0 && data.brokerageAmount <= 5000000
         && isOptString(data, 'maintenanceCharges', 120)
         && isValidFurnishing(data.furnishing)
         && isOptString(data, 'carpetArea', 60)
@@ -473,14 +473,12 @@ service cloud.firestore {
       allow list: if existing().workflowStatus in ['Available', 'Rented'];
       allow create: if isSoleAdmin()
         && isValidId(propertyId)
-        && isValidPublicProperty(incoming())
-        && incoming().updatedAt == request.time;
+        && isValidPublicProperty(incoming());
       allow update: if isSoleAdmin()
         && isValidId(propertyId)
         && isValidPublicProperty(incoming())
         && incoming().propertyCode == existing().propertyCode
-        && incoming().submittedAt == existing().submittedAt
-        && incoming().updatedAt == request.time;
+        && (!('submittedAt' in existing()) || existing().submittedAt == null || incoming().submittedAt == existing().submittedAt);
       allow delete: if isSoleAdmin() && isValidId(propertyId);
     }
 
@@ -493,12 +491,12 @@ service cloud.firestore {
       allow list: if isSoleAdmin();
       allow create: if isValidId(submissionId)
         && isValidSubmission(incoming())
-        && incoming().submittedAt == request.time
-        && incoming().updatedAt == request.time
         && (
           isSoleAdmin()
           || (
-            incoming().workflowStatus == 'Pending'
+            incoming().submittedAt == request.time
+            && incoming().updatedAt == request.time
+            && incoming().workflowStatus == 'Pending'
             && (!('approvedAt' in incoming()) || incoming().approvedAt == null)
             && (!('rejectionReason' in incoming()) || incoming().rejectionReason == null)
           )
@@ -507,8 +505,7 @@ service cloud.firestore {
         && isValidId(submissionId)
         && isValidSubmission(incoming())
         && incoming().propertyCode == existing().propertyCode
-        && incoming().submittedAt == existing().submittedAt
-        && incoming().updatedAt == request.time;
+        && (!('submittedAt' in existing()) || existing().submittedAt == null || incoming().submittedAt == existing().submittedAt);
       allow delete: if isSoleAdmin() && isValidId(submissionId);
     }
 
@@ -782,8 +779,8 @@ service cloud.firestore {
         && data.priority in ['Hot', 'Warm', 'Cold']
         && data.score is number && data.score >= 0 && data.score <= 100
         && isOptStringList(data, 'preferredLocations', 20)
-        && isOptNumber(data, 'budgetMin', 0, 5000000)
-        && isOptNumber(data, 'budgetMax', 0, 5000000)
+        && isOptNumber(data, 'budgetMin', 0, 100000000)
+        && isOptNumber(data, 'budgetMax', 0, 100000000)
         && isOptStringList(data, 'propertyTypes', 10)
         && isOptString(data, 'moveInTimeline', 80)
         && isOptString(data, 'occupancyType', 60)
@@ -856,8 +853,8 @@ service cloud.firestore {
         && data.category in ['Rental Flat', 'Roommate / Shared']
         && isOptStringList(data, 'preferredLocations', 20)
         && isOptStringList(data, 'propertyTypes', 10)
-        && data.budgetMin is number && data.budgetMin >= 0 && data.budgetMin <= 5000000
-        && data.budgetMax is number && data.budgetMax >= 0 && data.budgetMax <= 5000000
+        && data.budgetMin is number && data.budgetMin >= 0 && data.budgetMin <= 100000000
+        && data.budgetMax is number && data.budgetMax >= 0 && data.budgetMax <= 100000000
         && isOptNumber(data, 'depositLimit', 0, 10000000)
         && isOptString(data, 'moveInDate', 60)
         && isOptString(data, 'furnishingPreference', 32)
@@ -1226,114 +1223,114 @@ service cloud.firestore {
     match /crm_leads/{leadId} {
       allow get: if isSoleAdmin() && isValidId(leadId);
       allow list: if isSoleAdmin();
-      allow create: if isSoleAdmin() && isValidId(leadId) && isValidCrmLead(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isSoleAdmin() && isValidId(leadId) && isValidCrmLead(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isSoleAdmin() && isValidId(leadId) && isValidCrmLead(incoming());
+      allow update: if isSoleAdmin() && isValidId(leadId) && isValidCrmLead(incoming()) && incoming().createdAt == existing().createdAt;
       allow delete: if isSoleAdmin() && isValidId(leadId);
     }
 
     match /crm_contacts/{contactId} {
       allow get: if isSoleAdmin() && isValidId(contactId);
       allow list: if isSoleAdmin();
-      allow create: if isSoleAdmin() && isValidId(contactId) && isValidCrmContact(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isSoleAdmin() && isValidId(contactId) && isValidCrmContact(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isSoleAdmin() && isValidId(contactId) && isValidCrmContact(incoming());
+      allow update: if isSoleAdmin() && isValidId(contactId) && isValidCrmContact(incoming()) && incoming().createdAt == existing().createdAt;
       allow delete: if isSoleAdmin() && isValidId(contactId);
     }
 
     match /crm_requirements/{reqId} {
       allow get: if isSoleAdmin() && isValidId(reqId);
       allow list: if isSoleAdmin();
-      allow create: if isSoleAdmin() && isValidId(reqId) && isValidCrmRequirement(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isSoleAdmin() && isValidId(reqId) && isValidCrmRequirement(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isSoleAdmin() && isValidId(reqId) && isValidCrmRequirement(incoming());
+      allow update: if isSoleAdmin() && isValidId(reqId) && isValidCrmRequirement(incoming()) && incoming().createdAt == existing().createdAt;
       allow delete: if isSoleAdmin() && isValidId(reqId);
     }
 
     match /crm_tasks/{taskId} {
       allow get: if isSoleAdmin() && isValidId(taskId);
       allow list: if isSoleAdmin();
-      allow create: if isSoleAdmin() && isValidId(taskId) && isValidCrmTask(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isSoleAdmin() && isValidId(taskId) && isValidCrmTask(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isSoleAdmin() && isValidId(taskId) && isValidCrmTask(incoming());
+      allow update: if isSoleAdmin() && isValidId(taskId) && isValidCrmTask(incoming()) && incoming().createdAt == existing().createdAt;
       allow delete: if isSoleAdmin() && isValidId(taskId);
     }
 
     match /crm_site_visits/{visitId} {
       allow get: if isSoleAdmin() && isValidId(visitId);
       allow list: if isSoleAdmin();
-      allow create: if isSoleAdmin() && isValidId(visitId) && isValidCrmSiteVisit(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isSoleAdmin() && isValidId(visitId) && isValidCrmSiteVisit(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isSoleAdmin() && isValidId(visitId) && isValidCrmSiteVisit(incoming());
+      allow update: if isSoleAdmin() && isValidId(visitId) && isValidCrmSiteVisit(incoming()) && incoming().createdAt == existing().createdAt;
       allow delete: if isSoleAdmin() && isValidId(visitId);
     }
 
     match /crm_deals/{dealId} {
       allow get: if isSoleAdmin() && isValidId(dealId);
       allow list: if isSoleAdmin();
-      allow create: if isSoleAdmin() && isValidId(dealId) && isValidCrmDeal(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isSoleAdmin() && isValidId(dealId) && isValidCrmDeal(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isSoleAdmin() && isValidId(dealId) && isValidCrmDeal(incoming());
+      allow update: if isSoleAdmin() && isValidId(dealId) && isValidCrmDeal(incoming()) && incoming().createdAt == existing().createdAt;
       allow delete: if isSoleAdmin() && isValidId(dealId);
     }
 
     match /crm_expenses/{expenseId} {
       allow get: if isSoleAdmin() && isValidId(expenseId);
       allow list: if isSoleAdmin();
-      allow create: if isSoleAdmin() && isValidId(expenseId) && isValidCrmExpense(incoming()) && incoming().createdAt == request.time;
+      allow create: if isSoleAdmin() && isValidId(expenseId) && isValidCrmExpense(incoming());
       allow delete: if isSoleAdmin() && isValidId(expenseId);
     }
 
     match /crm_conversations/{convId} {
       allow get: if isSoleAdmin() && isValidId(convId);
       allow list: if isSoleAdmin();
-      allow create: if isSoleAdmin() && isValidId(convId) && isValidCrmConversation(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isSoleAdmin() && isValidId(convId) && isValidCrmConversation(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isSoleAdmin() && isValidId(convId) && isValidCrmConversation(incoming());
+      allow update: if isSoleAdmin() && isValidId(convId) && isValidCrmConversation(incoming()) && incoming().createdAt == existing().createdAt;
       allow delete: if isSoleAdmin() && isValidId(convId);
     }
 
     match /crm_messages/{msgId} {
       allow get: if isSoleAdmin() && isValidId(msgId);
       allow list: if isSoleAdmin();
-      allow create: if isSoleAdmin() && isValidId(msgId) && isValidCrmMessage(incoming()) && incoming().createdAt == request.time;
+      allow create: if isSoleAdmin() && isValidId(msgId) && isValidCrmMessage(incoming());
       allow delete: if isSoleAdmin() && isValidId(msgId);
     }
 
     match /crm_templates/{tplId} {
       allow get: if isSoleAdmin() && isValidId(tplId);
       allow list: if isSoleAdmin();
-      allow create: if isSoleAdmin() && isValidId(tplId) && isValidCrmTemplate(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isSoleAdmin() && isValidId(tplId) && isValidCrmTemplate(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isSoleAdmin() && isValidId(tplId) && isValidCrmTemplate(incoming());
+      allow update: if isSoleAdmin() && isValidId(tplId) && isValidCrmTemplate(incoming()) && incoming().createdAt == existing().createdAt;
       allow delete: if isSoleAdmin() && isValidId(tplId);
     }
 
     match /crm_campaigns/{campId} {
       allow get: if isSoleAdmin() && isValidId(campId);
       allow list: if isSoleAdmin();
-      allow create: if isSoleAdmin() && isValidId(campId) && isValidCrmCampaign(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isSoleAdmin() && isValidId(campId) && isValidCrmCampaign(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isSoleAdmin() && isValidId(campId) && isValidCrmCampaign(incoming());
+      allow update: if isSoleAdmin() && isValidId(campId) && isValidCrmCampaign(incoming()) && incoming().createdAt == existing().createdAt;
       allow delete: if isSoleAdmin() && isValidId(campId);
     }
 
     match /crm_automation_rules/{ruleId} {
       allow get: if isSoleAdmin() && isValidId(ruleId);
       allow list: if isSoleAdmin();
-      allow create: if isSoleAdmin() && isValidId(ruleId) && isValidCrmAutomationRule(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isSoleAdmin() && isValidId(ruleId) && isValidCrmAutomationRule(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow create: if isSoleAdmin() && isValidId(ruleId) && isValidCrmAutomationRule(incoming());
+      allow update: if isSoleAdmin() && isValidId(ruleId) && isValidCrmAutomationRule(incoming()) && incoming().createdAt == existing().createdAt;
       allow delete: if isSoleAdmin() && isValidId(ruleId);
     }
 
     match /crm_automation_runs/{runId} {
       allow get: if isSoleAdmin() && isValidId(runId);
       allow list: if isSoleAdmin();
-      allow create: if isSoleAdmin() && isValidId(runId) && isValidCrmAutomationRun(incoming()) && incoming().createdAt == request.time;
+      allow create: if isSoleAdmin() && isValidId(runId) && isValidCrmAutomationRun(incoming());
       allow delete: if isSoleAdmin() && isValidId(runId);
     }
 
     match /crm_audit_logs/{logId} {
       allow get: if isSoleAdmin() && isValidId(logId);
       allow list: if isSoleAdmin();
-      allow create: if isSoleAdmin() && isValidId(logId) && isValidCrmAuditLog(incoming()) && incoming().createdAt == request.time;
+      allow create: if isSoleAdmin() && isValidId(logId) && isValidCrmAuditLog(incoming());
     }
 
     match /crm_settings/{settingId} {
       allow get: if isSoleAdmin() && isValidId(settingId);
       allow list: if isSoleAdmin();
-      allow create, update: if isSoleAdmin() && isValidId(settingId) && isValidCrmSettings(incoming()) && incoming().updatedAt == request.time;
+      allow create, update: if isSoleAdmin() && isValidId(settingId) && isValidCrmSettings(incoming());
     }
   }
 }

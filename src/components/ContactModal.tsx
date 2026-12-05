@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Instagram,
   Loader2,
   MapPin,
   MessageSquareText,
@@ -11,6 +12,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  INSTAGRAM_HANDLE,
+  INSTAGRAM_URL,
   WHATSAPP_COMMUNITY_URL,
   WHATSAPP_NUMBER_DISPLAY,
 } from '../data/properties';
@@ -253,7 +256,17 @@ export const ContactModal: React.FC<ContactModalProps> = ({
                 <span>
                   Serving rental flats &amp; roommates across{' '}
                   <strong className="font-semibold text-[#140A29]">all of Pune, Maharashtra</strong>{' '}
-                  — expanding steadily to more locations.
+                  — official Instagram:{' '}
+                  <a
+                    href={INSTAGRAM_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-semibold text-[#6B1CD4] hover:underline"
+                  >
+                    <Instagram className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{INSTAGRAM_HANDLE}</span>
+                  </a>
+                  .
                 </span>
               </div>
 

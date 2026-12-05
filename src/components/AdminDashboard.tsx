@@ -372,11 +372,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             : editingProperty.totalFloors ?? null,
         carpetArea:
           updatedFields.carpetArea !== undefined
-            ? updatedFields.carpetArea ?? null
+            ? updatedFields.carpetArea || null
             : editingProperty.carpetArea ?? null,
         fullDescription: String(updatedFields.fullDescription ?? editingProperty.fullDescription),
         submitterRole: (updatedFields.submitterRole ??
           editingProperty.submitterRole) as SubmitterRole,
+        submitterName:
+          updatedFields.submitterName !== undefined
+            ? String(updatedFields.submitterName)
+            : editingProperty.submitterName,
+        submitterMobile:
+          updatedFields.submitterMobile !== undefined
+            ? String(updatedFields.submitterMobile)
+            : editingProperty.submitterMobile,
       });
 
       showToast(`${editingProperty.propertyCode} updated successfully.`);
@@ -1894,7 +1902,7 @@ const AdminEditPropertyModal: React.FC<AdminEditPropertyModalProps> = ({
       availableFrom,
       bathrooms: Number(bathrooms || 1),
       balconies: Number(balconies || 0),
-      carpetArea: carpetArea || undefined,
+      carpetArea: carpetArea.trim(),
       fullDescription,
       submitterName,
       submitterMobile,

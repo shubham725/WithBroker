@@ -3,6 +3,8 @@ Allow: /
 Allow: /api/property-image/
 Disallow: /admin
 Disallow: /api/admin/
+Disallow: /api/crm/
+Disallow: /api/webhooks/
 Disallow: /api/submissions
 Disallow: /my-roommates
 

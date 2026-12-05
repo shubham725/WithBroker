@@ -12,6 +12,7 @@ interface NavbarProps {
   onOpenAdmin: () => void;
   onResetHome: () => void;
   onNavigateSection?: (sectionId: string) => void;
+  onNavigatePath?: (path: string) => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -22,6 +23,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenAdmin,
   onResetHome,
   onNavigateSection,
+  onNavigatePath,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -61,7 +63,9 @@ export const Navbar: React.FC<NavbarProps> = ({
         >
           <img
             src={WITHBROKER_LOGO_URL}
-            alt="WithBroker — Rent, Search, Connect"
+            alt="WithBroker Pune — Rent, Search, Connect"
+            width={152}
+            height={40}
             className="h-8 sm:h-10 w-auto max-w-[152px] sm:max-w-none object-contain"
           />
         </a>
@@ -123,11 +127,16 @@ export const Navbar: React.FC<NavbarProps> = ({
             Add Your Property Free
           </button>
           <a
-            href="/#about"
+            href="/about"
             onClick={(e) => {
               if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
               e.preventDefault();
-              scrollToSection('about');
+              if (onNavigatePath) {
+                setMobileMenuOpen(false);
+                onNavigatePath('/about');
+              } else {
+                scrollToSection('about');
+              }
             }}
             className="whitespace-nowrap shrink-0 py-1.5 transition-colors hover:text-[#6B1CD4]"
           >
@@ -221,20 +230,52 @@ export const Navbar: React.FC<NavbarProps> = ({
               <LayoutDashboard className="h-4 w-4 text-[#5C5E6B]" aria-hidden="true" />
               <span>My Roommate Listings</span>
             </button>
-            <button
-              type="button"
-              onClick={() => scrollToSection('about')}
+            <a
+              href="/about"
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                if (onNavigatePath) {
+                  setMobileMenuOpen(false);
+                  onNavigatePath('/about');
+                } else {
+                  scrollToSection('about');
+                }
+              }}
               className="flex min-h-[46px] w-full items-center px-1 text-left hover:text-[#6B1CD4]"
             >
-              About
-            </button>
-            <button
-              type="button"
-              onClick={() => handleAction(onOpenContactModal)}
+              About Us
+            </a>
+            <a
+              href="/faq"
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                if (onNavigatePath) {
+                  setMobileMenuOpen(false);
+                  onNavigatePath('/faq');
+                }
+              }}
+              className="flex min-h-[46px] w-full items-center px-1 text-left hover:text-[#6B1CD4]"
+            >
+              FAQ
+            </a>
+            <a
+              href="/contact"
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                if (onNavigatePath) {
+                  setMobileMenuOpen(false);
+                  onNavigatePath('/contact');
+                } else {
+                  handleAction(onOpenContactModal);
+                }
+              }}
               className="flex min-h-[46px] w-full items-center px-1 text-left hover:text-[#6B1CD4]"
             >
               Contact &amp; WhatsApp Group
-            </button>
+            </a>
             <button
               type="button"
               onClick={() => handleAction(onOpenAdmin)}

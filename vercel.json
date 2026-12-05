@@ -39,6 +39,21 @@
       ],
       "destination": "https://www.withbrokers.in/:path",
       "permanent": true
+    },
+    {
+      "source": "/about-us",
+      "destination": "/about",
+      "permanent": true
+    },
+    {
+      "source": "/contact-us",
+      "destination": "/contact",
+      "permanent": true
+    },
+    {
+      "source": "/faqs",
+      "destination": "/faq",
+      "permanent": true
     }
   ],
   "rewrites": [
@@ -105,6 +120,18 @@
     {
       "source": "/post-roommate-requirement-pune",
       "destination": "/api/seo-page?path=/post-roommate-requirement-pune"
+    },
+    {
+      "source": "/about",
+      "destination": "/api/seo-page?path=/about"
+    },
+    {
+      "source": "/contact",
+      "destination": "/api/seo-page?path=/contact"
+    },
+    {
+      "source": "/faq",
+      "destination": "/api/seo-page?path=/faq"
     },
     {
       "source": "/guides",

@@ -77,7 +77,134 @@ export type SeoLandingMatch =
       type: 'guides-index';
       path: string;
       canonicalPath: string;
+    }
+  | {
+      type: 'about';
+      path: string;
+      canonicalPath: '/about';
+    }
+  | {
+      type: 'contact';
+      path: string;
+      canonicalPath: '/contact';
+    }
+  | {
+      type: 'faq';
+      path: string;
+      canonicalPath: '/faq';
     };
+
+export const CORE_PUNE_TARGET_AREA_SLUGS = [
+  'wadgaon-sheri',
+  'viman-nagar',
+  'kharadi',
+  'lohegaon',
+  'kalyani-nagar',
+  'koregaon-park',
+  'dhanori',
+  'hadapsar',
+] as const;
+
+export const ABOUT_PAGE_META = {
+  path: '/about',
+  h1: 'About WithBroker Pune',
+  title: 'About WithBroker Pune – Property Rental & Roommate Platform',
+  description:
+    'Learn about WithBroker Pune (www.withbrokers.in), a Pune, Maharashtra property rental and roommate discovery platform for 1RK, 1BHK, 2BHK & 3BHK flats and flatmates.',
+  intro:
+    'WithBroker Pune (www.withbrokers.in) is a Pune-focused property rental and roommate discovery platform built to help tenants, students, working professionals, and flat owners connect directly with clear, upfront rental details.',
+  sections: [
+    {
+      heading: 'Who We Are',
+      paragraphs: [
+        'WithBroker operates officially at https://www.withbrokers.in/ and serves renters and property owners across Pune, Maharashtra, India. Our focus is straightforward: make finding 1RK, 1BHK, 2BHK, and 3BHK flats, rental rooms, and compatible roommates in Pune transparent, fast, and practical.',
+        'Whether you are relocating for work in East Pune IT corridors, studying near Symbiosis or DY Patil campuses, or listing a vacant apartment as an owner, WithBroker Pune brings live rental properties and Roommate Connect vacancies together in one clean platform.',
+      ],
+    },
+    {
+      heading: 'What WithBroker Pune Offers',
+      paragraphs: [
+        'Every property and roommate submission is reviewed before publishing so renters can evaluate real apartment photos, monthly rent, security deposit, brokerage status, furnishing, and move-in dates upfront.',
+      ],
+      bullets: [
+        '1RK, 1BHK, 2BHK, and 3BHK rental flats across Pune neighborhoods including Wadgaon Sheri, Viman Nagar, Kharadi, Lohegaon, Kalyani Nagar, Koregaon Park, Dhanori, and Hadapsar.',
+        'Roommate Connect for pre-occupied and new flats with per-person rent, gender preferences, and privacy-protected coordination.',
+        'Free property submission for flat owners and local brokers with no mandatory login required.',
+        'Direct WhatsApp helpdesk (+91 9834626078) and an active Pune WhatsApp Rental Community for fast availability checks and visit scheduling.',
+      ],
+    },
+    {
+      heading: 'Privacy, Moderation & Official Channels',
+      paragraphs: [
+        'We respect user privacy. Submitter phone numbers and private contact fields stay protected from public scraping, and rented or filled listings are marked clearly so house hunters do not waste time chasing outdated posts.',
+        'Our only official website is https://www.withbrokers.in/ and our official Instagram profile is https://www.instagram.com/with_broker/. WithBroker Pune is an independent Pune rental and roommate platform.',
+      ],
+    },
+  ],
+};
+
+export const CONTACT_PAGE_META = {
+  path: '/contact',
+  h1: 'Contact WithBroker Pune',
+  title: 'Contact WithBroker Pune – WhatsApp Helpdesk, Listings & Support',
+  description:
+    'Contact WithBroker Pune (www.withbrokers.in) on WhatsApp (+91 9834626078), join our Pune rental community, or follow @with_broker on Instagram for flats and roommates.',
+  intro:
+    'Reach the WithBroker Pune team directly for rental flat availability, visit coordination, free property listing help, or roommate posting support across Pune, Maharashtra.',
+};
+
+export const OFFICIAL_FAQ_ITEMS: SeoFaqItem[] = [
+  {
+    question: 'What is WithBroker Pune and what is its official website?',
+    answer:
+      'WithBroker Pune is a property rental and roommate discovery platform serving Pune, Maharashtra, India. Our only official website is https://www.withbrokers.in/ and our official Instagram profile is https://www.instagram.com/with_broker/.',
+  },
+  {
+    question: 'How do I find a 1RK, 1BHK, 2BHK, or 3BHK flat for rent in Pune on WithBroker?',
+    answer:
+      'Visit https://www.withbrokers.in/ and filter available listings by Pune locality, property type (1RK, 1BHK, 2BHK, 3BHK), furnishing status, and monthly rent budget. Open any property page to inspect real photos, deposit, brokerage details, and message our WhatsApp helpdesk (+91 9834626078) to check live availability and schedule a site visit.',
+  },
+  {
+    question: 'Which Pune areas does WithBroker Pune cover?',
+    answer:
+      'WithBroker Pune covers major residential, IT, and student hubs across Pune, including Wadgaon Sheri, Viman Nagar, Kharadi, Lohegaon, Kalyani Nagar, Koregaon Park, Dhanori, Hadapsar, Chandan Nagar, Keshav Nagar, Mundhwa, Magarpatta, Yerawada, Wakad, Hinjewadi, Baner, Aundh, Kothrud, Pimple Saudagar, and Wanowrie.',
+  },
+  {
+    question: 'Is listing a rental property on WithBroker Pune really free?',
+    answer:
+      'Yes. Property owners and local brokers in Pune can submit rental flats with up to 8 photos, rent, deposit, and facility details completely free on www.withbrokers.in without needing to create an account. Every submission is reviewed before going live.',
+  },
+  {
+    question: 'How does Roommate Connect work on WithBroker Pune?',
+    answer:
+      'Roommate Connect helps students and working professionals find male or female flatmates in pre-occupied or new flats across Pune. Listings display per-person monthly rent, deposit, room type, furnishing, and joining date, while personal phone numbers stay hidden from public scraping.',
+  },
+  {
+    question: 'Are brokerage charges clearly mentioned on property listings?',
+    answer:
+      'Yes. Each property listing clearly displays whether brokerage is No Brokerage or Applicable along with monthly rent and security deposit details, so tenants know move-in costs before scheduling a visit.',
+  },
+  {
+    question: 'How can I update or remove my property or roommate post once it is rented or filled?',
+    answer:
+      'For roommate posts created with Google sign-in, you can edit details or mark a vacancy as Fulfilled anytime from My Roommate Listings. For property submissions or quick removal requests, message our WhatsApp helpdesk at +91 9834626078 with your listing code (for example, WB-1001).',
+  },
+  {
+    question: 'How do I stay updated on newly added Pune flats and roommate openings?',
+    answer:
+      'You can join our official WithBroker Pune WhatsApp Rental Community or follow our official Instagram page (@with_broker) at https://www.instagram.com/with_broker/ for regular updates on Pune rental availability.',
+  },
+];
+
+export const FAQ_PAGE_META = {
+  path: '/faq',
+  h1: 'Frequently Asked Questions — WithBroker Pune',
+  title: 'FAQ – Renting Flats & Finding Roommates in Pune | WithBroker Pune',
+  description:
+    'Clear answers to common questions about renting 1RK, 1BHK, 2BHK & 3BHK flats, finding roommates, free property listing, and official contact channels on WithBroker Pune.',
+  intro:
+    'Everything tenants, students, working professionals, flatmates, and property owners need to know about using WithBroker Pune (www.withbrokers.in).',
+};
 
 export const PUNE_SEO_AREAS: PuneSeoArea[] = [
   {
@@ -1357,6 +1484,30 @@ export function extractRoommateCodeFromSlug(rawSegment: string): string {
 export function resolveSeoLandingRoute(pathname: string): SeoLandingMatch | null {
   const clean = (pathname || '/').replace(/\/+$/, '').toLowerCase() || '/';
 
+  if (clean === '/about' || clean === '/about-us') {
+    return {
+      type: 'about',
+      path: clean,
+      canonicalPath: '/about',
+    };
+  }
+
+  if (clean === '/contact' || clean === '/contact-us') {
+    return {
+      type: 'contact',
+      path: clean,
+      canonicalPath: '/contact',
+    };
+  }
+
+  if (clean === '/faq' || clean === '/faqs') {
+    return {
+      type: 'faq',
+      path: clean,
+      canonicalPath: '/faq',
+    };
+  }
+
   if (clean === '/guides') {
     return {
       type: 'guides-index',
@@ -1490,27 +1641,27 @@ export function buildLocationSeoCopy(area: PuneSeoArea, variant: SeoLocationVari
   if (variant === 'rooms') {
     return {
       h1: `Rooms for Rent in ${area.name}, Pune`,
-      title: `Rooms for Rent in ${area.name}, Pune – 1RK & Single Rooms | WithBroker`,
-      description: `Find affordable rooms and 1RK flats for rent in ${area.name}, Pune. Compare verified photos, monthly rent, security deposit and connect directly on WithBroker.`,
+      title: `Rooms for Rent in ${area.name}, Pune – 1RK & Single Rooms | WithBroker Pune`,
+      description: `Find affordable rooms and 1RK flats for rent in ${area.name}, Pune. Compare real photos, monthly rent, security deposit and connect on WhatsApp with WithBroker Pune.`,
     };
   }
   if (variant === 'roommates') {
     return {
       h1: `Roommates & Flatmates in ${area.name}, Pune`,
-      title: `Roommates in ${area.name}, Pune – Verified Flatmates & Shared Flats | WithBroker`,
-      description: `Looking for a male or female roommate in ${area.name}, Pune? Browse verified preoccupied and new flatmate vacancies with per-person rent and privacy-safe connect.`,
+      title: `Roommates in ${area.name}, Pune – Flatmates & Shared Flats | WithBroker Pune`,
+      description: `Looking for a male or female roommate in ${area.name}, Pune? Browse pre-occupied and new flatmate vacancies with per-person rent and privacy-safe connect on WithBroker Pune.`,
     };
   }
   if (variant === 'shared-room') {
     return {
       h1: `Shared Rooms in ${area.name}, Pune`,
-      title: `Shared Room in ${area.name}, Pune – Pre-Occupied Flats | WithBroker`,
-      description: `Explore verified shared rooms and single-occupancy flatshare vacancies in ${area.name}, Pune. Check monthly rent per person, deposit, and joining dates on WithBroker.`,
+      title: `Shared Room in ${area.name}, Pune – Pre-Occupied Flats | WithBroker Pune`,
+      description: `Explore shared rooms and single-occupancy flatshare vacancies in ${area.name}, Pune. Check monthly rent per person, deposit, and joining dates on WithBroker Pune.`,
     };
   }
   return {
     h1: `Flats for Rent in ${area.name}, Pune`,
-    title: `Flats for Rent in ${area.name}, Pune – 1RK, 1BHK & 2BHK | WithBroker`,
-    description: `Browse verified 1RK, 1BHK & 2BHK flats for rent in ${area.name}, Pune. Check monthly rent, deposit, furnishing, real photos and connect on WhatsApp via WithBroker.`,
+    title: `Flats for Rent in ${area.name}, Pune – 1RK, 1BHK & 2BHK | WithBroker Pune`,
+    description: `Browse 1RK, 1BHK, 2BHK & 3BHK flats for rent in ${area.name}, Pune. Check monthly rent, deposit, furnishing, real photos and connect on WhatsApp via WithBroker Pune.`,
   };
 }

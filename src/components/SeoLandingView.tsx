@@ -9,13 +9,31 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  ExternalLink,
+  Globe,
+  HelpCircle,
   Home,
+  Instagram,
   MapPin,
+  MessageSquareText,
+  PhoneCall,
   PlusCircle,
   ShieldCheck,
   Users,
 } from 'lucide-react';
 import {
+  INSTAGRAM_HANDLE,
+  INSTAGRAM_URL,
+  WEBSITE_URL,
+  WHATSAPP_COMMUNITY_URL,
+  WHATSAPP_NUMBER_DISPLAY,
+} from '../data/properties';
+import {
+  ABOUT_PAGE_META,
+  CONTACT_PAGE_META,
+  CORE_PUNE_TARGET_AREA_SLUGS,
+  FAQ_PAGE_META,
+  OFFICIAL_FAQ_ITEMS,
   PUNE_SEO_AREAS,
   PUNE_SEO_AREA_MAP,
   SEO_CATEGORY_MAP,
@@ -33,7 +51,7 @@ import type {
   PublicRoommateListing,
   RoommateFlatOccupancy,
 } from '../types/roommate';
-import { formatINR, isPropertyRentedOut } from '../utils/propertyLogic';
+import { buildGeneralWhatsAppUrl, formatINR, isPropertyRentedOut } from '../utils/propertyLogic';
 import { buildRoommateWhatsAppUrl, formatRoommateDate } from '../utils/roommateLogic';
 import { PropertyCard } from './PropertyCard';
 import { SafeImage } from './SafeImage';
@@ -55,6 +73,7 @@ interface SeoLandingViewProps {
     flatOccupancy?: RoommateFlatOccupancy;
     preferredGender?: PreferredGender;
   }) => void;
+  onOpenContactModal?: () => void;
 }
 
 const PROPERTY_TYPES: Array<'all' | PropertyType> = ['all', '1RK', '1BHK', '2BHK', '3BHK'];
@@ -125,6 +144,7 @@ export const SeoLandingView: React.FC<SeoLandingViewProps> = ({
   onResetHome,
   onOpenPostModal,
   onOpenPostRoommate,
+  onOpenContactModal,
 }) => {
   const [typeFilter, setTypeFilter] = useState<'all' | PropertyType>('all');
   const [furnishingFilter, setFurnishingFilter] = useState<'all' | FurnishingStatus>('all');
@@ -145,6 +165,474 @@ export const SeoLandingView: React.FC<SeoLandingViewProps> = ({
     () => allProperties.filter((p) => !isPropertyRentedOut(p)),
     [allProperties]
   );
+
+  // =========================================================================
+  // 0A. ABOUT US PAGE (/about)
+  // =========================================================================
+  if (match.type === 'about') {
+    const coreAreas = CORE_PUNE_TARGET_AREA_SLUGS.map((slug) => PUNE_SEO_AREA_MAP.get(slug)).filter(
+      (a): a is NonNullable<typeof a> => Boolean(a)
+    );
+
+    return (
+      <div className="bg-[#F9F7FD] pb-16">
+        <div className="border-b border-[#6B1CD4]/10 bg-gradient-to-br from-[#F7F3FF] via-[#F2ECFE] to-[#EAE0FC]">
+          <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6 sm:py-12">
+            <nav aria-label="Breadcrumb" className="mb-4 flex flex-wrap items-center gap-1.5 text-xs text-[#544E66]">
+              <a href="/" onClick={(e) => handleLinkClick(e, '/')} className="hover:text-[#6B1CD4]">
+                Home
+              </a>
+              <ChevronRight className="h-3.5 w-3.5 text-[#9B8FB8]" aria-hidden="true" />
+              <span className="font-semibold text-[#140A29]">About WithBroker Pune</span>
+            </nav>
+
+            <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#6B1CD4]">
+              <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Pune, Maharashtra, India · Official Website: www.withbrokers.in</span>
+            </p>
+            <h1 className="mt-2 font-display text-3xl font-bold tracking-[-0.02em] text-[#140A29] sm:text-4xl">
+              {ABOUT_PAGE_META.h1}
+            </h1>
+            <p className="mt-3 max-w-3xl text-sm leading-relaxed text-[#4E4A5E] sm:text-base">
+              {ABOUT_PAGE_META.intro}
+            </p>
+
+            <div className="mt-6 flex flex-wrap items-center gap-3">
+              <a
+                href="/flats-for-rent-in-pune"
+                onClick={(e) => handleLinkClick(e, '/flats-for-rent-in-pune')}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-gradient-to-r from-[#7C2AE8] to-[#5F18C8] px-5 py-2.5 text-sm font-semibold text-white hover:from-[#6B1CD4] hover:to-[#4E11A8]"
+              >
+                <span>Browse Pune Flats</span>
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </a>
+              <a
+                href="/roommates-in-pune"
+                onClick={(e) => handleLinkClick(e, '/roommates-in-pune')}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#6B1CD4]/25 bg-white px-5 py-2.5 text-sm font-semibold text-[#140A29] hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
+              >
+                <span>Explore Roommates</span>
+              </a>
+              <button
+                type="button"
+                onClick={onOpenPostModal}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#6B1CD4]/25 bg-white px-5 py-2.5 text-sm font-semibold text-[#6B1CD4] hover:bg-[#F5EEFF]"
+              >
+                <PlusCircle className="h-4 w-4" aria-hidden="true" />
+                <span>List Your Property Free</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="mx-auto max-w-5xl space-y-8 px-4 pt-10 sm:px-6">
+          <div className="space-y-8 rounded-2xl border border-[#6B1CD4]/12 bg-white p-6 sm:p-9">
+            {ABOUT_PAGE_META.sections.map((section) => (
+              <section key={section.heading}>
+                <h2 className="font-display text-xl font-bold text-[#140A29]">{section.heading}</h2>
+                <div className="mt-3 space-y-3 text-sm leading-relaxed text-[#4E4A5E] sm:text-[15px]">
+                  {section.paragraphs.map((p) => (
+                    <p key={p}>{p}</p>
+                  ))}
+                </div>
+                {section.bullets && section.bullets.length > 0 && (
+                  <ul className="mt-4 space-y-2.5 text-sm text-[#140A29]">
+                    {section.bullets.map((b) => (
+                      <li key={b} className="flex items-start gap-2.5">
+                        <CheckCircle2
+                          className="mt-0.5 h-4 w-4 shrink-0 text-[#6B1CD4]"
+                          aria-hidden="true"
+                        />
+                        <span>{b}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            ))}
+          </div>
+
+          {/* Official Identity & Verification Summary */}
+          <section
+            aria-label="Official WithBroker Pune Channels"
+            className="rounded-2xl border border-[#6B1CD4]/14 bg-white p-6 sm:p-8"
+          >
+            <h2 className="font-display text-xl font-bold text-[#140A29]">
+              Official WithBroker Pune Identity &amp; Channels
+            </h2>
+            <p className="mt-1.5 text-sm text-[#544E66]">
+              Always verify you are using our official domain and social profiles for Pune rental listings and roommate connections.
+            </p>
+            <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="rounded-xl border border-[#6B1CD4]/12 bg-[#FAF8FE] p-4">
+                <p className="flex items-center gap-2 text-xs font-semibold text-[#6B1CD4]">
+                  <Globe className="h-4 w-4" aria-hidden="true" />
+                  <span>Official Website</span>
+                </p>
+                <a
+                  href={WEBSITE_URL}
+                  className="mt-1.5 block font-display text-sm font-bold text-[#140A29] hover:text-[#6B1CD4] hover:underline"
+                >
+                  https://www.withbrokers.in/
+                </a>
+                <p className="mt-1 text-xs text-[#544E66]">Brand Name: WithBroker · Site Name: WithBroker Pune</p>
+              </div>
+              <div className="rounded-xl border border-[#6B1CD4]/12 bg-[#FAF8FE] p-4">
+                <p className="flex items-center gap-2 text-xs font-semibold text-[#6B1CD4]">
+                  <Instagram className="h-4 w-4" aria-hidden="true" />
+                  <span>Official Instagram</span>
+                </p>
+                <a
+                  href={INSTAGRAM_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-1.5 inline-flex items-center gap-1.5 font-display text-sm font-bold text-[#140A29] hover:text-[#6B1CD4] hover:underline"
+                >
+                  <span>{INSTAGRAM_HANDLE}</span>
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                </a>
+                <p className="mt-1 text-xs text-[#544E66]">Updates on Pune flats, rooms &amp; flatmate openings</p>
+              </div>
+              <div className="rounded-xl border border-[#6B1CD4]/12 bg-[#FAF8FE] p-4">
+                <p className="flex items-center gap-2 text-xs font-semibold text-[#6B1CD4]">
+                  <PhoneCall className="h-4 w-4" aria-hidden="true" />
+                  <span>WhatsApp Helpdesk</span>
+                </p>
+                <a
+                  href={buildGeneralWhatsAppUrl()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-1.5 block font-display text-sm font-bold text-[#140A29] tabular-nums hover:text-[#6B1CD4] hover:underline"
+                >
+                  {WHATSAPP_NUMBER_DISPLAY}
+                </a>
+                <p className="mt-1 text-xs text-[#544E66]">Serving Pune, Maharashtra, India</p>
+              </div>
+              <div className="rounded-xl border border-[#6B1CD4]/12 bg-[#FAF8FE] p-4">
+                <p className="flex items-center gap-2 text-xs font-semibold text-[#6B1CD4]">
+                  <Users className="h-4 w-4" aria-hidden="true" />
+                  <span>WhatsApp Rental Community</span>
+                </p>
+                <a
+                  href={WHATSAPP_COMMUNITY_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-1.5 inline-flex items-center gap-1.5 font-display text-sm font-bold text-[#140A29] hover:text-[#6B1CD4] hover:underline"
+                >
+                  <span>Join WithBroker Pune Group</span>
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                </a>
+                <p className="mt-1 text-xs text-[#544E66]">Daily alerts for live Pune flats &amp; roommates</p>
+              </div>
+            </div>
+          </section>
+
+          {/* Key Pune Areas Served */}
+          <section className="rounded-2xl border border-[#6B1CD4]/12 bg-white p-6 sm:p-8">
+            <h2 className="font-display text-xl font-bold text-[#140A29]">
+              Key Pune Localities Served by WithBroker Pune
+            </h2>
+            <p className="mt-1.5 text-sm text-[#544E66]">
+              Explore dedicated rental and roommate pages across East, Central, and West Pune neighborhoods.
+            </p>
+            <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              {coreAreas.map((area) => (
+                <a
+                  key={area.slug}
+                  href={`/flats-for-rent-in-${area.slug}-pune`}
+                  onClick={(e) => handleLinkClick(e, `/flats-for-rent-in-${area.slug}-pune`)}
+                  className="rounded-xl border border-[#6B1CD4]/16 bg-[#F9F7FD] px-3.5 py-2.5 text-xs font-semibold text-[#140A29] transition-colors hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
+                >
+                  Flats in {area.name}
+                </a>
+              ))}
+            </div>
+            <div className="mt-5 flex flex-wrap gap-3 text-xs font-semibold">
+              <a
+                href="/contact"
+                onClick={(e) => handleLinkClick(e, '/contact')}
+                className="text-[#6B1CD4] hover:underline"
+              >
+                Contact WithBroker Pune →
+              </a>
+              <a
+                href="/faq"
+                onClick={(e) => handleLinkClick(e, '/faq')}
+                className="text-[#6B1CD4] hover:underline"
+              >
+                Read Frequently Asked Questions →
+              </a>
+              <a
+                href="/guides"
+                onClick={(e) => handleLinkClick(e, '/guides')}
+                className="text-[#6B1CD4] hover:underline"
+              >
+                Explore Pune Rental Guides →
+              </a>
+            </div>
+          </section>
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // 0B. CONTACT US PAGE (/contact)
+  // =========================================================================
+  if (match.type === 'contact') {
+    return (
+      <div className="bg-[#F9F7FD] pb-16">
+        <div className="border-b border-[#6B1CD4]/10 bg-gradient-to-br from-[#F7F3FF] via-[#F2ECFE] to-[#EAE0FC]">
+          <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6 sm:py-12">
+            <nav aria-label="Breadcrumb" className="mb-4 flex flex-wrap items-center gap-1.5 text-xs text-[#544E66]">
+              <a href="/" onClick={(e) => handleLinkClick(e, '/')} className="hover:text-[#6B1CD4]">
+                Home
+              </a>
+              <ChevronRight className="h-3.5 w-3.5 text-[#9B8FB8]" aria-hidden="true" />
+              <span className="font-semibold text-[#140A29]">Contact Us</span>
+            </nav>
+
+            <h1 className="font-display text-3xl font-bold tracking-[-0.02em] text-[#140A29] sm:text-4xl">
+              {CONTACT_PAGE_META.h1}
+            </h1>
+            <p className="mt-3 max-w-3xl text-sm leading-relaxed text-[#4E4A5E] sm:text-base">
+              {CONTACT_PAGE_META.intro}
+            </p>
+          </div>
+        </div>
+
+        <div className="mx-auto max-w-5xl space-y-8 px-4 pt-10 sm:px-6">
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+            {/* WhatsApp Helpdesk Card */}
+            <section className="flex flex-col rounded-2xl border border-[#6B1CD4]/14 bg-white p-6">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-[#7C2AE8] to-[#5F18C8] text-white">
+                <PhoneCall className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <h2 className="mt-4 font-display text-lg font-bold text-[#140A29]">
+                WhatsApp Helpdesk
+              </h2>
+              <p className="mt-1 font-display text-base font-bold text-[#6B1CD4] tabular-nums">
+                {WHATSAPP_NUMBER_DISPLAY}
+              </p>
+              <p className="mt-2 flex-1 text-sm leading-relaxed text-[#544E66]">
+                Message us directly to check live flat availability, book site visits, confirm deposit terms, or update an existing listing in Pune.
+              </p>
+              <a
+                href={buildGeneralWhatsAppUrl()}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-5 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#16A34A] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D]"
+              >
+                <WhatsAppIcon className="h-4 w-4 text-white" />
+                <span>Chat on WhatsApp</span>
+              </a>
+            </section>
+
+            {/* WhatsApp Community Card */}
+            <section className="flex flex-col rounded-2xl border border-[#6B1CD4]/14 bg-white p-6">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#1A0B36] text-[#D5B6FF]">
+                <Users className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <h2 className="mt-4 font-display text-lg font-bold text-[#140A29]">
+                Pune Rental Community
+              </h2>
+              <p className="mt-1 text-xs font-semibold text-[#6B1CD4]">
+                Official WhatsApp Group
+              </p>
+              <p className="mt-2 flex-1 text-sm leading-relaxed text-[#544E66]">
+                Join tenants, flatmates, and Pune property hunters receiving alerts whenever new 1RK, 1BHK, 2BHK, and 3BHK flats or shared rooms go live.
+              </p>
+              <a
+                href={WHATSAPP_COMMUNITY_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-5 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#6B1CD4]/25 bg-white px-4 py-2.5 text-sm font-semibold text-[#140A29] hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
+              >
+                <span>Join WhatsApp Group</span>
+                <ExternalLink className="h-4 w-4" aria-hidden="true" />
+              </a>
+            </section>
+
+            {/* Official Instagram Card */}
+            <section className="flex flex-col rounded-2xl border border-[#6B1CD4]/14 bg-white p-6">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#F5EFFD] text-[#6B1CD4]">
+                <Instagram className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <h2 className="mt-4 font-display text-lg font-bold text-[#140A29]">
+                Official Instagram
+              </h2>
+              <p className="mt-1 font-display text-sm font-bold text-[#6B1CD4]">
+                {INSTAGRAM_HANDLE}
+              </p>
+              <p className="mt-2 flex-1 text-sm leading-relaxed text-[#544E66]">
+                Follow our official Instagram profile for Pune flat walkthroughs, rental tips, and verified updates from WithBroker Pune.
+              </p>
+              <a
+                href={INSTAGRAM_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-5 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#6B1CD4]/25 bg-white px-4 py-2.5 text-sm font-semibold text-[#140A29] hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
+              >
+                <span>Visit @with_broker</span>
+                <ExternalLink className="h-4 w-4" aria-hidden="true" />
+              </a>
+            </section>
+          </div>
+
+          {/* Direct Actions & Service Area */}
+          <section className="rounded-2xl border border-[#6B1CD4]/14 bg-white p-6 sm:p-8">
+            <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="max-w-2xl">
+                <p className="flex items-center gap-1.5 text-xs font-semibold text-[#6B1CD4]">
+                  <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Service Area: Pune, Maharashtra, India</span>
+                </p>
+                <h2 className="mt-1.5 font-display text-xl font-bold text-[#140A29]">
+                  Share Your Rental Requirement or Post a Free Listing
+                </h2>
+                <p className="mt-1.5 text-sm text-[#544E66]">
+                  Looking for a specific budget or Pune neighborhood? Send your requirement directly to our team, or submit your vacant flat or roommate opening for free.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2.5">
+                {onOpenContactModal && (
+                  <button
+                    type="button"
+                    onClick={onOpenContactModal}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-gradient-to-r from-[#7C2AE8] to-[#5F18C8] px-5 py-2.5 text-sm font-semibold text-white hover:from-[#6B1CD4] hover:to-[#4E11A8]"
+                  >
+                    <MessageSquareText className="h-4 w-4" aria-hidden="true" />
+                    <span>Send Rental Enquiry</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onOpenPostModal}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#6B1CD4]/25 bg-white px-4 py-2.5 text-sm font-semibold text-[#140A29] hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
+                >
+                  <PlusCircle className="h-4 w-4" aria-hidden="true" />
+                  <span>List Property Free</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenPostRoommate()}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#6B1CD4]/25 bg-white px-4 py-2.5 text-sm font-semibold text-[#140A29] hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
+                >
+                  <BedDouble className="h-4 w-4" aria-hidden="true" />
+                  <span>Post Roommate Vacancy</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-6 flex flex-wrap gap-4 border-t border-[#6B1CD4]/10 pt-5 text-xs font-semibold">
+              <a
+                href="/about"
+                onClick={(e) => handleLinkClick(e, '/about')}
+                className="text-[#6B1CD4] hover:underline"
+              >
+                About WithBroker Pune →
+              </a>
+              <a
+                href="/faq"
+                onClick={(e) => handleLinkClick(e, '/faq')}
+                className="text-[#6B1CD4] hover:underline"
+              >
+                Frequently Asked Questions →
+              </a>
+              <a
+                href="/flats-for-rent-in-pune"
+                onClick={(e) => handleLinkClick(e, '/flats-for-rent-in-pune')}
+                className="text-[#6B1CD4] hover:underline"
+              >
+                Browse Pune Rental Flats →
+              </a>
+            </div>
+          </section>
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // 0C. FAQ PAGE (/faq)
+  // =========================================================================
+  if (match.type === 'faq') {
+    return (
+      <div className="bg-[#F9F7FD] pb-16">
+        <div className="border-b border-[#6B1CD4]/10 bg-gradient-to-br from-[#F7F3FF] via-[#F2ECFE] to-[#EAE0FC]">
+          <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6 sm:py-12">
+            <nav aria-label="Breadcrumb" className="mb-4 flex flex-wrap items-center gap-1.5 text-xs text-[#544E66]">
+              <a href="/" onClick={(e) => handleLinkClick(e, '/')} className="hover:text-[#6B1CD4]">
+                Home
+              </a>
+              <ChevronRight className="h-3.5 w-3.5 text-[#9B8FB8]" aria-hidden="true" />
+              <span className="font-semibold text-[#140A29]">FAQ</span>
+            </nav>
+
+            <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#6B1CD4]">
+              <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Help &amp; Platform Answers · WithBroker Pune</span>
+            </p>
+            <h1 className="mt-2 font-display text-3xl font-bold tracking-[-0.02em] text-[#140A29] sm:text-4xl">
+              {FAQ_PAGE_META.h1}
+            </h1>
+            <p className="mt-3 max-w-2xl text-sm leading-relaxed text-[#4E4A5E] sm:text-base">
+              {FAQ_PAGE_META.intro}
+            </p>
+          </div>
+        </div>
+
+        <div className="mx-auto max-w-4xl space-y-8 px-4 pt-10 sm:px-6">
+          <section
+            aria-label="WithBroker Pune Frequently Asked Questions"
+            className="divide-y divide-[#6B1CD4]/10 rounded-2xl border border-[#6B1CD4]/12 bg-white p-6 sm:p-8"
+          >
+            {OFFICIAL_FAQ_ITEMS.map((item) => (
+              <article key={item.question} className="py-5 first:pt-0 last:pb-0">
+                <h2 className="font-display text-base font-bold text-[#140A29] sm:text-lg">
+                  {item.question}
+                </h2>
+                <p className="mt-2 text-sm leading-relaxed text-[#4E4A5E]">{item.answer}</p>
+              </article>
+            ))}
+          </section>
+
+          <section className="rounded-2xl border border-[#6B1CD4]/14 bg-white p-6 sm:p-8">
+            <h2 className="font-display text-lg font-bold text-[#140A29]">
+              Still Have a Question About Renting in Pune?
+            </h2>
+            <p className="mt-1.5 text-sm text-[#544E66]">
+              Reach our WhatsApp helpdesk directly or read our step-by-step Pune rental and flatmate guides.
+            </p>
+            <div className="mt-4 flex flex-wrap gap-3">
+              <a
+                href="/contact"
+                onClick={(e) => handleLinkClick(e, '/contact')}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-gradient-to-r from-[#7C2AE8] to-[#5F18C8] px-5 py-2 text-xs font-semibold text-white hover:from-[#6B1CD4] hover:to-[#4E11A8]"
+              >
+                <span>Contact WithBroker Pune</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </a>
+              <a
+                href="/about"
+                onClick={(e) => handleLinkClick(e, '/about')}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[#6B1CD4]/25 bg-white px-4 py-2 text-xs font-semibold text-[#140A29] hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
+              >
+                <span>About Us</span>
+              </a>
+              <a
+                href="/guides"
+                onClick={(e) => handleLinkClick(e, '/guides')}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[#6B1CD4]/25 bg-white px-4 py-2 text-xs font-semibold text-[#140A29] hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
+              >
+                <span>Pune Rental Guides</span>
+              </a>
+            </div>
+          </section>
+        </div>
+      </div>
+    );
+  }
 
   // =========================================================================
   // 1. GUIDES INDEX PAGE (/guides)
