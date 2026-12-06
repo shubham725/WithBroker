@@ -19,8 +19,11 @@ import {
   buildWhatsAppPropertyShareText,
   filterProperties,
   formatBrokerageLabel,
+  formatCleanPropertyTitle,
+  formatCleanPublicAreaNote,
   formatDepositLabel,
   formatINR,
+  formatShortLocation,
   generateAutoPropertyDescription,
   getActiveListings,
   getLocalityListingCount,
@@ -29,6 +32,8 @@ import {
   getPublicPropertyShareUrl,
   inferAreaMeta,
   isPropertyRentedOut,
+  isRawCoordinateOrCode,
+  parseDmsCoordinatePair,
   validateSubmissionForm,
 } from './propertyLogic';
 import {
@@ -561,6 +566,87 @@ test('buildDynamicLocalities derives areas strictly from actual flats data with 
   assert.equal(inferAreaMeta('Whitefield, Bengaluru').slug, 'whitefield');
 });
 
+test('coordinate replacement and formatShortLocation never expose raw coordinates or verbose addresses', () => {
+  assert.equal(isRawCoordinateOrCode('18.5529, 73.9277'), true);
+  assert.equal(isRawCoordinateOrCode('18.5529'), true);
+  assert.equal(isRawCoordinateOrCode('HWWF+9M'), true);
+  assert.equal(isRawCoordinateOrCode('Wadgaon Sheri'), false);
 
+  const coordArea = inferAreaMeta('18.5529, 73.9277');
+  assert.equal(coordArea.label, 'Wadgaon Sheri');
+  assert.equal(coordArea.slug, 'wadgaon-sheri');
 
+  const plusCodeArea = inferAreaMeta('HWWF+9M, Kharadi, Pune 411014');
+  assert.equal(plusCodeArea.label, 'Kharadi');
 
+  const rawCoordListing = {
+    ...SAMPLE_PROPERTIES[0],
+    locality: '18.5679, 73.9143',
+    subLocality: '18.5679, 73.9143',
+    localitySlug: '18-5679',
+    coordinates: { lat: 18.5679, lng: 73.9143 },
+  };
+  assert.equal(formatShortLocation(rawCoordListing), 'Viman Nagar, Pune');
+
+  const dynFromCoords = buildDynamicLocalities([rawCoordListing]);
+  assert.equal(dynFromCoords[0]?.name, 'Viman Nagar');
+
+  const longAddressListing = {
+    ...SAMPLE_PROPERTIES[0],
+    locality: 'Plot 14, Lane 5, Chintamani Society, Keshav Nagar, Pune, Maharashtra 411036',
+    subLocality: 'Keshav Nagar',
+    localitySlug: 'keshav-nagar',
+  };
+  assert.equal(formatShortLocation(longAddressListing), 'Keshav Nagar, Pune');
+
+  // DMS coordinates (live Firestore format) & slugified DMS strings
+  assert.equal(isRawCoordinateOrCode(`18°31'53.6"N 73°57'22.9"E`), true);
+  assert.equal(isRawCoordinateOrCode(`18°32'32.4"n 73°55'03.8"e`), true);
+  assert.equal(isRawCoordinateOrCode('18-31-53-6-n-73-57-22-9-e'), true);
+
+  const parsedDms = parseDmsCoordinatePair(`18°31'53.6"N 73°57'22.9"E`);
+  assert.ok(parsedDms);
+  assert.ok(Math.abs(parsedDms.lat - 18.53155) < 0.001);
+  assert.ok(Math.abs(parsedDms.lng - 73.95636) < 0.001);
+
+  const dmsWithTitleHint = {
+    ...SAMPLE_PROPERTIES[0],
+    title: '1BHK in Chintamani society Keshav Nagar',
+    locality: `18°31'53.6"N 73°57'22.9"E`,
+    subLocality: `18°31'53.6"N 73°57'22.9"E`,
+    localitySlug: '18-31-53-6-n-73-57-22-9-e',
+    publicAreaNote: `18°31'53.6"N 73°57'22.9"E (exact address shared upon inquiry)`,
+  };
+  assert.equal(formatShortLocation(dmsWithTitleHint), 'Keshav Nagar, Pune');
+  assert.equal(
+    formatCleanPublicAreaNote(dmsWithTitleHint),
+    'Keshav Nagar, Pune (exact building address shared upon inquiry)'
+  );
+
+  const dmsInTitle = {
+    ...SAMPLE_PROPERTIES[0],
+    propertyType: '1RK' as const,
+    title: `1RK in 18°32'32.4"n 73°55'03.8"e`,
+    locality: `18°32'32.4"n 73°55'03.8"e`,
+    subLocality: `18°32'32.4"n 73°55'03.8"e`,
+    localitySlug: 'other',
+  };
+  const cleanTitle = formatCleanPropertyTitle(dmsInTitle);
+  assert.equal(cleanTitle.includes('°'), false);
+  assert.ok(cleanTitle.startsWith('1RK in '));
+
+  // Spelling aliases like "Wadgoan Sheri" & "Mate Nagar Wadgoan Sheri" merge into "Wadgaon Sheri"
+  const typoListing = {
+    ...SAMPLE_PROPERTIES[0],
+    id: 'typo-1',
+    title: '2BHK in Wadgoan Sheri',
+    locality: 'Mate Nagar Wadgoan Sheri',
+    subLocality: 'Mate Nagar Wadgoan Sheri',
+    localitySlug: 'mate-nagar-wadgoan-sheri',
+  };
+  const mergedLocs = buildDynamicLocalities([SAMPLE_PROPERTIES[0], typoListing]);
+  assert.equal(mergedLocs.length, 1);
+  assert.equal(mergedLocs[0]?.name, 'Wadgaon Sheri');
+  assert.equal(formatShortLocation(typoListing), 'Wadgaon Sheri, Pune');
+  assert.equal(formatCleanPropertyTitle(typoListing), '2BHK in Wadgaon Sheri');
+});

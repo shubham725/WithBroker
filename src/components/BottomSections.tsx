@@ -55,13 +55,13 @@ export const BottomSections: React.FC<BottomSectionsProps> = ({ onOpenPostModal 
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
 
   return (
-    <div className="bg-[#F9F7FD] pt-10 pb-14 sm:pt-12 sm:pb-18">
+    <div className="bg-[#F8F6FC] pt-10 pb-14 sm:pt-12 sm:pb-18">
       <div className="mx-auto max-w-7xl space-y-10 px-4 sm:space-y-14 sm:px-6">
         {/* Owner / Broker List Property Banner */}
         <section
           id="list-property"
           aria-labelledby="owner-banner-title"
-          className="scroll-mt-24 rounded-2xl border border-[#6B1CD4]/16 bg-gradient-to-r from-white via-[#FBF9FF] to-[#F3EAFF] px-6 py-6 shadow-[0_16px_36px_-24px_rgba(95,24,200,0.22)] sm:px-8 sm:py-7"
+          className="scroll-mt-24 rounded-2xl border border-[#140A29]/[0.08] bg-gradient-to-r from-white via-[#FBF9FF] to-[#F4EEFE] px-6 py-6 shadow-[0_12px_30px_-22px_rgba(42,19,86,0.2)] sm:px-8 sm:py-7"
         >
           <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
             <div className="max-w-2xl">
@@ -72,7 +72,7 @@ export const BottomSections: React.FC<BottomSectionsProps> = ({ onOpenPostModal 
               >
                 Have a Flat Available for Rent in Pune?
               </h2>
-              <p className="mt-1.5 text-sm leading-relaxed text-[#544E66]">
+              <p className="mt-1.5 text-sm leading-relaxed text-[#58526A]">
                 Submit your flat photos and rental details in under a minute. Listings are reviewed
                 and published directly on WithBroker with zero listing fees.
               </p>
@@ -81,7 +81,7 @@ export const BottomSections: React.FC<BottomSectionsProps> = ({ onOpenPostModal 
             <button
               type="button"
               onClick={onOpenPostModal}
-              className="inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-[#7C2AE8] to-[#5F18C8] px-6 py-2.5 text-sm font-semibold text-white shadow-[0_10px_22px_-10px_rgba(107,28,212,0.5)] transition-all duration-150 hover:from-[#6B1CD4] hover:to-[#4E11A8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6B1CD4]"
+              className="inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-[#6B1CD4] px-6 py-2.5 text-sm font-semibold text-white shadow-[0_10px_22px_-12px_rgba(107,28,212,0.58)] transition-colors duration-150 hover:bg-[#5814B5] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6B1CD4]"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
               <span>List Your Property Free</span>

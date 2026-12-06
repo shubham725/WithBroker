@@ -44,12 +44,19 @@ const PUNE_AREA_DIRECTORY: Record<
   // Major Pune neighborhoods (checked in order; more specific multi-word pockets listed before broader ones where distinct)
   'somnath nagar': { slug: 'somnath-nagar', label: 'Somnath Nagar', lat: 18.5565, lng: 73.9306 },
   'viman nagar': { slug: 'viman-nagar', label: 'Viman Nagar', lat: 18.5679, lng: 73.9143 },
+  'vimannagar': { slug: 'viman-nagar', label: 'Viman Nagar', lat: 18.5679, lng: 73.9143 },
   'wadgaon sheri': { slug: 'wadgaon-sheri', label: 'Wadgaon Sheri', lat: 18.5529, lng: 73.9277 },
+  'wadgoan sheri': { slug: 'wadgaon-sheri', label: 'Wadgaon Sheri', lat: 18.5529, lng: 73.9277 },
+  'wadgaonsheri': { slug: 'wadgaon-sheri', label: 'Wadgaon Sheri', lat: 18.5529, lng: 73.9277 },
+  'vadgaon sheri': { slug: 'wadgaon-sheri', label: 'Wadgaon Sheri', lat: 18.5529, lng: 73.9277 },
   'kharadi': { slug: 'kharadi', label: 'Kharadi', lat: 18.5515, lng: 73.9475 },
   'chandan nagar': { slug: 'chandan-nagar', label: 'Chandan Nagar', lat: 18.5612, lng: 73.9372 },
+  'chandannagar': { slug: 'chandan-nagar', label: 'Chandan Nagar', lat: 18.5612, lng: 73.9372 },
   'kalyani nagar': { slug: 'kalyani-nagar', label: 'Kalyani Nagar', lat: 18.5463, lng: 73.9033 },
+  'kalyaninagar': { slug: 'kalyani-nagar', label: 'Kalyani Nagar', lat: 18.5463, lng: 73.9033 },
   'koregaon park': { slug: 'koregaon-park', label: 'Koregaon Park', lat: 18.5362, lng: 73.8939 },
   'keshav nagar': { slug: 'keshav-nagar', label: 'Keshav Nagar', lat: 18.5337, lng: 73.9521 },
+  'keshavnagar': { slug: 'keshav-nagar', label: 'Keshav Nagar', lat: 18.5337, lng: 73.9521 },
   'mundhwa': { slug: 'mundhwa', label: 'Mundhwa', lat: 18.5318, lng: 73.9283 },
   'magarpatta': { slug: 'magarpatta', label: 'Magarpatta', lat: 18.5158, lng: 73.9272 },
   'hadapsar': { slug: 'hadapsar', label: 'Hadapsar', lat: 18.5089, lng: 73.9259 },
@@ -61,6 +68,7 @@ const PUNE_AREA_DIRECTORY: Record<
   'wagholi': { slug: 'wagholi', label: 'Wagholi', lat: 18.5808, lng: 73.9787 },
   'dhanori': { slug: 'dhanori', label: 'Dhanori', lat: 18.5976, lng: 73.9025 },
   'lohegaon': { slug: 'lohegaon', label: 'Lohegaon', lat: 18.596, lng: 73.9277 },
+  'lohegoan': { slug: 'lohegaon', label: 'Lohegaon', lat: 18.596, lng: 73.9277 },
   'vishrantwadi': { slug: 'vishrantwadi', label: 'Vishrantwadi', lat: 18.5754, lng: 73.8781 },
   'tingre nagar': { slug: 'tingre-nagar', label: 'Tingre Nagar', lat: 18.5792, lng: 73.8907 },
   'yerwada': { slug: 'yerwada', label: 'Yerwada', lat: 18.5529, lng: 73.8797 },
@@ -160,61 +168,234 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function pickCleanFallbackAreaLabel(location: string): string {
-  const parts = location
+const RAW_COORDINATE_RE =
+  /^\s*[-+]?\d{1,3}(?:\.\d+)?(?:\s*°?\s*[NSEW])?(?:\s*[,/\s]+\s*[-+]?\d{1,3}(?:\.\d+)?(?:\s*°?\s*[NSEW])?)?\s*$/i;
+const DMS_PAIR_RE =
+  /(\d{1,2})\s*°\s*(\d{1,2})\s*['′’]\s*(\d{1,2}(?:\.\d+)?)\s*["″”]?\s*([NS])\s*[,/\s]+\s*(\d{1,3})\s*°\s*(\d{1,2})\s*['′’]\s*(\d{1,2}(?:\.\d+)?)\s*["″”]?\s*([EW])/i;
+const DMS_PART_RE =
+  /\d{1,3}\s*°\s*\d{1,2}\s*['′’]\s*\d{1,2}(?:\.\d+)?\s*["″”]?\s*[NSEW]/gi;
+const DECIMAL_PAIR_RE = /(-?\d{1,2}\.\d{2,})\s*[,/\s]+\s*(-?\d{1,3}\.\d{2,})/;
+const SLUGIFIED_DMS_RE =
+  /^\d{1,3}(?:[-.\s]\d+){1,4}[-.\s]*[nsew](?:[-.\s]+\d{1,3}(?:[-.\s]\d+){1,4}[-.\s]*[nsew]?)?$/i;
+const PLUS_CODE_RE = /\b[23456789CFGHJMPQRVWX]{4,8}\+[23456789CFGHJMPQRVWX]{2,3}\b/i;
+
+export function parseDmsCoordinatePair(text: string): { lat: number; lng: number } | null {
+  const match = DMS_PAIR_RE.exec(text || '');
+  if (!match) return null;
+  const latDeg = Number(match[1]);
+  const latMin = Number(match[2]);
+  const latSec = Number(match[3]);
+  const latDir = match[4].toUpperCase();
+  const lngDeg = Number(match[5]);
+  const lngMin = Number(match[6]);
+  const lngSec = Number(match[7]);
+  const lngDir = match[8].toUpperCase();
+
+  if (
+    [latDeg, latMin, latSec, lngDeg, lngMin, lngSec].some((v) => Number.isNaN(v))
+  ) {
+    return null;
+  }
+
+  let lat = latDeg + latMin / 60 + latSec / 3600;
+  let lng = lngDeg + lngMin / 60 + lngSec / 3600;
+  if (latDir === 'S') lat = -lat;
+  if (lngDir === 'W') lng = -lng;
+  return { lat, lng };
+}
+
+export function containsRawCoordinate(value: string): boolean {
+  const trimmed = (value || '').trim();
+  if (!trimmed) return false;
+  if (DMS_PAIR_RE.test(trimmed)) return true;
+  if (new RegExp(DMS_PART_RE.source, 'i').test(trimmed)) return true;
+  if (DECIMAL_PAIR_RE.test(trimmed)) return true;
+  if (PLUS_CODE_RE.test(trimmed)) return true;
+  return isRawCoordinateOrCode(trimmed);
+}
+
+export function isRawCoordinateOrCode(value: string): boolean {
+  const trimmed = (value || '').trim();
+  if (!trimmed) return true;
+  if (RAW_COORDINATE_RE.test(trimmed)) return true;
+  if (SLUGIFIED_DMS_RE.test(trimmed)) return true;
+  if (DMS_PAIR_RE.test(trimmed)) {
+    const remainder = trimmed
+      .replace(DMS_PART_RE, '')
+      .replace(/[^a-z]/gi, '');
+    if (remainder.length < 3) return true;
+  }
+  if (new RegExp(DMS_PART_RE.source, 'i').test(trimmed)) {
+    const remainder = trimmed
+      .replace(DMS_PART_RE, '')
+      .replace(/[^a-z]/gi, '');
+    if (remainder.length < 3) return true;
+  }
+  if (/^\d{5,7}$/.test(trimmed)) return true;
+  if (PLUS_CODE_RE.test(trimmed) && trimmed.replace(PLUS_CODE_RE, '').replace(/[^a-z]/gi, '').length < 3) {
+    return true;
+  }
+  // Catch coordinate-like slugs such as "18-5529-73-9277" or "18-55"
+  if (/^\d{1,3}(?:[-.\s]\d+)+$/.test(trimmed)) return true;
+  return false;
+}
+
+export function findNearestPuneArea(
+  lat?: number | null,
+  lng?: number | null
+): { slug: string; label: string; lat: number; lng: number } | null {
+  if (
+    typeof lat !== 'number' ||
+    typeof lng !== 'number' ||
+    Number.isNaN(lat) ||
+    Number.isNaN(lng) ||
+    (lat === 0 && lng === 0)
+  ) {
+    return null;
+  }
+  // Only match within the Greater Pune bounding box
+  if (lat < 18.2 || lat > 18.85 || lng < 73.55 || lng > 74.2) {
+    return null;
+  }
+  let best: { slug: string; label: string; lat: number; lng: number } | null = null;
+  let bestDistSq = Number.POSITIVE_INFINITY;
+  for (const meta of SLUG_TO_DIRECTORY_META.values()) {
+    const dLat = meta.lat - lat;
+    const dLng = meta.lng - lng;
+    const distSq = dLat * dLat + dLng * dLng;
+    if (distSq < bestDistSq) {
+      bestDistSq = distSq;
+      best = meta;
+    }
+  }
+  return best;
+}
+
+function extractCoordinatePair(text: string): { lat: number; lng: number } | null {
+  const dms = parseDmsCoordinatePair(text);
+  if (dms) return dms;
+
+  const match = DECIMAL_PAIR_RE.exec(text || '');
+  if (!match) return null;
+  const lat = Number(match[1]);
+  const lng = Number(match[2]);
+  if (Number.isNaN(lat) || Number.isNaN(lng)) return null;
+  return { lat, lng };
+}
+
+function matchPuneDirectoryInText(
+  text: string
+): { slug: string; label: string; lat: number; lng: number } | null {
+  const lower = (text || '').toLowerCase();
+  if (!lower) return null;
+  for (const [key, meta] of Object.entries(PUNE_AREA_DIRECTORY)) {
+    const pattern = new RegExp(`\\b${escapeRegExp(key)}\\b`, 'i');
+    if (pattern.test(lower)) {
+      return meta;
+    }
+  }
+  return null;
+}
+
+function pickCleanFallbackAreaLabel(location: string, coords?: { lat: number; lng: number } | null): string {
+  const cleanedRaw = (location || '')
+    .replace(DMS_PAIR_RE, '')
+    .replace(DMS_PART_RE, '')
+    .replace(DECIMAL_PAIR_RE, '')
+    .replace(PLUS_CODE_RE, '')
+    .trim();
+  const parts = cleanedRaw
     .split(',')
     .map((p) => p.replace(/\b\d{6}\b/g, '').trim())
-    .filter(Boolean);
+    .filter((p) => Boolean(p) && !isRawCoordinateOrCode(p));
 
   const nonCityParts = parts.filter(
-    (p) => !/^(pune|maharashtra|india)$/i.test(p)
+    (p) => !/^(pune|maharashtra|india|pimpri-chinchwad)$/i.test(p)
   );
 
   // Prefer a segment that isn't a pure street/flat/landmark prefix like "Near ..." or "Flat No. ..."
   const cleanSegment =
     nonCityParts.find(
-      (p) => !/^(near|opp\.?|opposite|behind|beside|next to|flat\s*no\.?|lane\s*no\.?|sr\.?\s*no\.?)\b/i.test(p)
+      (p) =>
+        !/^(near|opp\.?|opposite|behind|beside|next to|flat\s*no\.?|plot\s*no\.?|house\s*no\.?|lane\s*no\.?|sr\.?\s*no\.?|survey\s*no\.?)\b/i.test(
+          p
+        )
     ) ||
     nonCityParts[0] ||
     parts[0] ||
-    location.trim();
+    '';
 
   const cleaned = cleanSegment
     .replace(/^(near|opp\.?|opposite|behind|beside)\s+/i, '')
     .trim()
-    .slice(0, 50);
+    .slice(0, 46);
 
-  return cleaned.length >= 2 ? titleCaseArea(cleaned) : 'Other Areas';
+  if (cleaned.length >= 2 && !isRawCoordinateOrCode(cleaned) && !containsRawCoordinate(cleaned)) {
+    return titleCaseArea(cleaned);
+  }
+
+  const parsedCoords = extractCoordinatePair(location) || coords;
+  const nearest = parsedCoords ? findNearestPuneArea(parsedCoords.lat, parsedCoords.lng) : null;
+  if (nearest) {
+    return nearest.label;
+  }
+
+  return 'Pune Central';
 }
 
-export function inferAreaMeta(location: string): {
+export function inferAreaMeta(
+  location: string,
+  coords?: { lat: number; lng: number } | null
+): {
   slug: string;
   label: string;
   subLocality: string;
   lat: number;
   lng: number;
 } {
-  const lower = location.toLowerCase();
-  for (const [key, meta] of Object.entries(PUNE_AREA_DIRECTORY)) {
-    const pattern = new RegExp(`\\b${escapeRegExp(key)}\\b`, 'i');
-    if (pattern.test(lower)) {
+  const dirMatchDirect = matchPuneDirectoryInText(location);
+  if (dirMatchDirect) {
+    return {
+      slug: dirMatchDirect.slug,
+      label: dirMatchDirect.label,
+      subLocality: dirMatchDirect.label,
+      lat: dirMatchDirect.lat,
+      lng: dirMatchDirect.lng,
+    };
+  }
+
+  const parsedCoords = extractCoordinatePair(location) || coords;
+  if ((isRawCoordinateOrCode(location) || containsRawCoordinate(location)) && parsedCoords) {
+    const nearest = findNearestPuneArea(parsedCoords.lat, parsedCoords.lng);
+    if (nearest) {
       return {
-        slug: meta.slug,
-        label: meta.label,
-        subLocality: meta.label,
-        lat: meta.lat,
-        lng: meta.lng,
+        slug: nearest.slug,
+        label: nearest.label,
+        subLocality: nearest.label,
+        lat: nearest.lat,
+        lng: nearest.lng,
       };
     }
   }
 
-  const cleanLabel = pickCleanFallbackAreaLabel(location);
+  const cleanLabel = pickCleanFallbackAreaLabel(location, parsedCoords);
+  const cleanSlug = slugifyArea(cleanLabel);
+  const dirMatch = SLUG_TO_DIRECTORY_META.get(cleanSlug);
+  if (dirMatch) {
+    return {
+      slug: dirMatch.slug,
+      label: dirMatch.label,
+      subLocality: dirMatch.label,
+      lat: dirMatch.lat,
+      lng: dirMatch.lng,
+    };
+  }
   return {
-    slug: slugifyArea(cleanLabel),
+    slug: cleanSlug,
     label: cleanLabel,
     subLocality: cleanLabel,
-    lat: 18.5204,
-    lng: 73.8567,
+    lat: parsedCoords?.lat ?? 18.5204,
+    lng: parsedCoords?.lng ?? 73.8567,
   };
 }
 
@@ -225,35 +406,160 @@ export function resolvePropertyArea(property: PropertyListing): {
   lng: number;
 } {
   const rawSlug = (property.localitySlug || '').trim().toLowerCase();
-  if (rawSlug && rawSlug !== 'other') {
+  const combinedText = `${property.subLocality || ''}, ${property.locality || ''}`;
+
+  // 1. Direct canonical slug match in Pune area directory
+  if (rawSlug && rawSlug !== 'other' && !isRawCoordinateOrCode(rawSlug)) {
     const dirMeta = SLUG_TO_DIRECTORY_META.get(rawSlug);
     if (dirMeta) {
       return dirMeta;
     }
-    const inferredFromText = inferAreaMeta(`${property.subLocality || ''}, ${property.locality || ''}`);
-    if (inferredFromText.slug === rawSlug) {
-      return {
-        slug: inferredFromText.slug,
-        label: inferredFromText.label,
-        lat: inferredFromText.lat,
-        lng: inferredFromText.lng,
-      };
+    // Check if slug contains a known Pune area or spelling alias (e.g. "wadgoan-sheri", "mate-nagar-wadgoan-sheri")
+    const dirFromSlugText = matchPuneDirectoryInText(rawSlug.replace(/-/g, ' '));
+    if (dirFromSlugText) {
+      return dirFromSlugText;
     }
-    return {
-      slug: rawSlug,
-      label: titleCaseArea(rawSlug.replace(/-/g, ' ')),
-      lat: property.coordinates?.lat ?? 18.5204,
-      lng: property.coordinates?.lng ?? 73.8567,
-    };
   }
 
-  const inferred = inferAreaMeta(`${property.subLocality || ''}, ${property.locality || ''}`);
+  // 2. Check locality & subLocality text against Pune directory (handles typos like "Wadgoan Sheri")
+  const dirFromLocality = matchPuneDirectoryInText(combinedText);
+  if (dirFromLocality) {
+    return dirFromLocality;
+  }
+
+  // 3. If locality/subLocality is missing or contains raw coordinates, check property title for a Pune area hint
+  if (property.title) {
+    const dirFromTitle = matchPuneDirectoryInText(property.title);
+    if (dirFromTitle && (!rawSlug || rawSlug === 'other' || isRawCoordinateOrCode(rawSlug) || containsRawCoordinate(combinedText))) {
+      return dirFromTitle;
+    }
+  }
+
+  // 4. Preserve custom non-coordinate slug (e.g. "andheri-west" or "whitefield")
+  if (rawSlug && rawSlug !== 'other' && !isRawCoordinateOrCode(rawSlug)) {
+    const labelFromSlug = titleCaseArea(rawSlug.replace(/-/g, ' '));
+    if (!isRawCoordinateOrCode(labelFromSlug) && !containsRawCoordinate(labelFromSlug)) {
+      return {
+        slug: rawSlug,
+        label: labelFromSlug,
+        lat: property.coordinates?.lat ?? 18.5204,
+        lng: property.coordinates?.lng ?? 73.8567,
+      };
+    }
+  }
+
+  // 5. Fallback to full inference (including DMS/decimal coordinates -> nearest Pune area)
+  const inferred = inferAreaMeta(combinedText, property.coordinates);
   return {
     slug: inferred.slug,
     label: inferred.label,
     lat: inferred.lat,
     lng: inferred.lng,
   };
+}
+
+/**
+ * Formats a concise, human-friendly short location string for property cards
+ * (e.g. "Wadgaon Sheri, Pune" or "Borate Vasti, Kharadi"), stripping raw coordinates,
+ * DMS strings, Plus Codes, postal codes, spelling duplicates, and verbose street prefixes.
+ */
+export function formatShortLocation(
+  property: Pick<PropertyListing, 'locality' | 'subLocality' | 'localitySlug' | 'coordinates'> & {
+    title?: string;
+  }
+): string {
+  const resolved = resolvePropertyArea(property as PropertyListing);
+  const subRaw = (property.subLocality || '')
+    .replace(DMS_PAIR_RE, '')
+    .replace(DMS_PART_RE, '')
+    .replace(DECIMAL_PAIR_RE, '')
+    .replace(PLUS_CODE_RE, '')
+    .replace(/\b\d{6}\b/g, '')
+    .trim();
+  const subClean = subRaw
+    .split(',')[0]
+    ?.replace(/^(near|opp\.?|opposite|behind|beside)\s+/i, '')
+    .trim();
+
+  if (
+    subClean &&
+    subClean.length >= 3 &&
+    subClean.length <= 28 &&
+    !isRawCoordinateOrCode(subClean) &&
+    !containsRawCoordinate(subClean) &&
+    subClean.toLowerCase() !== resolved.label.toLowerCase() &&
+    matchPuneDirectoryInText(subClean)?.slug !== resolved.slug &&
+    !/^(pune|maharashtra|india)$/i.test(subClean)
+  ) {
+    return `${subClean}, ${resolved.label}`;
+  }
+
+  if (resolved.label.toLowerCase().includes('pune')) {
+    return resolved.label;
+  }
+  return `${resolved.label}, Pune`;
+}
+
+/**
+ * Cleans property titles that accidentally embed raw GPS / DMS coordinates
+ * (e.g., `1RK in 18°32'32.4"n 73°55'03.8"e` -> `1RK in Kalyani Nagar, Pune`).
+ */
+export function formatCleanPropertyTitle(property: PropertyListing): string {
+  const rawTitle = (property.title || '').trim();
+  const resolved = resolvePropertyArea(property);
+  if (!rawTitle) {
+    return `${property.propertyType} Flat in ${resolved.label}`;
+  }
+
+  if (!containsRawCoordinate(rawTitle)) {
+    // Also clean obvious "Wadgoan Sheri" typo in titles gracefully
+    return rawTitle.replace(/\bwadgoan\s+sheri\b/gi, 'Wadgaon Sheri');
+  }
+
+  const replaced = rawTitle
+    .replace(DMS_PAIR_RE, resolved.label)
+    .replace(DMS_PART_RE, resolved.label)
+    .replace(DECIMAL_PAIR_RE, resolved.label)
+    .replace(PLUS_CODE_RE, resolved.label)
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+,/g, ',')
+    .replace(/\bwadgoan\s+sheri\b/gi, 'Wadgaon Sheri')
+    .trim();
+
+  if (!replaced || replaced.length < 4 || isRawCoordinateOrCode(replaced)) {
+    return `${property.propertyType} Flat in ${resolved.label}`;
+  }
+  return replaced;
+}
+
+/**
+ * Ensures publicAreaNote never exposes raw coordinates in PropertyDetails.
+ */
+export function formatCleanPublicAreaNote(property: PropertyListing): string {
+  const shortLocation = formatShortLocation(property);
+  const rawNote = (property.publicAreaNote || '').trim();
+  if (!rawNote || containsRawCoordinate(rawNote)) {
+    return `${shortLocation} (exact building address shared upon inquiry)`;
+  }
+  return rawNote.replace(/\bwadgoan\s+sheri\b/gi, 'Wadgaon Sheri');
+}
+
+/**
+ * Replaces embedded DMS/decimal coordinates or Plus Codes inside freeform listing
+ * descriptions/notes with the resolved Pune neighborhood label.
+ */
+export function sanitizePropertyCopyText(text: string, property: PropertyListing): string {
+  const trimmed = (text || '').trim();
+  if (!trimmed) return '';
+  const resolved = resolvePropertyArea(property);
+  return trimmed
+    .replace(DMS_PAIR_RE, resolved.label)
+    .replace(DMS_PART_RE, resolved.label)
+    .replace(DECIMAL_PAIR_RE, resolved.label)
+    .replace(PLUS_CODE_RE, resolved.label)
+    .replace(/\bwadgoan\s+sheri\b/gi, 'Wadgaon Sheri')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }
 
 export function matchesLocality(property: PropertyListing, locality: LocalityConfig): boolean {

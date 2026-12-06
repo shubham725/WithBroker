@@ -5,26 +5,41 @@
     --wb-purple: #6B1CD4;
     --wb-purple-bright: #7C2AE8;
     --wb-purple-dark: #5412AD;
+    --wb-purple-soft: #F4EEFE;
     --wb-plum: #140A29;
     --wb-ink: #140A29;
     --wb-gold: #C89B45;
-    --wb-canvas: #F9F7FD;
+    --wb-canvas: #F8F6FC;
     --wb-lavender: #F3ECFE;
     --wb-surface: #FFFFFF;
-    --wb-muted: #544E66;
+    --wb-muted: #58526A;
+    --wb-border: rgba(107, 28, 212, 0.11);
+    --wb-border-subtle: rgba(20, 10, 41, 0.08);
+    --wb-shadow-card: 0 10px 28px -18px rgba(42, 19, 86, 0.18);
+    --wb-shadow-card-hover: 0 20px 40px -22px rgba(95, 24, 200, 0.24);
+    --wb-shadow-bar: 0 18px 42px -18px rgba(42, 19, 86, 0.16);
   }
 
   html {
     scroll-behavior: smooth;
     font-family: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     color: #140A29;
-    background-color: #F9F7FD;
+    background-color: #F8F6FC;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    overflow-x: clip;
   }
 
   h1, h2, h3, h4, .font-display {
     font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+
+  h1, h2 {
+    text-wrap: balance;
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -43,7 +58,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Subtle horizontal scroll rail for mobile locality tabs */
+/* Subtle horizontal scroll rail for mobile locality & filter strips */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }

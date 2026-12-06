@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   Bath,
-  Bookmark,
   Building2,
   Calendar,
   Car,
@@ -11,6 +11,7 @@ import {
   Compass,
   Droplets,
   ExternalLink,
+  Heart,
   Layers,
   MapPin,
   Maximize2,
@@ -31,10 +32,14 @@ import {
   buildWhatsAppPropertyShareText,
   buildWhatsAppSharePostUrl,
   formatBrokerageLabel,
+  formatCleanPropertyTitle,
+  formatCleanPublicAreaNote,
   formatDepositLabel,
   formatINR,
+  formatShortLocation,
   getPublicPropertyShareUrl,
   isPropertyRentedOut,
+  sanitizePropertyCopyText,
 } from '../utils/propertyLogic';
 import { PuneListingsMap } from './PuneListingsMap';
 import { SafeImage } from './SafeImage';
@@ -69,6 +74,9 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
 
   useEffect(() => {
     if (!property) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
     const totalImages = property.images.length > 0 ? property.images.length : 1;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -80,7 +88,10 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [property, onClose]);
 
   if (!property) return null;
@@ -88,6 +99,11 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
   const images = property.images.length > 0 ? property.images : [''];
   const currentImage = images[activeIndex] ?? images[0];
   const isRentedOut = isPropertyRentedOut(property);
+  const shortLocation = formatShortLocation(property);
+  const displayTitle = formatCleanPropertyTitle(property);
+  const cleanAreaNote = formatCleanPublicAreaNote(property);
+  const cleanDescription = sanitizePropertyCopyText(property.fullDescription, property);
+  const cleanAdditionalNotes = sanitizePropertyCopyText(property.additionalNotes || '', property);
 
   const pageUrl = getPublicPropertyShareUrl(property.propertyCode || property.id);
   const whatsAppUrl = buildWhatsAppInquiryUrl(property, pageUrl);
@@ -153,35 +169,51 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="property-details-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#090A14]/65 p-3 sm:p-6 backdrop-blur-xs"
+      data-testid="property-details-overlay"
+      className="fixed inset-0 z-50 flex flex-col bg-[#F8F6FC] sm:items-center sm:justify-center sm:bg-[#140A29]/60 sm:p-5 sm:backdrop-blur-xs lg:p-7"
       onClick={onClose}
     >
       <div
-        className="relative flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[#090A14]/10 bg-white shadow-2xl"
+        className="relative flex h-full w-full flex-col overflow-hidden bg-[#F8F6FC] sm:max-h-[92vh] sm:max-w-6xl sm:rounded-3xl sm:border sm:border-[#140A29]/10 sm:bg-white sm:shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Top Modal Header */}
-        <div className="flex items-center justify-between gap-4 border-b border-[#090A14]/8 px-5 py-4 sm:px-6">
-          <div className="min-w-0">
-            <p className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-[#6B1CD4]">
-              <span className="rounded bg-[#F5EFFD] px-1.5 py-0.5 font-bold tabular-nums">
-                {property.propertyCode}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>{property.propertyType}</span>
-              <span aria-hidden="true">·</span>
-              <span className={isRentedOut ? 'font-bold text-[#DC2626]' : ''}>
-                {property.availabilityLabel}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>{property.furnishing}</span>
-            </p>
-            <h2
-              id="property-details-title"
-              className="mt-0.5 truncate font-display text-lg font-bold text-[#090A14] sm:text-xl"
+        {/* Top Sticky Header — Full-Screen App Header on Mobile, Refined Sheet Bar on Desktop */}
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#140A29]/[0.08] bg-white px-4 py-3 sm:px-6 sm:py-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Back to rental listings"
+              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#140A29]/10 bg-white text-[#140A29] transition-colors hover:bg-[#F8F6FC] sm:hidden"
             >
-              {property.title}
-            </h2>
+              <ArrowLeft className="h-5 w-5" />
+            </button>
+
+            <div className="min-w-0">
+              <p className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-[#6B1CD4] sm:text-xs">
+                <span className="font-bold tabular-nums">{property.propertyCode}</span>
+                <span aria-hidden="true" className="text-[#140A29]/25">
+                  ·
+                </span>
+                <span>{property.propertyType}</span>
+                <span aria-hidden="true" className="text-[#140A29]/25">
+                  ·
+                </span>
+                <span className={isRentedOut ? 'font-bold text-[#DC2626]' : 'text-[#15803D]'}>
+                  {property.availabilityLabel}
+                </span>
+                <span aria-hidden="true" className="hidden text-[#140A29]/25 sm:inline">
+                  ·
+                </span>
+                <span className="hidden text-[#58526A] sm:inline">{property.furnishing}</span>
+              </p>
+              <h2
+                id="property-details-title"
+                className="mt-0.5 truncate font-display text-base font-bold text-[#140A29] sm:text-xl"
+              >
+                {displayTitle}
+              </h2>
+            </div>
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
@@ -192,29 +224,41 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
               aria-label={isSaved ? 'Remove from saved flats' : 'Save flat'}
               className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors duration-150 ${
                 isSaved
-                  ? 'border-[#6B1CD4] bg-[#6B1CD4]/8 text-[#6B1CD4]'
-                  : 'border-[#090A14]/12 text-[#090A14] hover:border-[#6B1CD4] hover:text-[#6B1CD4]'
+                  ? 'border-[#6B1CD4] bg-[#F4EEFE] text-[#6B1CD4]'
+                  : 'border-[#140A29]/12 bg-white text-[#140A29] hover:border-[#6B1CD4]/45 hover:text-[#6B1CD4]'
               }`}
             >
-              <Bookmark className={`h-4 w-4 ${isSaved ? 'fill-current' : ''}`} aria-hidden="true" />
+              <Heart className={`h-4 w-4 ${isSaved ? 'fill-current' : ''}`} aria-hidden="true" />
               <span className="hidden sm:inline">{isSaved ? 'Saved' : 'Save'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onShare(property)}
+              aria-label="Share property"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[#140A29]/12 bg-white text-[#140A29] transition-colors hover:border-[#6B1CD4]/45 hover:text-[#6B1CD4] sm:hidden"
+            >
+              <Share2 className="h-4 w-4" aria-hidden="true" />
             </button>
 
             <button
               type="button"
               onClick={onClose}
               aria-label="Close property details"
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#090A14]/12 text-[#090A14] transition-colors hover:bg-[#F9F8FC]"
+              className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#140A29]/12 bg-white text-[#140A29] transition-colors hover:bg-[#F8F6FC] sm:inline-flex"
             >
               <X className="h-5 w-5" />
             </button>
           </div>
         </div>
 
-        {/* Scrollable Body */}
-        <div className="overflow-y-auto px-5 py-4 sm:px-6 sm:py-5">
+        {/* Scrollable Content Area */}
+        <div className="flex-1 overflow-y-auto px-4 pt-4 pb-28 sm:px-6 sm:pt-5 sm:pb-8">
           {/* Accessible SEO Breadcrumb Navigation */}
-          <nav aria-label="Breadcrumb" className="mb-3 flex flex-wrap items-center gap-1.5 text-[11px] text-[#656275]">
+          <nav
+            aria-label="Breadcrumb"
+            className="mb-3 flex flex-wrap items-center gap-1.5 text-[11px] text-[#6B647D]"
+          >
             <a
               href="/"
               onClick={(e) => handleSeoLinkClick(e, '/')}
@@ -254,253 +298,269 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
             <div
               role="status"
               data-testid="rented-out-banner"
-              className="mb-4 flex flex-col gap-1 rounded-xl border border-[#DC2626]/25 bg-[#FEF2F2] px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between sm:text-sm"
+              className="mb-4 flex flex-col gap-1 rounded-2xl border border-[#DC2626]/20 bg-[#FEF2F2] px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between sm:text-sm"
             >
               <div className="flex items-center gap-2 font-semibold text-[#B91C1C]">
-                <span className="inline-flex rounded-md bg-[#DC2626] px-2 py-0.5 text-[11px] font-extrabold tracking-wide text-white uppercase">
+                <span className="inline-flex rounded-md bg-[#DC2626] px-2 py-0.5 text-[11px] font-bold tracking-wide text-white uppercase">
                   Rented Out
                 </span>
                 <span>This flat has been rented out.</span>
               </div>
               <span className="text-xs text-[#7F1D1D]">
-                Contact WithBroker on WhatsApp for similar available flats in {property.subLocality}.
+                Message WithBroker on WhatsApp for similar available flats near {shortLocation}.
               </span>
             </div>
           )}
 
-          {/* Image Gallery */}
-          <div className="relative aspect-[16/9] max-h-[240px] sm:max-h-[350px] w-full overflow-hidden rounded-2xl bg-[#F3F0FA]">
-            <SafeImage
-              src={currentImage}
-              alt={buildSeoPropertyAltText(property, activeIndex)}
-              width={1200}
-              height={675}
-              eager
-              className={`h-full w-full object-cover ${
-                isRentedOut ? 'grayscale-[30%] brightness-[0.85]' : ''
-              }`}
-            />
-            {isRentedOut && (
-              <span className="pointer-events-none absolute top-3 left-3 rounded-lg border border-white/40 bg-[#DC2626] px-3 py-1 text-xs font-extrabold tracking-wider text-white uppercase shadow-md">
-                Rented Out
-              </span>
-            )}
-            {images.length > 1 && (
-              <>
-                <button
-                  type="button"
-                  onClick={handlePrev}
-                  aria-label="Previous photo"
-                  className="absolute left-3 top-1/2 -translate-y-1/2 inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/92 text-[#090A14] shadow-md transition-colors hover:bg-white"
-                >
-                  <ChevronLeft className="h-5 w-5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={handleNext}
-                  aria-label="Next photo"
-                  className="absolute right-3 top-1/2 -translate-y-1/2 inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/92 text-[#090A14] shadow-md transition-colors hover:bg-white"
-                >
-                  <ChevronRight className="h-5 w-5" />
-                </button>
-              </>
-            )}
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between bg-gradient-to-t from-[#090A14]/75 via-[#090A14]/25 to-transparent px-4 py-3 text-xs font-medium text-white">
-              <span className="truncate">{property.locality}</span>
-              <span className="shrink-0 tabular-nums">
-                {activeIndex + 1} / {images.length}
-              </span>
+          {/* Hero Gallery Container */}
+          <div className="overflow-hidden rounded-2xl border border-[#140A29]/[0.07] bg-white p-2 sm:p-2.5">
+            <div className="relative aspect-[16/10] max-h-[340px] w-full overflow-hidden rounded-xl bg-[#EFEAF9] sm:aspect-[16/9] sm:max-h-[420px]">
+              <SafeImage
+                src={currentImage}
+                alt={buildSeoPropertyAltText(property, activeIndex)}
+                width={1200}
+                height={675}
+                eager
+                className={`h-full w-full object-cover object-center ${
+                  isRentedOut ? 'grayscale-[30%] brightness-[0.85]' : ''
+                }`}
+              />
+              {isRentedOut && (
+                <span className="pointer-events-none absolute top-3 left-3 rounded-lg border border-white/40 bg-[#DC2626] px-3 py-1 text-xs font-extrabold tracking-wider text-white uppercase shadow-md">
+                  Rented Out
+                </span>
+              )}
+              {images.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handlePrev}
+                    aria-label="Previous photo"
+                    className="absolute top-1/2 left-3 inline-flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-white/95 text-[#140A29] shadow-md transition-colors hover:bg-white"
+                  >
+                    <ChevronLeft className="h-5 w-5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleNext}
+                    aria-label="Next photo"
+                    className="absolute top-1/2 right-3 inline-flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-white/95 text-[#140A29] shadow-md transition-colors hover:bg-white"
+                  >
+                    <ChevronRight className="h-5 w-5" />
+                  </button>
+                </>
+              )}
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between bg-gradient-to-t from-[#140A29]/80 via-[#140A29]/30 to-transparent px-4 py-3 text-xs font-semibold text-white">
+                <span className="flex items-center gap-1.5 truncate">
+                  <MapPin className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{shortLocation}</span>
+                </span>
+                <span className="shrink-0 rounded-md bg-black/35 px-2 py-0.5 tabular-nums backdrop-blur-xs">
+                  {activeIndex + 1} / {images.length}
+                </span>
+              </div>
             </div>
+
+            {images.length > 1 && (
+              <div className="no-scrollbar mt-2.5 flex gap-2 overflow-x-auto pb-0.5">
+                {images.map((img, idx) => (
+                  <button
+                    key={`${img}-${idx}`}
+                    type="button"
+                    onClick={() => setActiveIndex(idx)}
+                    aria-label={`Select photo ${idx + 1}`}
+                    className={`h-14 w-20 shrink-0 overflow-hidden rounded-xl border-2 transition-all sm:h-16 sm:w-24 ${
+                      activeIndex === idx
+                        ? 'border-[#6B1CD4] opacity-100 ring-2 ring-[#6B1CD4]/20'
+                        : 'border-transparent opacity-65 hover:opacity-100'
+                    }`}
+                  >
+                    <SafeImage
+                      src={img}
+                      alt={buildSeoPropertyAltText(property, idx)}
+                      width={160}
+                      height={100}
+                      className="h-full w-full object-cover object-center"
+                    />
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
-          {images.length > 1 && (
-            <div className="mt-3 flex gap-2.5 overflow-x-auto pb-1">
-              {images.map((img, idx) => (
-                <button
-                  key={`${img}-${idx}`}
-                  type="button"
-                  onClick={() => setActiveIndex(idx)}
-                  aria-label={`Select photo ${idx + 1}`}
-                  className={`h-16 w-24 shrink-0 overflow-hidden rounded-xl border-2 transition-opacity ${
-                    activeIndex === idx
-                      ? 'border-[#6B1CD4] opacity-100'
-                      : 'border-transparent opacity-65 hover:opacity-100'
-                  }`}
-                >
-                  <SafeImage
-                    src={img}
-                    alt={buildSeoPropertyAltText(property, idx)}
-                    width={160}
-                    height={100}
-                    className="h-full w-full object-cover"
-                  />
-                </button>
-              ))}
-            </div>
-          )}
+          {/* 2-Column Editorial Detail Layout */}
+          <div className="mt-5 grid grid-cols-1 gap-5 sm:mt-6 lg:grid-cols-12 lg:gap-7">
+            {/* Right Rent Breakdown — Shown First on Mobile for Instant Pricing Clarity */}
+            <div className="order-1 space-y-5 lg:order-2 lg:col-span-5">
+              <div className="rounded-2xl border border-[#140A29]/[0.08] bg-white p-5 shadow-[0_12px_30px_-22px_rgba(42,19,86,0.22)] lg:sticky lg:top-4">
+                <div className="flex items-baseline justify-between gap-2 border-b border-[#140A29]/8 pb-4">
+                  <div>
+                    <span className="block text-xs font-medium text-[#6B647D]">Monthly Rent</span>
+                    <div className="mt-0.5 flex items-baseline gap-1">
+                      <span
+                        className={`font-display text-3xl font-extrabold tracking-[-0.02em] tabular-nums ${
+                          isRentedOut ? 'text-[#767287] line-through' : 'text-[#140A29]'
+                        }`}
+                      >
+                        {formatINR(property.monthlyRent)}
+                      </span>
+                      <span className="text-xs font-medium text-[#6B647D]">/month</span>
+                    </div>
+                  </div>
+                  <span
+                    className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
+                      isRentedOut
+                        ? 'bg-[#FEF2F2] text-[#DC2626]'
+                        : 'bg-[#ECFDF5] text-[#15803D]'
+                    }`}
+                  >
+                    {property.availabilityLabel}
+                  </span>
+                </div>
 
-          {/* Editorial Split Showcase */}
-          <div className="mt-7 grid grid-cols-1 gap-8 lg:grid-cols-12">
-            {/* Left Details Column */}
-            <div className="lg:col-span-7">
-              <div className="flex items-start gap-2.5 text-sm">
-                <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#6B1CD4]" aria-hidden="true" />
-                <div>
-                  <p className="font-semibold text-[#090A14]">{property.locality}</p>
-                  <p className="mt-0.5 text-xs text-[#656275]">{property.publicAreaNote}</p>
+                <dl className="mt-4 space-y-3 text-sm">
+                  <div className="flex items-center justify-between gap-3">
+                    <dt className="text-[#58526A]">Security Deposit</dt>
+                    <dd className="font-bold text-[#140A29] tabular-nums">
+                      {formatDepositLabel(property.securityDeposit)}
+                    </dd>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 border-t border-[#140A29]/6 pt-3">
+                    <dt className="text-[#58526A]">Brokerage</dt>
+                    <dd className="font-bold text-[#140A29] tabular-nums">
+                      {formatBrokerageLabel(property)}
+                    </dd>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 border-t border-[#140A29]/6 pt-3">
+                    <dt className="text-[#58526A]">Maintenance</dt>
+                    <dd className="text-right font-semibold text-[#140A29]">
+                      {property.maintenanceCharges || 'Included / Ask on inquiry'}
+                    </dd>
+                  </div>
+                </dl>
+
+                {/* Primary & Secondary Action Stack */}
+                <div className="mt-5 flex flex-col gap-2.5">
+                  <a
+                    href={whatsAppUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#16A34A] px-4 py-2.5 text-sm font-semibold text-white shadow-[0_10px_22px_-12px_rgba(22,163,74,0.65)] transition-colors duration-150 hover:bg-[#15803D]"
+                  >
+                    <WhatsAppIcon className="h-4 w-4 text-white" />
+                    <span>{isRentedOut ? 'Ask for Similar Flats' : 'Enquire on WhatsApp'}</span>
+                  </a>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <a
+                      href={whatsAppShareUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid="whatsapp-share-property-btn"
+                      className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-[#140A29]/12 bg-[#FAF8FE] px-3 py-2 text-xs font-semibold text-[#140A29] transition-colors hover:border-[#6B1CD4]/45 hover:bg-[#F4EEFE] hover:text-[#6B1CD4]"
+                    >
+                      <WhatsAppIcon className="h-3.5 w-3.5 text-[#16A34A]" />
+                      <span>Share on WhatsApp</span>
+                    </a>
+
+                    {!isRentedOut && (
+                      <button
+                        type="button"
+                        onClick={() => onShare(property)}
+                        className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-[#140A29]/12 bg-white px-3 py-2 text-xs font-semibold text-[#140A29] transition-colors hover:border-[#6B1CD4]/45 hover:bg-[#FAF7FF] hover:text-[#6B1CD4]"
+                      >
+                        <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Copy &amp; Share</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Left Detailed Content Column */}
+            <div className="order-2 space-y-5 lg:order-1 lg:col-span-7">
+              {/* Location & Overview Card */}
+              <div className="rounded-2xl border border-[#140A29]/[0.08] bg-white p-5">
+                <div className="flex items-start gap-2.5 text-sm">
+                  <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#F4EEFE] text-[#6B1CD4]">
+                    <MapPin className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="font-display text-sm font-bold text-[#140A29]">{shortLocation}</p>
+                    <p className="mt-0.5 text-xs leading-relaxed text-[#58526A]">
+                      {cleanAreaNote}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-5 border-t border-[#140A29]/8 pt-5">
+                  <h3 className="font-display text-base font-bold text-[#140A29]">
+                    Property Overview
+                  </h3>
+                  <p className="mt-2 text-sm leading-relaxed text-[#4E4861]">
+                    {cleanDescription}
+                  </p>
                 </div>
               </div>
 
-              {/* Description */}
-              <div className="mt-5 border-t border-[#090A14]/8 pt-5">
-                <h3 className="font-display text-base font-bold text-[#090A14]">
-                  Property Overview
-                </h3>
-                <p className="mt-2 text-sm leading-relaxed text-[#656275]">
-                  {property.fullDescription}
-                </p>
-              </div>
-
-              {/* Hairline Architectural Specifications */}
-              <div className="mt-6 border-t border-[#090A14]/8 pt-5">
-                <h3 className="font-display text-base font-bold text-[#090A14]">
+              {/* Specifications Card */}
+              <div className="rounded-2xl border border-[#140A29]/[0.08] bg-white p-5">
+                <h3 className="font-display text-base font-bold text-[#140A29]">
                   Apartment Specifications
                 </h3>
-                <dl className="mt-3 grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
+                <dl className="mt-3.5 grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
                   {specRows.map(({ icon: Icon, label, value }) => (
                     <div
                       key={label}
-                      className="flex items-start gap-2.5 border-b border-[#090A14]/6 pb-2.5"
+                      className="flex items-start gap-2.5 border-b border-[#140A29]/6 pb-2.5"
                     >
                       <Icon className="mt-0.5 h-4 w-4 shrink-0 text-[#6B1CD4]" aria-hidden="true" />
                       <div className="min-w-0">
-                        <dt className="text-xs text-[#656275]">{label}</dt>
-                        <dd className="text-sm font-semibold text-[#090A14]">{value}</dd>
+                        <dt className="text-[11px] font-medium text-[#6B647D]">{label}</dt>
+                        <dd className="text-sm font-semibold text-[#140A29]">{value}</dd>
                       </div>
                     </div>
                   ))}
                 </dl>
               </div>
 
-              {/* Facilities */}
-              <div className="mt-6 border-t border-[#090A14]/8 pt-5">
-                <h3 className="font-display text-base font-bold text-[#090A14]">
-                  Facilities &amp; Utilities
-                </h3>
-                <ul className="mt-3 grid grid-cols-1 gap-2 text-sm text-[#090A14] sm:grid-cols-2">
-                  {property.facilities.map((facility) => (
-                    <li key={facility} className="flex items-center gap-2">
-                      <Check className="h-4 w-4 shrink-0 text-[#6B1CD4]" aria-hidden="true" />
-                      <span>{facility}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              {property.additionalNotes && (
-                <div className="mt-5 border-t border-[#090A14]/8 pt-4 text-xs leading-relaxed text-[#656275]">
-                  <span className="font-semibold text-[#090A14]">Additional Notes: </span>
-                  {property.additionalNotes}
-                </div>
-              )}
-            </div>
-
-            {/* Right Sticky Rental Ledger + Map */}
-            <div className="space-y-6 lg:col-span-5">
-              <div className="rounded-2xl border border-[#090A14]/8 bg-[#F9F8FC] p-5">
-                <h3 className="font-display text-base font-bold text-[#090A14]">
-                  Transparent Rental Breakdown
-                </h3>
-                <dl className="mt-4 space-y-3 text-sm">
-                  {isRentedOut && (
-                    <div className="flex items-center justify-between border-b border-[#090A14]/8 pb-2.5">
-                      <dt className="text-[#656275]">Listing Status</dt>
-                      <dd className="rounded-md bg-[#FEF2F2] px-2.5 py-0.5 text-xs font-bold text-[#DC2626] ring-1 ring-[#DC2626]/20">
-                        Rented Out
-                      </dd>
+              {/* Facilities Card */}
+              {property.facilities.length > 0 && (
+                <div className="rounded-2xl border border-[#140A29]/[0.08] bg-white p-5">
+                  <h3 className="font-display text-base font-bold text-[#140A29]">
+                    Facilities &amp; Utilities
+                  </h3>
+                  <ul className="mt-3.5 grid grid-cols-1 gap-2.5 text-sm text-[#140A29] sm:grid-cols-2">
+                    {property.facilities.map((facility) => (
+                      <li key={facility} className="flex items-center gap-2">
+                        <Check className="h-4 w-4 shrink-0 text-[#6B1CD4]" aria-hidden="true" />
+                        <span>{facility}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  {cleanAdditionalNotes && (
+                    <div className="mt-4 border-t border-[#140A29]/8 pt-4 text-xs leading-relaxed text-[#58526A]">
+                      <span className="font-semibold text-[#140A29]">Additional Notes: </span>
+                      {cleanAdditionalNotes}
                     </div>
                   )}
-                  <div className="flex items-center justify-between border-b border-[#090A14]/8 pb-2.5">
-                    <dt className="text-[#656275]">Monthly Rent</dt>
-                    <dd
-                      className={`font-display text-xl font-bold tabular-nums ${
-                        isRentedOut ? 'text-[#767287] line-through' : 'text-[#6B1CD4]'
-                      }`}
-                    >
-                      {formatINR(property.monthlyRent)}
-                    </dd>
-                  </div>
-                  <div className="flex items-center justify-between border-b border-[#090A14]/8 pb-2.5">
-                    <dt className="text-[#656275]">Security Deposit</dt>
-                    <dd className="font-semibold text-[#090A14] tabular-nums">
-                      {formatDepositLabel(property.securityDeposit)}
-                    </dd>
-                  </div>
-                  <div className="flex items-center justify-between border-b border-[#090A14]/8 pb-2.5">
-                    <dt className="text-[#656275]">Brokerage</dt>
-                    <dd className="font-semibold text-[#090A14] tabular-nums">
-                      {formatBrokerageLabel(property)}
-                    </dd>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <dt className="text-[#656275]">Maintenance</dt>
-                    <dd className="font-medium text-[#090A14]">
-                      {property.maintenanceCharges || 'Included / Ask on inquiry'}
-                    </dd>
-                  </div>
-                </dl>
-
-                <div className="mt-5 flex flex-col gap-2.5">
-                  <a
-                    href={whatsAppUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={`inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-white transition-colors duration-150 ${
-                      isRentedOut
-                        ? 'bg-[#16A34A] hover:bg-[#15803D]'
-                        : 'bg-[#6B1CD4] hover:bg-[#5412AD]'
-                    }`}
-                  >
-                    <WhatsAppIcon className="h-4 w-4 text-white" />
-                    <span>{isRentedOut ? 'Ask for Similar Flats' : 'Contact on WhatsApp'}</span>
-                  </a>
-
-                  <a
-                    href={whatsAppShareUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    data-testid="whatsapp-share-property-btn"
-                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#16A34A] px-4 py-2.5 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[#15803D]"
-                  >
-                    <WhatsAppIcon className="h-4 w-4 text-white" />
-                    <span>Share on WhatsApp</span>
-                  </a>
-
-                  {!isRentedOut && (
-                    <button
-                      type="button"
-                      onClick={() => onShare(property)}
-                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#090A14]/15 bg-white px-4 py-2.5 text-sm font-semibold text-[#090A14] transition-colors duration-150 hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
-                    >
-                      <Share2 className="h-4 w-4" aria-hidden="true" />
-                      <span>More Share Options &amp; Preview</span>
-                    </button>
-                  )}
                 </div>
-              </div>
+              )}
 
-              <div>
-                <div className="mb-2.5 flex items-center justify-between gap-2">
-                  <h4 className="text-xs font-semibold text-[#656275]">
-                    Flat Location Pin ({property.subLocality})
-                  </h4>
+              {/* Neighborhood Map Card */}
+              <div className="rounded-2xl border border-[#140A29]/[0.08] bg-white p-5">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-display text-base font-bold text-[#140A29]">
+                    Location Pin ({shortLocation})
+                  </h3>
                   <a
                     href={`https://www.google.com/maps/search/?api=1&query=${property.coordinates.lat},${property.coordinates.lng}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 text-xs font-semibold text-[#6B1CD4] hover:underline"
                   >
-                    <Navigation className="h-3 w-3" aria-hidden="true" />
+                    <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Open in Google Maps</span>
                     <ExternalLink className="h-3 w-3" aria-hidden="true" />
                   </a>
@@ -508,18 +568,18 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
                 <PuneListingsMap
                   properties={[property]}
                   focusedProperty={property}
-                  heightClass="h-[220px]"
+                  heightClass="h-[220px] sm:h-[250px]"
                 />
               </div>
             </div>
           </div>
 
-          {/* Similar Properties & Related Pune Area Internal Links */}
+          {/* Similar Properties & Pune Locality Internal Links */}
           {(relatedProperties.length > 0 || matchedSeoArea) && (
-            <div className="mt-7 border-t border-[#090A14]/8 pt-5">
+            <div className="mt-6 rounded-2xl border border-[#140A29]/[0.08] bg-white p-5">
               {relatedProperties.length > 0 && (
                 <div>
-                  <h3 className="font-display text-sm font-bold text-[#090A14]">
+                  <h3 className="font-display text-sm font-bold text-[#140A29]">
                     Similar Rental Flats in Pune
                   </h3>
                   <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -535,16 +595,16 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
                             e.preventDefault();
                             onSelectProperty(rel);
                           }}
-                          className="flex flex-col rounded-xl border border-[#6B1CD4]/14 bg-[#FAF8FE] p-3 text-left transition-colors hover:border-[#6B1CD4]/40 hover:bg-white"
+                          className="flex flex-col rounded-xl border border-[#140A29]/10 bg-[#FAF8FE] p-3.5 text-left transition-colors hover:border-[#6B1CD4]/40 hover:bg-white"
                         >
                           <span className="text-xs font-bold text-[#6B1CD4] tabular-nums">
                             {formatINR(rel.monthlyRent)}/mo · {rel.propertyType}
                           </span>
-                          <span className="mt-1 line-clamp-1 text-xs font-semibold text-[#140A29]">
-                            {rel.title}
+                          <span className="mt-1 line-clamp-1 text-xs font-bold text-[#140A29]">
+                            {formatCleanPropertyTitle(rel)}
                           </span>
-                          <span className="mt-0.5 truncate text-[11px] text-[#656275]">
-                            {rel.locality}
+                          <span className="mt-0.5 truncate text-[11px] text-[#58526A]">
+                            {formatShortLocation(rel)}
                           </span>
                         </a>
                       );
@@ -554,7 +614,7 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
               )}
 
               {matchedSeoArea && (
-                <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[#656275]">
+                <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-[#140A29]/8 pt-4 text-xs text-[#58526A]">
                   <span className="font-semibold text-[#140A29]">Explore More:</span>
                   <a
                     href={`/flats-for-rent-in-${matchedSeoArea.slug}-pune`}
@@ -581,7 +641,7 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
                       onClick={(e) =>
                         handleSeoLinkClick(e, `/flats-for-rent-in-${nearby.slug}-pune`)
                       }
-                      className="text-[#544E66] hover:text-[#6B1CD4] hover:underline"
+                      className="text-[#58526A] hover:text-[#6B1CD4] hover:underline"
                     >
                       Flats in {nearby.name}
                     </a>
@@ -590,6 +650,27 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
               )}
             </div>
           )}
+        </div>
+
+        {/* Sticky Mobile Bottom Action Bar (Always Keeps WhatsApp CTA Visible) */}
+        <div className="fixed inset-x-0 bottom-0 z-20 flex items-center justify-between gap-3 border-t border-[#140A29]/10 bg-white/96 px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-10px_28px_-16px_rgba(20,10,41,0.22)] backdrop-blur-md lg:hidden">
+          <div className="min-w-0">
+            <span className="block text-[10px] font-medium text-[#6B647D]">Monthly Rent</span>
+            <p className="font-display text-lg font-extrabold text-[#140A29] tabular-nums">
+              {formatINR(property.monthlyRent)}
+              <span className="text-xs font-medium text-[#6B647D]">/mo</span>
+            </p>
+          </div>
+
+          <a
+            href={whatsAppUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-[44px] flex-1 max-w-[230px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-[#16A34A] px-4 py-2.5 text-sm font-semibold text-white shadow-[0_8px_18px_-10px_rgba(22,163,74,0.65)] transition-colors hover:bg-[#15803D]"
+          >
+            <WhatsAppIcon className="h-4 w-4 text-white" />
+            <span>{isRentedOut ? 'Ask Similar Flats' : 'WhatsApp Now'}</span>
+          </a>
         </div>
       </div>
     </div>

@@ -11,13 +11,13 @@ export const PrivacyNoticeBar: React.FC = () => {
   return (
     <aside
       aria-label="Privacy and analytics preferences"
-      className="fixed bottom-3 left-3 right-3 sm:left-4 sm:right-auto sm:max-w-md z-40 rounded-xl border border-[#6B1CD4]/18 bg-white/96 px-3.5 py-2.5 shadow-[0_12px_28px_-12px_rgba(20,10,41,0.3)] backdrop-blur-md"
+      className="fixed bottom-3 left-3 right-20 z-30 rounded-xl border border-[#140A29]/10 bg-white/96 px-3.5 py-2.5 shadow-[0_12px_28px_-14px_rgba(20,10,41,0.28)] backdrop-blur-md sm:bottom-5 sm:left-5 sm:right-auto sm:max-w-sm"
     >
       <div className="flex items-start gap-2.5">
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#6B1CD4]" aria-hidden="true" />
         <div className="min-w-0 flex-1">
           <p className="text-[11px] leading-snug text-[#463F59]">
-            WithBroker uses privacy-safe first-party analytics (no personal data sold or shared) to improve Pune rental discovery.
+            WithBroker uses privacy-safe first-party analytics to improve Pune rental discovery.
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <button

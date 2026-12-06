@@ -762,6 +762,7 @@ function WithBrokerAppContent() {
         onResetHome={handleResetHome}
         onNavigateSection={handleNavigateHomeSection}
         onNavigatePath={navigateToSeoPath}
+        activePath={activeSeoLanding ? activeSeoLanding.canonicalPath : '/'}
       />
 
       <main className="flex-1">
@@ -789,13 +790,7 @@ function WithBrokerAppContent() {
               onFilterChange={setFilters}
               onSearchSubmit={handleHeroSearchSubmit}
               onOpenPostModal={() => setPostModalOpen(true)}
-            />
-
-            <RoommateBannerSection
-              activeRoommateCount={allRoommates.length}
-              onScrollToRoommates={scrollToRoommates}
-              onOpenPostRoommate={handleOpenPostRoommate}
-              onOpenMyRoommates={() => setMyRoommatesOpen(true)}
+              onScrollToRoommates={() => scrollToRoommates()}
             />
 
             <ExploreAreasSection
@@ -807,17 +802,17 @@ function WithBrokerAppContent() {
             />
 
             {loadError ? (
-              <section id="flats" className="bg-[#F9F7FD] py-12">
+              <section id="flats" className="bg-[#F8F6FC] py-12">
                 <div className="mx-auto max-w-2xl px-4 text-center">
                   <div className="rounded-2xl border border-red-200 bg-white p-8 shadow-xs">
                     <h2 className="font-display text-lg font-bold text-[#140A29]">
                       Unable to Load Rental Flats
                     </h2>
-                    <p className="mt-1.5 text-sm text-[#544E66]">{loadError}</p>
+                    <p className="mt-1.5 text-sm text-[#58526A]">{loadError}</p>
                     <button
                       type="button"
                       onClick={triggerPublicRefresh}
-                      className="mt-4 inline-flex h-10 items-center gap-2 rounded-xl bg-gradient-to-r from-[#7C2AE8] to-[#5F18C8] px-5 text-sm font-semibold text-white hover:from-[#6B1CD4] hover:to-[#4E11A8]"
+                      className="mt-4 inline-flex h-10 items-center gap-2 rounded-xl bg-[#6B1CD4] px-5 text-sm font-semibold text-white hover:bg-[#5814B5]"
                     >
                       <RefreshCw className="h-4 w-4" />
                       <span>Try Again</span>
@@ -826,10 +821,10 @@ function WithBrokerAppContent() {
                 </div>
               </section>
             ) : loadingListings && allProperties.length === 0 ? (
-              <section id="flats" className="bg-[#F9F7FD] py-14">
+              <section id="flats" className="bg-[#F8F6FC] py-14">
                 <div className="mx-auto flex max-w-7xl flex-col items-center justify-center gap-3 px-4 text-center">
                   <Loader2 className="h-7 w-7 animate-spin text-[#6B1CD4]" />
-                  <p className="text-sm font-medium text-[#544E66]">
+                  <p className="text-sm font-medium text-[#58526A]">
                     Loading verified Pune rental listings...
                   </p>
                 </div>
@@ -848,6 +843,13 @@ function WithBrokerAppContent() {
                 onShare={(property) => setShareProperty(property)}
               />
             )}
+
+            <RoommateBannerSection
+              activeRoommateCount={allRoommates.length}
+              onScrollToRoommates={scrollToRoommates}
+              onOpenPostRoommate={handleOpenPostRoommate}
+              onOpenMyRoommates={() => setMyRoommatesOpen(true)}
+            />
 
             <RoommateSection
               allRoommates={allRoommates}
@@ -874,7 +876,13 @@ function WithBrokerAppContent() {
         onNavigatePath={navigateToSeoPath}
       />
 
-      <FloatingWhatsAppButton />
+      {!selectedProperty &&
+        !selectedRoommate &&
+        !postModalOpen &&
+        !postRoommateOpen &&
+        !myRoommatesOpen &&
+        !contactModalOpen &&
+        !shareProperty && <FloatingWhatsAppButton />}
 
       <PropertyDetails
         property={selectedProperty}

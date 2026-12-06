@@ -56,11 +56,11 @@ export const RoommateBannerSection: React.FC<RoommateBannerSectionProps> = ({
   return (
     <section
       aria-labelledby="roommate-banner-heading"
-      className="bg-[#F9F7FD] pt-7 pb-3 sm:pt-9 sm:pb-5"
+      className="bg-[#F8F6FC] pt-4 pb-4 sm:pt-6 sm:pb-6"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6">
-        <div className="rounded-2xl border border-[#6B1CD4]/14 bg-gradient-to-br from-white via-white to-[#F6F0FF] p-6 shadow-[0_18px_42px_-24px_rgba(95,24,200,0.18)] sm:p-8 lg:p-10">
-          <div className="grid grid-cols-1 items-center gap-8 lg:grid-cols-12">
+        <div className="rounded-2xl border border-[#140A29]/[0.08] bg-gradient-to-br from-white via-white to-[#F6F1FE] p-5 shadow-[0_12px_30px_-22px_rgba(42,19,86,0.2)] sm:p-8 lg:p-9">
+          <div className="grid grid-cols-1 items-center gap-7 lg:grid-cols-12">
             {/* Left: Main Value Proposition & Primary Actions */}
             <div className="lg:col-span-7">
               <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#6B1CD4]">
@@ -68,7 +68,7 @@ export const RoommateBannerSection: React.FC<RoommateBannerSectionProps> = ({
                 <span aria-hidden="true" className="text-[#6B1CD4]/30">
                   ·
                 </span>
-                <span className="font-medium text-[#544E66]">Pre-Occupied &amp; New Flats</span>
+                <span className="font-medium text-[#58526A]">Pre-Occupied &amp; New Flats</span>
                 {activeRoommateCount > 0 && (
                   <>
                     <span aria-hidden="true" className="text-[#6B1CD4]/30">
@@ -84,11 +84,11 @@ export const RoommateBannerSection: React.FC<RoommateBannerSectionProps> = ({
 
               <h2
                 id="roommate-banner-heading"
-                className="mt-2.5 font-display text-2xl font-bold tracking-[-0.02em] text-[#140A29] sm:text-[32px] [text-wrap:balance]"
+                className="mt-2.5 font-display text-2xl font-bold tracking-[-0.02em] text-[#140A29] sm:text-[30px]"
               >
                 Looking for a <span className="text-[#6B1CD4]">Room Partner</span> in Pune?
               </h2>
-              <p className="mt-2.5 max-w-xl text-sm leading-relaxed text-[#544E66] sm:text-[15px]">
+              <p className="mt-2.5 max-w-xl text-sm leading-relaxed text-[#58526A] sm:text-[15px]">
                 Find verified Male &amp; Female roommate vacancies in pre-occupied and new flats
                 across Pune — posted directly by flatmates with clear per-person rent and deposit.
               </p>
@@ -99,7 +99,7 @@ export const RoommateBannerSection: React.FC<RoommateBannerSectionProps> = ({
                   type="button"
                   data-testid="banner-find-roommate-btn"
                   onClick={() => onScrollToRoommates()}
-                  className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-[#7C2AE8] to-[#5F18C8] px-5 py-2.5 text-sm font-semibold text-white shadow-[0_12px_24px_-10px_rgba(107,28,212,0.48)] transition-all duration-150 hover:from-[#6B1CD4] hover:to-[#4E11A8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6B1CD4]"
+                  className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-[#6B1CD4] px-5 py-2.5 text-sm font-semibold text-white shadow-[0_10px_22px_-12px_rgba(107,28,212,0.58)] transition-colors duration-150 hover:bg-[#5814B5] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6B1CD4]"
                 >
                   <Search className="h-4 w-4" aria-hidden="true" />
                   <span>Find a Roommate</span>
