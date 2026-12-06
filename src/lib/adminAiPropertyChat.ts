@@ -20,7 +20,11 @@ export type {
 };
 export { computeMissingDraftFields, createEmptyAiDraft };
 
-export const SOLE_ADMIN_EMAIL = 'yogeshbkumbhar0.2@gmail.com';
+export const AUTHORIZED_ADMIN_EMAILS = [
+  'yogeshbkumbhar0.2@gmail.com',
+  'shubhamkumbhar726@gmail.com',
+] as const;
+export const SOLE_ADMIN_EMAIL = AUTHORIZED_ADMIN_EMAILS[0];
 const VALID_PROPERTY_TYPES = new Set<PropertyType>(['1RK', '1BHK', '2BHK', '3BHK']);
 const VALID_FURNISHING = new Set<FurnishingStatus>([
   'Unfurnished',
@@ -196,11 +200,11 @@ export async function verifySoleAdminFirebaseToken(
     }
 
     const email = (account.email || '').trim().toLowerCase();
-    if (!account.emailVerified || email !== SOLE_ADMIN_EMAIL) {
+    if (!account.emailVerified || !(AUTHORIZED_ADMIN_EMAILS as readonly string[]).includes(email)) {
       return {
         ok: false,
         status: 403,
-        error: 'Forbidden: Only the authorized WithBroker admin can use the AI assistant.',
+        error: 'Forbidden: Only authorized WithBroker administrators can access this endpoint.',
       };
     }
 

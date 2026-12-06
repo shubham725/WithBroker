@@ -618,13 +618,15 @@ export const PropertyGrid: React.FC<PropertyGridProps> = ({
                     }}
                     className="flex h-full w-full"
                   >
-                    <PropertyCard
-                      property={property}
-                      isSaved={savedIds.includes(property.id)}
-                      onToggleSave={onToggleSave}
-                      onViewDetails={onViewDetails}
-                      onShare={onShare}
-                    />
+                    <div className="flex h-full w-full transform-gpu transition-transform duration-300 ease-out hover:scale-[1.018] motion-reduce:transition-none motion-reduce:hover:scale-100">
+                      <PropertyCard
+                        property={property}
+                        isSaved={savedIds.includes(property.id)}
+                        onToggleSave={onToggleSave}
+                        onViewDetails={onViewDetails}
+                        onShare={onShare}
+                      />
+                    </div>
                   </motion.div>
                 ))}
               </AnimatePresence>

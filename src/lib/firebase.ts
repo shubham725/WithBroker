@@ -3,11 +3,17 @@ import { GoogleAuthProvider, getAuth } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-export const SOLE_ADMIN_EMAIL = 'yogeshbkumbhar0.2@gmail.com';
+export const AUTHORIZED_ADMIN_EMAILS = [
+  'yogeshbkumbhar0.2@gmail.com',
+  'shubhamkumbhar726@gmail.com',
+] as const;
+
+export const SOLE_ADMIN_EMAIL = AUTHORIZED_ADMIN_EMAILS[0];
 
 export function isSoleAdminEmail(email: string | null | undefined): boolean {
   if (!email) return false;
-  return email.trim().toLowerCase() === SOLE_ADMIN_EMAIL;
+  const normalized = email.trim().toLowerCase();
+  return (AUTHORIZED_ADMIN_EMAILS as readonly string[]).includes(normalized);
 }
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);

@@ -22,7 +22,10 @@ export const config = {
   },
 };
 
-const SOLE_ADMIN_EMAIL = 'yogeshbkumbhar0.2@gmail.com';
+const AUTHORIZED_ADMIN_EMAILS = new Set([
+  'yogeshbkumbhar0.2@gmail.com',
+  'shubhamkumbhar726@gmail.com',
+]);
 const VALID_PROPERTY_TYPES = new Set(['1RK', '1BHK', '2BHK', '3BHK']);
 const VALID_FURNISHING = new Set(['Unfurnished', 'Semi-Furnished', 'Fully Furnished']);
 const VALID_ROLES = new Set(['Owner', 'Broker']);
@@ -199,11 +202,11 @@ async function verifySoleAdminToken(authHeader: string | undefined) {
       return { ok: false as const, status: 401, error: 'Unauthorized: Account not found or disabled.' };
     }
     const email = (account.email || '').trim().toLowerCase();
-    if (!account.emailVerified || email !== SOLE_ADMIN_EMAIL) {
+    if (!account.emailVerified || !AUTHORIZED_ADMIN_EMAILS.has(email)) {
       return {
         ok: false as const,
         status: 403,
-        error: 'Forbidden: Only the authorized WithBroker admin can use the AI assistant.',
+        error: 'Forbidden: Only authorized WithBroker administrators can use the AI assistant.',
       };
     }
     return { ok: true as const };

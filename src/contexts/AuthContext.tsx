@@ -37,7 +37,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
-    const emailVerified = firebaseUser.emailVerified !== false;
+    const emailVerified = firebaseUser.emailVerified === true;
     const authorized = emailVerified && isSoleAdminEmail(firebaseUser.email);
 
     setAdminProfile({

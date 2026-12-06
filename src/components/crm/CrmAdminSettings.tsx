@@ -11,7 +11,7 @@ import {
   Shield,
   Trash2,
 } from 'lucide-react';
-import { auth, SOLE_ADMIN_EMAIL } from '../../lib/firebase';
+import { auth, AUTHORIZED_ADMIN_EMAILS } from '../../lib/firebase';
 import type { AdminNotification, AdminPropertyRecord } from '../../types/property';
 import type {
   CrmAutomationAction,
@@ -538,12 +538,19 @@ export const CrmAdminSettings: React.FC<CrmAdminSettingsProps> = ({
           <div className="flex items-center gap-2">
             <Shield className="h-4 w-4 text-[#6B1CD4]" />
             <h3 className="font-display text-sm font-bold text-[#140A29]">
-              Active Authorized Administrator
+              Active Authorized Administrators ({AUTHORIZED_ADMIN_EMAILS.length})
             </h3>
           </div>
           <p className="mt-2 text-[#463F59]">
-            Primary Sole Admin: <strong className="text-[#140A29]">{SOLE_ADMIN_EMAIL}</strong> (Verified Google Auth enforced server-side and in Firestore Security Rules).
+            Admin panel access is strictly restricted to these verified Google accounts (enforced server-side and in Firestore Security Rules):
           </p>
+          <ul className="mt-2 space-y-1 text-[#140A29]">
+            {AUTHORIZED_ADMIN_EMAILS.map((email) => (
+              <li key={email} className="font-semibold">
+                • {email}
+              </li>
+            ))}
+          </ul>
         </div>
 
         <div className="rounded-xl border border-[#140A29]/10 bg-white overflow-hidden">
@@ -562,7 +569,7 @@ export const CrmAdminSettings: React.FC<CrmAdminSettingsProps> = ({
                     r.active ? 'bg-emerald-50 text-emerald-700' : 'bg-[#FAF8FE] text-[#6E6782]'
                   }`}
                 >
-                  {r.active ? 'Active (1 User)' : 'Schema Ready'}
+                  {r.active ? `Active (${AUTHORIZED_ADMIN_EMAILS.length} Users)` : 'Schema Ready'}
                 </span>
               </div>
             ))}

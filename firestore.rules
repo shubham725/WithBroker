@@ -27,10 +27,14 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
-    // Strictly ONE single sole admin account (verified Google email only)
+    // Strictly TWO authorized admin accounts (verified Google emails only)
     function isSoleAdmin() {
       return isVerifiedUser()
-        && request.auth.token.email == 'yogeshbkumbhar0.2@gmail.com';
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() in [
+          'yogeshbkumbhar0.2@gmail.com',
+          'shubhamkumbhar726@gmail.com'
+        ];
     }
 
     function isValidId(id) {
