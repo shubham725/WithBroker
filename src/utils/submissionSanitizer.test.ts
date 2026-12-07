@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import {
   buildCanonicalPublicPropertyPayload,
   buildCanonicalSubmissionPayload,
+  buildPublicPropertyStatusPatch,
+  buildSubmissionStatusPatch,
+  buildUpdatePatchSpec,
   sanitizeIndianPhone10,
 } from './submissionSanitizer';
 
@@ -143,4 +148,159 @@ test('buildCanonicalSubmissionPayload repairs malformed propertyCode, emoji shor
     'fbvideo://video-4',
   ]);
 });
+
+test('buildUpdatePatchSpec preserves valid immutable server fields and marks legacy keys for deletion', () => {
+  const raw: Record<string, unknown> = {
+    propertyCode: 'WB-883204',
+    submittedAt: MOCK_TS,
+    approvedAt: null,
+    videos: [],
+    availabilityLabel: 'Available',
+    listingStatus: 'active',
+    coordinates: { lat: 18.55, lng: 73.92 },
+  };
+
+  const canonical = buildCanonicalSubmissionPayload(
+    'WB-883204',
+    raw,
+    { workflowStatus: 'Available' },
+    { submittedAt: MOCK_TS, approvedAt: NOW_TS, updatedAt: NOW_TS }
+  );
+
+  const patch = buildUpdatePatchSpec(raw, canonical, {
+    preserveServerSubmittedAt: true,
+    preserveServerApprovedAt: false,
+  });
+
+  // Immutable valid fields stay untouched on the server
+  assert.equal('submittedAt' in patch.fieldsToSet, false);
+  assert.equal('propertyCode' in patch.fieldsToSet, false);
+  // Newly set approvedAt & updatedAt ARE sent
+  assert.equal(patch.fieldsToSet.approvedAt, NOW_TS);
+  assert.equal(patch.fieldsToSet.updatedAt, NOW_TS);
+  assert.equal(patch.fieldsToSet.workflowStatus, 'Available');
+  // Legacy / empty-videos keys not in canonical are marked for deleteField()
+  assert.deepEqual(
+    patch.keysToDelete.sort(),
+    ['availabilityLabel', 'coordinates', 'listingStatus', 'videos'].sort()
+  );
+});
+
+test('buildUpdatePatchSpec repairs missing or invalid submittedAt, approvedAt, and propertyCode', () => {
+  const raw: Record<string, unknown> = {
+    propertyCode: 'BROKEN',
+    submittedAt: 'not-a-timestamp',
+    approvedAt: MOCK_TS,
+  };
+
+  const canonical = buildCanonicalSubmissionPayload(
+    'WB-883204',
+    raw,
+    { workflowStatus: 'Rejected', rejectionReason: 'Duplicate' },
+    { submittedAt: NOW_TS, approvedAt: MOCK_TS, updatedAt: NOW_TS }
+  );
+
+  const patch = buildUpdatePatchSpec(raw, canonical, {
+    preserveServerSubmittedAt: false,
+    preserveServerApprovedAt: true,
+  });
+
+  assert.equal(patch.fieldsToSet.propertyCode, 'WB-883204');
+  assert.equal(patch.fieldsToSet.submittedAt, NOW_TS);
+  assert.equal('approvedAt' in patch.fieldsToSet, false);
+  assert.deepEqual(patch.keysToDelete, []);
+});
+
+test('buildSubmissionStatusPatch emits ONLY the 3–4 workflow status fields allowed by firestore.rules', () => {
+  const approvePatch = buildSubmissionStatusPatch('Available', {
+    setApprovedAt: true,
+    approvedAtValue: NOW_TS,
+    updatedAtValue: NOW_TS,
+  });
+  assert.deepEqual(Object.keys(approvePatch).sort(), [
+    'approvedAt',
+    'rejectionReason',
+    'updatedAt',
+    'workflowStatus',
+  ]);
+  assert.equal(approvePatch.workflowStatus, 'Available');
+  assert.equal(approvePatch.rejectionReason, null);
+  assert.equal(approvePatch.approvedAt, NOW_TS);
+
+  const rejectPatch = buildSubmissionStatusPatch('Rejected', {
+    rejectionReason: 'Incomplete flat details',
+    setApprovedAt: false,
+    updatedAtValue: NOW_TS,
+  });
+  assert.deepEqual(Object.keys(rejectPatch).sort(), [
+    'rejectionReason',
+    'updatedAt',
+    'workflowStatus',
+  ]);
+  assert.equal(rejectPatch.workflowStatus, 'Rejected');
+  assert.equal(rejectPatch.rejectionReason, 'Incomplete flat details');
+});
+
+test('buildPublicPropertyStatusPatch emits ONLY the allowed public status fields', () => {
+  const rentedPatch = buildPublicPropertyStatusPatch('Rented', {
+    rawAvailableFrom: 'Immediate',
+    setApprovedAt: false,
+    updatedAtValue: NOW_TS,
+  });
+  assert.deepEqual(Object.keys(rentedPatch).sort(), [
+    'availabilityLabel',
+    'availableFrom',
+    'updatedAt',
+    'workflowStatus',
+  ]);
+  assert.equal(rentedPatch.workflowStatus, 'Rented');
+  assert.equal(rentedPatch.availabilityLabel, 'Rented Out');
+  assert.equal(rentedPatch.availableFrom, 'Rented Out');
+
+  const availPatch = buildPublicPropertyStatusPatch('Available', {
+    rawAvailableFrom: 'Rented Out',
+    setApprovedAt: true,
+    approvedAtValue: NOW_TS,
+    updatedAtValue: NOW_TS,
+  });
+  assert.equal(availPatch.workflowStatus, 'Available');
+  assert.equal(availPatch.availabilityLabel, 'Available');
+  assert.equal(availPatch.availableFrom, 'Immediate');
+  assert.equal(availPatch.approvedAt, NOW_TS);
+});
+
+test('firestore.rules enforces verified sole-admin authorization on approval and blocks non-admin updates', () => {
+  const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+
+  // Verify admin emails match authorized list and require email_verified == true
+  assert.match(rulesText, /function isVerifiedUser\(\)\s*\{\s*return isSignedIn\(\) && request\.auth\.token\.email_verified == true;/);
+  assert.match(rulesText, /'yogeshbkumbhar0\.2@gmail\.com'/);
+  assert.match(rulesText, /'shubhamkumbhar726@gmail\.com'/);
+
+  // Verify zero wildcard open-write rules
+  assert.equal(/allow\s+(read,\s*)?write\s*:\s*if\s+true/.test(rulesText), false);
+
+  // Verify property_submissions allow update requires isSoleAdmin() and supports minimal status fields
+  const subBlock = rulesText.slice(
+    rulesText.indexOf('match /property_submissions/{submissionId}'),
+    rulesText.indexOf('match /roommate_listings/{listingId}')
+  );
+  assert.match(subBlock, /allow update:\s*if isSoleAdmin\(\)/);
+  assert.match(
+    subBlock,
+    /affectedKeys\(\)\.hasOnly\(\[\s*'workflowStatus',\s*'rejectionReason',\s*'approvedAt',\s*'updatedAt'\s*\]\)/
+  );
+  // Public create still strictly enforces Pending and blocks self-approval
+  assert.match(subBlock, /incoming\(\)\.workflowStatus == 'Pending'/);
+
+  // Verify public_properties create & update require isSoleAdmin()
+  const pubBlock = rulesText.slice(
+    rulesText.indexOf('match /public_properties/{propertyId}'),
+    rulesText.indexOf('match /property_submissions/{submissionId}')
+  );
+  assert.match(pubBlock, /allow create:\s*if isSoleAdmin\(\)/);
+  assert.match(pubBlock, /allow update:\s*if isSoleAdmin\(\)/);
+});
+
+
 

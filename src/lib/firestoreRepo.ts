@@ -2,6 +2,7 @@ import {
   Timestamp,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocFromServer,
@@ -35,6 +36,9 @@ import {
 import {
   buildCanonicalPublicPropertyPayload,
   buildCanonicalSubmissionPayload,
+  buildPublicPropertyStatusPatch,
+  buildSubmissionStatusPatch,
+  buildUpdatePatchSpec,
 } from '../utils/submissionSanitizer';
 import {
   MAX_VIDEO_CHUNKS,
@@ -127,6 +131,22 @@ async function getAuthoritativeDoc(ref: ReturnType<typeof doc>) {
   } catch {
     return await getDoc(ref);
   }
+}
+
+function buildFirestoreUpdateObject(
+  raw: Record<string, unknown>,
+  canonical: Record<string, unknown>,
+  options: {
+    preserveServerSubmittedAt: boolean;
+    preserveServerApprovedAt: boolean;
+  }
+): Record<string, unknown> {
+  const { fieldsToSet, keysToDelete } = buildUpdatePatchSpec(raw, canonical, options);
+  const patch: Record<string, unknown> = { ...fieldsToSet };
+  for (const key of keysToDelete) {
+    patch[key] = deleteField();
+  }
+  return patch;
 }
 
 function toIsoString(val: unknown): string {
@@ -937,7 +957,7 @@ export async function submitPublicProperty(
         : 'Direct owner / zero brokerage listing.',
     facilities: input.facilities.slice(0, 15),
     images: photoRefs,
-    videos: videoRefs,
+    ...(videoRefs.length > 0 ? { videos: videoRefs } : {}),
     submitterName: input.name.trim().slice(0, 100),
     submitterMobile: mobile,
     submitterWhatsapp: whatsapp,
@@ -1169,19 +1189,23 @@ async function createAdminAuditNotification(
 
 /**
  * Sole Admin: Approve, Reject, Mark as Rented, or Mark as Available.
- * Automatically publishes/updates/removes from `public_properties` and flips photo privacy!
+ * Atomically updates `property_submissions/{docId}` (sending ONLY the allowed status fields)
+ * and publishes/updates/removes `public_properties/{propertyCode}` in a single Firestore writeBatch,
+ * then updates media visibility and logs an audit notification.
  */
 export async function adminUpdateSubmissionStatus(
   propertyCode: string,
   nextStatus: WorkflowStatus,
-  rejectionReason?: string
+  rejectionReason?: string,
+  submissionDocId?: string
 ): Promise<void> {
-  const subRef = doc(db, SUBMISSIONS_COLLECTION, propertyCode);
+  const targetSubId = (submissionDocId || propertyCode).trim();
+  const subRef = doc(db, SUBMISSIONS_COLLECTION, targetSubId);
   let snap;
   try {
     snap = await getAuthoritativeDoc(subRef);
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `${SUBMISSIONS_COLLECTION}/${propertyCode}`);
+    handleFirestoreError(error, OperationType.GET, `${SUBMISSIONS_COLLECTION}/${targetSubId}`);
   }
 
   if (!snap.exists()) {
@@ -1192,67 +1216,69 @@ export async function adminUpdateSubmissionStatus(
   const images = Array.isArray(raw.images) ? raw.images.map(String) : [];
   const videos = Array.isArray(raw.videos) ? raw.videos.map(String) : [];
 
-  const submittedAtValue = extractValidTimestamp(raw.submittedAt) ?? serverTimestamp();
   const existingApprovedAt = extractValidTimestamp(raw.approvedAt);
-  const approvedAtValue =
-    nextStatus === 'Available'
-      ? existingApprovedAt ?? serverTimestamp()
-      : existingApprovedAt;
+  const shouldSetNewApprovedAt = nextStatus === 'Available' && !existingApprovedAt;
 
-  const updatedSubData = buildCanonicalSubmissionPayload(
-    propertyCode,
-    raw,
-    {
-      workflowStatus: nextStatus,
-      rejectionReason:
-        nextStatus === 'Rejected' && rejectionReason?.trim()
-          ? rejectionReason.trim().slice(0, 500)
-          : null,
-    },
-    {
-      submittedAt: submittedAtValue,
-      approvedAt: approvedAtValue,
-      updatedAt: serverTimestamp(),
-    }
-  );
-
-  try {
-    await setDoc(subRef, updatedSubData);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${SUBMISSIONS_COLLECTION}/${propertyCode}`);
-  }
+  const statusPatch = buildSubmissionStatusPatch(nextStatus, {
+    rejectionReason,
+    setApprovedAt: shouldSetNewApprovedAt,
+    approvedAtValue: serverTimestamp(),
+    updatedAtValue: serverTimestamp(),
+  });
 
   const pubRef = doc(db, PUBLIC_COLLECTION, propertyCode);
-  if (nextStatus === 'Available' || nextStatus === 'Rented') {
-    let existingPublicSubmittedAt: unknown = undefined;
-    try {
-      const existingPubSnap = await getAuthoritativeDoc(pubRef);
-      if (existingPubSnap.exists()) {
-        existingPublicSubmittedAt = existingPubSnap.data()?.submittedAt;
-      }
-    } catch {
-      // Proceed with submission submittedAt if public doc lookup fails
+  let existingPubRaw: Record<string, unknown> | null = null;
+  try {
+    const existingPubSnap = await getAuthoritativeDoc(pubRef);
+    if (existingPubSnap.exists()) {
+      existingPubRaw = existingPubSnap.data() as Record<string, unknown>;
     }
+  } catch {
+    // If lookup fails on a non-existent public doc, treat as not yet published
+  }
 
-    const publicPayload = buildPublicDocPayloadFromRaw(
-      propertyCode,
-      updatedSubData,
-      nextStatus,
-      existingPublicSubmittedAt
-    );
-    try {
-      await setDoc(pubRef, publicPayload);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `${PUBLIC_COLLECTION}/${propertyCode}`);
+  const batch = writeBatch(db);
+  batch.update(subRef, statusPatch);
+
+  if (nextStatus === 'Available' || nextStatus === 'Rented') {
+    if (existingPubRaw) {
+      const pubStatusPatch = buildPublicPropertyStatusPatch(nextStatus, {
+        rawAvailableFrom: raw.availableFrom ?? existingPubRaw.availableFrom,
+        setApprovedAt: !(existingPubRaw.approvedAt instanceof Timestamp),
+        approvedAtValue: existingApprovedAt ?? serverTimestamp(),
+        updatedAtValue: serverTimestamp(),
+      });
+      batch.update(pubRef, pubStatusPatch);
+    } else {
+      const publicPayload = buildPublicDocPayloadFromRaw(
+        propertyCode,
+        {
+          ...raw,
+          workflowStatus: nextStatus,
+          approvedAt: existingApprovedAt ?? serverTimestamp(),
+        },
+        nextStatus
+      );
+      batch.set(pubRef, publicPayload);
     }
+  } else if (existingPubRaw) {
+    batch.delete(pubRef);
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `${SUBMISSIONS_COLLECTION}/${targetSubId}`
+    );
+  }
+
+  if (nextStatus === 'Available' || nextStatus === 'Rented') {
     await setPhotosPublicFlag(images, true);
     await setVideosPublicFlag(videos, true);
   } else {
-    try {
-      await deleteDoc(pubRef);
-    } catch {
-      // Public doc may not exist if never approved
-    }
     await setPhotosPublicFlag(images, false);
     await setVideosPublicFlag(videos, false);
   }
@@ -1324,8 +1350,10 @@ export async function adminEditSubmission(
         : raw.floorInfo ?? null;
 
   const trimmedDesc = edits.fullDescription.trim();
-  const submittedAtValue = extractValidTimestamp(raw.submittedAt) ?? serverTimestamp();
-  const approvedAtValue = extractValidTimestamp(raw.approvedAt);
+  const existingSubmittedAt = extractValidTimestamp(raw.submittedAt);
+  const existingApprovedAt = extractValidTimestamp(raw.approvedAt);
+  const submittedAtValue = existingSubmittedAt ?? serverTimestamp();
+  const approvedAtValue = existingApprovedAt;
 
   const updatedSubData = buildCanonicalSubmissionPayload(
     propertyCode,
@@ -1367,8 +1395,14 @@ export async function adminEditSubmission(
     }
   );
 
+  const subUpdatePatch = buildFirestoreUpdateObject(raw, updatedSubData, {
+    preserveServerSubmittedAt: raw.submittedAt instanceof Timestamp,
+    preserveServerApprovedAt:
+      raw.approvedAt instanceof Timestamp || raw.approvedAt === null,
+  });
+
   try {
-    await setDoc(subRef, updatedSubData);
+    await updateDoc(subRef, subUpdatePatch);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `${SUBMISSIONS_COLLECTION}/${propertyCode}`);
   }
@@ -1377,24 +1411,32 @@ export async function adminEditSubmission(
   const status = String(updatedSubData.workflowStatus || 'Pending');
   if (status === 'Available' || status === 'Rented') {
     const pubRef = doc(db, PUBLIC_COLLECTION, propertyCode);
-    let existingPublicSubmittedAt: unknown = undefined;
+    let existingPubRaw: Record<string, unknown> | null = null;
     try {
       const existingPubSnap = await getAuthoritativeDoc(pubRef);
       if (existingPubSnap.exists()) {
-        existingPublicSubmittedAt = existingPubSnap.data()?.submittedAt;
+        existingPubRaw = existingPubSnap.data() as Record<string, unknown>;
       }
     } catch {
-      // Proceed with submission submittedAt
+      // Proceed with create if lookup fails
     }
 
     const publicPayload = buildPublicDocPayloadFromRaw(
       propertyCode,
       updatedSubData,
       status as 'Available' | 'Rented',
-      existingPublicSubmittedAt
+      existingPubRaw?.submittedAt
     );
     try {
-      await setDoc(pubRef, publicPayload);
+      if (existingPubRaw) {
+        const pubPatch = buildFirestoreUpdateObject(existingPubRaw, publicPayload, {
+          preserveServerSubmittedAt: existingPubRaw.submittedAt instanceof Timestamp,
+          preserveServerApprovedAt: existingPubRaw.approvedAt instanceof Timestamp,
+        });
+        await updateDoc(pubRef, pubPatch);
+      } else {
+        await setDoc(pubRef, publicPayload);
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `${PUBLIC_COLLECTION}/${propertyCode}`);
     }
@@ -1711,7 +1753,7 @@ export async function adminCreatePropertyFromAiDraft(
         : 'Direct owner / zero brokerage listing.',
     facilities,
     images: photoRefs,
-    videos: videoRefs,
+    ...(videoRefs.length > 0 ? { videos: videoRefs } : {}),
     submitterRole: draft.submitterRole,
     workflowStatus: publishMode as WorkflowStatus,
     submittedAt: serverTimestamp(),

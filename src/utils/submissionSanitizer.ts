@@ -138,7 +138,9 @@ export function buildCanonicalSubmissionPayload(
 
   const locality = cleanRequiredString(merged.locality, 2, 180, 'Pune');
   const inferred = inferAreaMeta(`${String(merged.subLocality ?? '')} ${locality}`);
-  const subLocality = cleanRequiredString(merged.subLocality, 2, 140, inferred.label);
+  const fallbackSubLocality =
+    Array.from(String(inferred.label ?? '').trim()).length >= 2 ? inferred.label : 'Pune';
+  const subLocality = cleanRequiredString(merged.subLocality, 2, 140, fallbackSubLocality);
   const localitySlug = sanitizeSlug(merged.localitySlug, inferred.slug);
 
   const title = cleanRequiredString(
@@ -171,6 +173,11 @@ export function buildCanonicalSubmissionPayload(
   const submitterName = cleanRequiredString(merged.submitterName, 2, 100, 'WithBroker Team');
   const submitterMobile = sanitizeIndianPhone10(merged.submitterMobile);
   const submitterWhatsapp = sanitizeIndianPhone10(merged.submitterWhatsapp, submitterMobile);
+
+  const sanitizedVideos = sanitizeStringArray(merged.videos, 4, 480);
+  const includeVideosField =
+    sanitizedVideos.length > 0 ||
+    (Array.isArray(raw.videos) && raw.videos.length > 0);
 
   return {
     propertyCode: code,
@@ -218,7 +225,7 @@ export function buildCanonicalSubmissionPayload(
     additionalNotes,
     facilities: sanitizeStringArray(merged.facilities, 15, 180),
     images: sanitizeStringArray(merged.images, 15, 480),
-    videos: sanitizeStringArray(merged.videos, 4, 480),
+    ...(includeVideosField ? { videos: sanitizedVideos } : {}),
     submitterName,
     submitterMobile,
     submitterWhatsapp,
@@ -270,3 +277,104 @@ export function buildCanonicalPublicPropertyPayload(
     workflowStatus: status,
   };
 }
+
+export interface UpdatePatchSpec {
+  fieldsToSet: Record<string, unknown>;
+  keysToDelete: string[];
+}
+
+/**
+ * Computes an exact `updateDoc` patch from an existing Firestore doc (`raw`) and a
+ * canonical target document (`canonical`), omitting already-valid immutable server
+ * fields (`submittedAt`, `propertyCode`, and optionally `approvedAt`) so they stay
+ * untouched on the server without client-side Timestamp round-tripping, while listing
+ * any legacy/unknown keys to remove via `deleteField()`.
+ */
+export function buildUpdatePatchSpec(
+  raw: Record<string, unknown>,
+  canonical: Record<string, unknown>,
+  options: {
+    preserveServerSubmittedAt: boolean;
+    preserveServerApprovedAt: boolean;
+  }
+): UpdatePatchSpec {
+  const fieldsToSet: Record<string, unknown> = { ...canonical };
+
+  if (options.preserveServerSubmittedAt) {
+    delete fieldsToSet.submittedAt;
+  }
+  if (options.preserveServerApprovedAt) {
+    delete fieldsToSet.approvedAt;
+  }
+  if (
+    typeof raw.propertyCode === 'string' &&
+    /^WB-[0-9]{4,8}$/.test(raw.propertyCode) &&
+    raw.propertyCode === canonical.propertyCode
+  ) {
+    delete fieldsToSet.propertyCode;
+  }
+
+  const keysToDelete: string[] = [];
+  for (const key of Object.keys(raw)) {
+    if (!(key in canonical)) {
+      keysToDelete.push(key);
+    }
+  }
+
+  return { fieldsToSet, keysToDelete };
+}
+
+/**
+ * Builds the minimal, rules-conformant field patch for admin workflow status transitions
+ * (`Pending` -> `Available` / `Rejected` / `Rented`) on `property_submissions/{id}`.
+ * Sends ONLY the 3–4 workflow fields allowed by the status-transition rule so existing
+ * fields and server timestamps remain completely untouched.
+ */
+export function buildSubmissionStatusPatch(
+  nextStatus: WorkflowStatus,
+  options: {
+    rejectionReason?: string;
+    setApprovedAt?: boolean;
+    approvedAtValue?: unknown;
+    updatedAtValue: unknown;
+  }
+): Record<string, unknown> {
+  const safeStatus = pickEnum(nextStatus, VALID_WORKFLOW_STATUSES, 'Pending');
+  const trimmedReason =
+    safeStatus === 'Rejected' ? cleanOptionalString(options.rejectionReason, 500) : null;
+
+  return {
+    workflowStatus: safeStatus,
+    rejectionReason: trimmedReason,
+    ...(options.setApprovedAt ? { approvedAt: options.approvedAtValue } : {}),
+    updatedAt: options.updatedAtValue,
+  };
+}
+
+/**
+ * Builds the minimal status-transition patch for an already-published `public_properties/{id}` doc.
+ */
+export function buildPublicPropertyStatusPatch(
+  nextStatus: 'Available' | 'Rented',
+  options: {
+    rawAvailableFrom?: unknown;
+    setApprovedAt?: boolean;
+    approvedAtValue?: unknown;
+    updatedAtValue: unknown;
+  }
+): Record<string, unknown> {
+  const isRented = nextStatus === 'Rented';
+  const baseAvailableFrom = cleanRequiredString(options.rawAvailableFrom, 0, 60, 'Immediate');
+  const restoredAvailableFrom =
+    baseAvailableFrom === 'Rented Out' || !baseAvailableFrom ? 'Immediate' : baseAvailableFrom;
+
+  return {
+    workflowStatus: nextStatus,
+    availabilityLabel: isRented ? 'Rented Out' : 'Available',
+    availableFrom: isRented ? 'Rented Out' : restoredAvailableFrom,
+    ...(options.setApprovedAt ? { approvedAt: options.approvedAtValue } : {}),
+    updatedAt: options.updatedAtValue,
+  };
+}
+
+

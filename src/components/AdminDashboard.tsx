@@ -165,6 +165,28 @@ function formatDateTime(iso: string): string {
   }
 }
 
+function formatAdminError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw) as {
+      error?: string;
+      operationType?: string;
+      path?: string;
+    };
+    if (parsed && typeof parsed.error === 'string') {
+      const target = parsed.path ? ` (${parsed.operationType || 'write'} on ${parsed.path})` : '';
+      if (parsed.error.toLowerCase().includes('permission')) {
+        return `Firestore permission denied${target}. Make sure you are signed in with an authorized admin email and that the latest Firestore rules are deployed.`;
+      }
+      return `${parsed.error}${target}`;
+    }
+  } catch {
+    // Plain error message
+  }
+  return raw;
+}
+
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onBackToWebsite,
   onDataChanged,
@@ -310,8 +332,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setActionBusyId(property.dbId);
     setErrorBanner(null);
     try {
-      await adminUpdateSubmissionStatus(property.propertyCode, nextStatus, reason);
+      await adminUpdateSubmissionStatus(
+        property.propertyCode,
+        nextStatus,
+        reason,
+        property.id || property.propertyCode
+      );
 
+      setRejectTarget(null);
+      setRejectionReason('');
+      await fetchAdminData();
+      onDataChanged();
       showToast(
         nextStatus === 'Available'
           ? `${property.propertyCode} is now live on the website.`
@@ -319,12 +350,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             ? `${property.propertyCode} rejected and hidden.`
             : `${property.propertyCode} marked as ${nextStatus}.`
       );
-      setRejectTarget(null);
-      setRejectionReason('');
-      await fetchAdminData();
-      onDataChanged();
     } catch (err: unknown) {
-      setErrorBanner((err as Error)?.message || 'Action failed.');
+      setErrorBanner(
+        formatAdminError(
+          err,
+          `Could not update ${property.propertyCode}. Its status remains ${property.workflowStatus}.`
+        )
+      );
     } finally {
       setActionBusyId(null);
     }
@@ -342,7 +374,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       await fetchAdminData();
       onDataChanged();
     } catch (err: unknown) {
-      setErrorBanner((err as Error)?.message || 'Delete failed.');
+      setErrorBanner(formatAdminError(err, 'Delete failed.'));
     } finally {
       setActionBusyId(null);
     }
@@ -405,7 +437,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       await fetchAdminData();
       onDataChanged();
     } catch (err: unknown) {
-      setErrorBanner((err as Error)?.message || 'Update failed.');
+      setErrorBanner(formatAdminError(err, 'Update failed.'));
     } finally {
       setActionBusyId(null);
     }

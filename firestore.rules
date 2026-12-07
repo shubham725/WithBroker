@@ -504,16 +504,33 @@ service cloud.firestore {
     // ---------------------------------------------------------
     match /public_properties/{propertyId} {
       allow get: if isValidId(propertyId)
-        && existing().workflowStatus in ['Available', 'Rented'];
+        && (
+          isSoleAdmin()
+          || (resource != null && existing().workflowStatus in ['Available', 'Rented'])
+        );
       allow list: if existing().workflowStatus in ['Available', 'Rented'];
       allow create: if isSoleAdmin()
         && isValidId(propertyId)
         && isValidPublicProperty(incoming());
       allow update: if isSoleAdmin()
         && isValidId(propertyId)
-        && isValidPublicProperty(incoming())
-        && (!('propertyCode' in existing()) || existing().propertyCode == null || incoming().propertyCode == existing().propertyCode)
-        && (!('submittedAt' in existing()) || existing().submittedAt == null || !(existing().submittedAt is timestamp) || incoming().submittedAt == existing().submittedAt);
+        && (
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'workflowStatus', 'availabilityLabel', 'availableFrom', 'approvedAt', 'updatedAt'
+            ])
+            && incoming().workflowStatus in ['Available', 'Rented']
+            && incoming().availabilityLabel in ['Available', 'Rented Out']
+            && incoming().availableFrom is string && incoming().availableFrom.size() <= 60
+            && (!('approvedAt' in incoming()) || incoming().approvedAt == null || incoming().approvedAt is timestamp)
+            && incoming().updatedAt is timestamp
+          )
+          || (
+            isValidPublicProperty(incoming())
+            && (!('propertyCode' in existing()) || existing().propertyCode == null || !(existing().propertyCode is string) || !existing().propertyCode.matches('^WB-[0-9]{4,8}$') || incoming().propertyCode == existing().propertyCode)
+            && (!('submittedAt' in existing()) || existing().submittedAt == null || !(existing().submittedAt is timestamp) || incoming().submittedAt == existing().submittedAt)
+          )
+        );
       allow delete: if isSoleAdmin() && isValidId(propertyId);
     }
 
@@ -538,9 +555,22 @@ service cloud.firestore {
         );
       allow update: if isSoleAdmin()
         && isValidId(submissionId)
-        && isValidSubmission(incoming())
-        && (!('propertyCode' in existing()) || existing().propertyCode == null || incoming().propertyCode == existing().propertyCode)
-        && (!('submittedAt' in existing()) || existing().submittedAt == null || !(existing().submittedAt is timestamp) || incoming().submittedAt == existing().submittedAt);
+        && (
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'workflowStatus', 'rejectionReason', 'approvedAt', 'updatedAt'
+            ])
+            && incoming().workflowStatus in ['Pending', 'Available', 'Rejected', 'Rented']
+            && isOptString(incoming(), 'rejectionReason', 500)
+            && (!('approvedAt' in incoming()) || incoming().approvedAt == null || incoming().approvedAt is timestamp)
+            && incoming().updatedAt is timestamp
+          )
+          || (
+            isValidSubmission(incoming())
+            && (!('propertyCode' in existing()) || existing().propertyCode == null || !(existing().propertyCode is string) || !existing().propertyCode.matches('^WB-[0-9]{4,8}$') || incoming().propertyCode == existing().propertyCode)
+            && (!('submittedAt' in existing()) || existing().submittedAt == null || !(existing().submittedAt is timestamp) || incoming().submittedAt == existing().submittedAt)
+          )
+        );
       allow delete: if isSoleAdmin() && isValidId(submissionId);
     }
 
