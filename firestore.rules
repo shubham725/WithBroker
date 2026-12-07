@@ -512,8 +512,8 @@ service cloud.firestore {
       allow update: if isSoleAdmin()
         && isValidId(propertyId)
         && isValidPublicProperty(incoming())
-        && incoming().propertyCode == existing().propertyCode
-        && (!('submittedAt' in existing()) || existing().submittedAt == null || incoming().submittedAt == existing().submittedAt);
+        && (!('propertyCode' in existing()) || existing().propertyCode == null || incoming().propertyCode == existing().propertyCode)
+        && (!('submittedAt' in existing()) || existing().submittedAt == null || !(existing().submittedAt is timestamp) || incoming().submittedAt == existing().submittedAt);
       allow delete: if isSoleAdmin() && isValidId(propertyId);
     }
 
@@ -539,8 +539,8 @@ service cloud.firestore {
       allow update: if isSoleAdmin()
         && isValidId(submissionId)
         && isValidSubmission(incoming())
-        && incoming().propertyCode == existing().propertyCode
-        && (!('submittedAt' in existing()) || existing().submittedAt == null || incoming().submittedAt == existing().submittedAt);
+        && (!('propertyCode' in existing()) || existing().propertyCode == null || incoming().propertyCode == existing().propertyCode)
+        && (!('submittedAt' in existing()) || existing().submittedAt == null || !(existing().submittedAt is timestamp) || incoming().submittedAt == existing().submittedAt);
       allow delete: if isSoleAdmin() && isValidId(submissionId);
     }
 

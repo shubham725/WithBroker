@@ -41,16 +41,16 @@ function cleanRequiredString(
   fallback: string
 ): string {
   const s = typeof val === 'string' ? val.trim() : String(val ?? '').trim();
-  const sliced = s.slice(0, maxLen);
-  if (sliced.length >= minLen) return sliced;
-  return fallback.slice(0, maxLen);
+  const sliced = Array.from(s).slice(0, maxLen).join('');
+  if (Array.from(sliced).length >= minLen) return sliced;
+  return Array.from(fallback).slice(0, maxLen).join('');
 }
 
 function cleanOptionalString(val: unknown, maxLen: number): string | null {
   if (val === null || val === undefined) return null;
   const s = String(val).trim();
   if (!s) return null;
-  return s.slice(0, maxLen);
+  return Array.from(s).slice(0, maxLen).join('');
 }
 
 function cleanOptionalNumber(val: unknown, min: number, max: number): number | null {
@@ -100,7 +100,7 @@ function sanitizeSlug(rawSlug: unknown, fallbackSlug: string): string {
 function sanitizeStringArray(val: unknown, maxItems: number, maxItemLen: number): string[] {
   if (!Array.isArray(val)) return [];
   return val
-    .map((item) => String(item ?? '').trim().slice(0, maxItemLen))
+    .map((item) => Array.from(String(item ?? '').trim()).slice(0, maxItemLen).join(''))
     .filter((item) => item.length > 0)
     .slice(0, maxItems);
 }
@@ -129,7 +129,8 @@ export function buildCanonicalSubmissionPayload(
 ): Record<string, unknown> {
   const merged: Record<string, unknown> = { ...raw, ...overrides };
 
-  const code = cleanRequiredString(merged.propertyCode || propertyCode, 4, 24, propertyCode);
+  const rawCode = cleanRequiredString(merged.propertyCode || propertyCode, 4, 24, propertyCode);
+  const code = /^WB-[0-9]{4,8}$/.test(rawCode) ? rawCode : propertyCode;
   const propertyType = pickEnum(merged.propertyType, VALID_PROPERTY_TYPES, '1BHK');
   const furnishing = pickEnum(merged.furnishing, VALID_FURNISHING, 'Unfurnished');
   const submitterRole = pickEnum(merged.submitterRole, VALID_SUBMITTER_ROLES, 'Owner');

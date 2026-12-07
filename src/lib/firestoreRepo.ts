@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   onSnapshot,
   query,
@@ -101,9 +102,37 @@ function generateDocId(prefix: string): string {
   return `${prefix}-${Date.now()}-${randomPart}`;
 }
 
-function toIsoString(val: unknown): string {
+function extractValidTimestamp(val: unknown): Timestamp | null {
   if (val instanceof Timestamp) {
-    return val.toDate().toISOString();
+    return val;
+  }
+  if (
+    typeof val === 'object' &&
+    val !== null &&
+    typeof (val as { seconds?: unknown }).seconds === 'number' &&
+    typeof (val as { nanoseconds?: unknown }).nanoseconds === 'number'
+  ) {
+    const secs = (val as { seconds: number }).seconds;
+    const nanos = (val as { nanoseconds: number }).nanoseconds;
+    if (Number.isFinite(secs) && Number.isFinite(nanos)) {
+      return new Timestamp(secs, nanos);
+    }
+  }
+  return null;
+}
+
+async function getAuthoritativeDoc(ref: ReturnType<typeof doc>) {
+  try {
+    return await getDocFromServer(ref);
+  } catch {
+    return await getDoc(ref);
+  }
+}
+
+function toIsoString(val: unknown): string {
+  const ts = extractValidTimestamp(val);
+  if (ts) {
+    return ts.toDate().toISOString();
   }
   if (typeof val === 'string' && val.length > 0) {
     return val;
@@ -112,8 +141,9 @@ function toIsoString(val: unknown): string {
 }
 
 function toOptionalIsoString(val: unknown): string | null {
-  if (val instanceof Timestamp) {
-    return val.toDate().toISOString();
+  const ts = extractValidTimestamp(val);
+  if (ts) {
+    return ts.toDate().toISOString();
   }
   if (typeof val === 'string' && val.length > 0) {
     return val;
@@ -1092,13 +1122,10 @@ function buildPublicDocPayloadFromRaw(
   existingPublicSubmittedAt?: unknown
 ): Record<string, unknown> {
   const submittedAt =
-    existingPublicSubmittedAt instanceof Timestamp
-      ? existingPublicSubmittedAt
-      : raw.submittedAt instanceof Timestamp
-        ? raw.submittedAt
-        : serverTimestamp();
-  const approvedAt =
-    raw.approvedAt instanceof Timestamp ? raw.approvedAt : serverTimestamp();
+    extractValidTimestamp(existingPublicSubmittedAt) ??
+    extractValidTimestamp(raw.submittedAt) ??
+    serverTimestamp();
+  const approvedAt = extractValidTimestamp(raw.approvedAt) ?? serverTimestamp();
 
   return buildCanonicalPublicPropertyPayload(propertyCode, raw, status, {
     submittedAt,
@@ -1152,7 +1179,7 @@ export async function adminUpdateSubmissionStatus(
   const subRef = doc(db, SUBMISSIONS_COLLECTION, propertyCode);
   let snap;
   try {
-    snap = await getDoc(subRef);
+    snap = await getAuthoritativeDoc(subRef);
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, `${SUBMISSIONS_COLLECTION}/${propertyCode}`);
   }
@@ -1165,16 +1192,12 @@ export async function adminUpdateSubmissionStatus(
   const images = Array.isArray(raw.images) ? raw.images.map(String) : [];
   const videos = Array.isArray(raw.videos) ? raw.videos.map(String) : [];
 
-  const submittedAtValue =
-    raw.submittedAt instanceof Timestamp ? raw.submittedAt : serverTimestamp();
+  const submittedAtValue = extractValidTimestamp(raw.submittedAt) ?? serverTimestamp();
+  const existingApprovedAt = extractValidTimestamp(raw.approvedAt);
   const approvedAtValue =
     nextStatus === 'Available'
-      ? raw.approvedAt instanceof Timestamp
-        ? raw.approvedAt
-        : serverTimestamp()
-      : raw.approvedAt instanceof Timestamp
-        ? raw.approvedAt
-        : null;
+      ? existingApprovedAt ?? serverTimestamp()
+      : existingApprovedAt;
 
   const updatedSubData = buildCanonicalSubmissionPayload(
     propertyCode,
@@ -1203,7 +1226,7 @@ export async function adminUpdateSubmissionStatus(
   if (nextStatus === 'Available' || nextStatus === 'Rented') {
     let existingPublicSubmittedAt: unknown = undefined;
     try {
-      const existingPubSnap = await getDoc(pubRef);
+      const existingPubSnap = await getAuthoritativeDoc(pubRef);
       if (existingPubSnap.exists()) {
         existingPublicSubmittedAt = existingPubSnap.data()?.submittedAt;
       }
@@ -1282,7 +1305,7 @@ export async function adminEditSubmission(
   const subRef = doc(db, SUBMISSIONS_COLLECTION, propertyCode);
   let snap;
   try {
-    snap = await getDoc(subRef);
+    snap = await getAuthoritativeDoc(subRef);
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, `${SUBMISSIONS_COLLECTION}/${propertyCode}`);
   }
@@ -1301,10 +1324,8 @@ export async function adminEditSubmission(
         : raw.floorInfo ?? null;
 
   const trimmedDesc = edits.fullDescription.trim();
-  const submittedAtValue =
-    raw.submittedAt instanceof Timestamp ? raw.submittedAt : serverTimestamp();
-  const approvedAtValue =
-    raw.approvedAt instanceof Timestamp ? raw.approvedAt : null;
+  const submittedAtValue = extractValidTimestamp(raw.submittedAt) ?? serverTimestamp();
+  const approvedAtValue = extractValidTimestamp(raw.approvedAt);
 
   const updatedSubData = buildCanonicalSubmissionPayload(
     propertyCode,
@@ -1358,7 +1379,7 @@ export async function adminEditSubmission(
     const pubRef = doc(db, PUBLIC_COLLECTION, propertyCode);
     let existingPublicSubmittedAt: unknown = undefined;
     try {
-      const existingPubSnap = await getDoc(pubRef);
+      const existingPubSnap = await getAuthoritativeDoc(pubRef);
       if (existingPubSnap.exists()) {
         existingPublicSubmittedAt = existingPubSnap.data()?.submittedAt;
       }

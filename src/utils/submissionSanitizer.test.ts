@@ -119,3 +119,28 @@ test('sanitizeIndianPhone10 handles +91 prefixes and invalid inputs safely', () 
   assert.equal(sanitizeIndianPhone10('12345', '9876543210'), '9876543210');
   assert.equal(sanitizeIndianPhone10('', ''), '9834626078');
 });
+
+test('buildCanonicalSubmissionPayload repairs malformed propertyCode, emoji short strings, and videos list', () => {
+  const payload = buildCanonicalSubmissionPayload(
+    'WB-769490',
+    {
+      propertyCode: 'INVALID_CODE',
+      title: '🏠🏠', // 4 UTF-16 code units but only 2 Unicode chars (< 3)
+      fullDescription: '🏠🏠🏠🏠🏠', // 10 UTF-16 code units but only 5 Unicode chars (< 10)
+      videos: ['fbvideo://video-1', '', 'fbvideo://video-2', 'fbvideo://video-3', 'fbvideo://video-4', 'fbvideo://video-5'],
+    },
+    { workflowStatus: 'Available' },
+    { submittedAt: MOCK_TS, approvedAt: MOCK_TS, updatedAt: NOW_TS }
+  );
+
+  assert.equal(payload.propertyCode, 'WB-769490');
+  assert.ok(Array.from(String(payload.title)).length >= 3);
+  assert.ok(Array.from(String(payload.fullDescription)).length >= 10);
+  assert.deepEqual(payload.videos, [
+    'fbvideo://video-1',
+    'fbvideo://video-2',
+    'fbvideo://video-3',
+    'fbvideo://video-4',
+  ]);
+});
+
