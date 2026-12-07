@@ -11,6 +11,7 @@ import {
   Send,
   Trash2,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import { WHATSAPP_NUMBER_DISPLAY, WITHBROKER_LOGO_URL } from '../data/properties';
@@ -26,6 +27,12 @@ import {
   generateAutoPropertyDescription,
   validateSubmissionForm,
 } from '../utils/propertyLogic';
+import {
+  MAX_VIDEO_COUNT,
+  VIDEO_FILE_ACCEPT,
+  formatFileSize,
+  validateVideoFileMeta,
+} from '../utils/videoMedia';
 import { LocationPickerField } from './LocationPickerField';
 import { WhatsAppIcon } from './WhatsAppButton';
 
@@ -86,9 +93,15 @@ const INITIAL_FORM_STATE: PropertySubmissionInput = {
   description: '',
   facilities: ['24 Hours Water', 'Electricity'],
   photoNames: [],
+  videoNames: [],
 };
 
 interface SelectedPhotoItem {
+  file: File;
+  previewUrl: string;
+}
+
+interface SelectedVideoItem {
   file: File;
   previewUrl: string;
 }
@@ -97,6 +110,7 @@ interface SubmissionSuccess {
   propertyCode: string;
   submittedAt: string;
   photoCount: number;
+  videoCount: number;
   whatsAppUrl: string;
   submitterName: string;
 }
@@ -117,6 +131,7 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
   const [descriptionEdited, setDescriptionEdited] = useState(false);
   const [showMoreSpecs, setShowMoreSpecs] = useState(false);
   const [selectedPhotos, setSelectedPhotos] = useState<SelectedPhotoItem[]>([]);
+  const [selectedVideos, setSelectedVideos] = useState<SelectedVideoItem[]>([]);
   const [errors, setErrors] = useState<SubmissionValidationErrors>({});
   const [serverError, setServerError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -277,6 +292,66 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
     setErrors((prev) => ({ ...prev, photos: undefined }));
   };
 
+  const handleVideoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+
+    const incoming = Array.from(files);
+    const nextVideos: SelectedVideoItem[] = [...selectedVideos];
+    let videoErr: string | undefined;
+
+    for (const file of incoming) {
+      if (nextVideos.length >= MAX_VIDEO_COUNT) {
+        videoErr = `Maximum ${MAX_VIDEO_COUNT} videos allowed per property.`;
+        break;
+      }
+      const check = validateVideoFileMeta({
+        name: file.name,
+        type: file.type,
+        size: file.size,
+      });
+      if (!check.valid) {
+        videoErr = check.error;
+        continue;
+      }
+      const previewUrl = URL.createObjectURL(file);
+      previewUrlsRef.current.add(previewUrl);
+      nextVideos.push({ file, previewUrl });
+    }
+
+    setErrors((prev) => ({ ...prev, videos: videoErr }));
+    setSelectedVideos(nextVideos);
+    setForm((prev) => ({
+      ...prev,
+      videoNames: nextVideos.map((v) => v.file.name),
+    }));
+    e.target.value = '';
+  };
+
+  const removeVideo = (index: number) => {
+    setSelectedVideos((prev) => {
+      const target = prev[index];
+      if (target) {
+        URL.revokeObjectURL(target.previewUrl);
+        previewUrlsRef.current.delete(target.previewUrl);
+      }
+      const updated = prev.filter((_, idx) => idx !== index);
+      setForm((f) => ({ ...f, videoNames: updated.map((v) => v.file.name) }));
+      return updated;
+    });
+    setErrors((prev) => ({ ...prev, videos: undefined }));
+  };
+
+  const clearVideos = () => {
+    selectedVideos.forEach((item) => {
+      URL.revokeObjectURL(item.previewUrl);
+      previewUrlsRef.current.delete(item.previewUrl);
+    });
+    setSelectedVideos([]);
+    setForm((prev) => ({ ...prev, videoNames: [] }));
+    setErrors((prev) => ({ ...prev, videos: undefined }));
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setServerError(null);
@@ -314,13 +389,16 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
     setSubmittingStage(
       selectedPhotos.length > 0
         ? `Preparing ${selectedPhotos.length} photo${selectedPhotos.length === 1 ? '' : 's'}...`
-        : 'Saving property listing...'
+        : selectedVideos.length > 0
+          ? `Preparing ${selectedVideos.length} video${selectedVideos.length === 1 ? '' : 's'}...`
+          : 'Saving property listing...'
     );
     try {
       const result = await submitPublicProperty(
         normalizedInput,
         selectedPhotos.map((item) => item.file),
-        (stage) => setSubmittingStage(stage)
+        (stage) => setSubmittingStage(stage),
+        selectedVideos.map((item) => item.file)
       );
 
       const waUrl = buildPropertySubmissionWhatsAppUrl(normalizedInput, result.propertyCode);
@@ -328,6 +406,7 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
         propertyCode: result.propertyCode,
         submittedAt: result.submittedAt,
         photoCount: result.photoCount,
+        videoCount: result.videoCount,
         whatsAppUrl: waUrl,
         submitterName: normalizedInput.name.trim(),
       });
@@ -335,7 +414,7 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
       window.requestAnimationFrame(scrollModalToTop);
     } catch (err: unknown) {
       const msg = (err as Error)?.message || '';
-      if (msg.includes('Please wait') || msg.includes('Photo "')) {
+      if (msg.includes('Please wait') || msg.includes('Photo "') || msg.includes('Video "') || msg.includes('video')) {
         setServerError(msg);
       } else {
         setServerError(
@@ -351,6 +430,7 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
 
   const handleResetSubmission = () => {
     clearPhotos();
+    clearVideos();
     setForm(INITIAL_FORM_STATE);
     setSameAsMobile(true);
     setDescriptionEdited(false);
@@ -478,10 +558,20 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
                     Thank you! Your property has been submitted. Our WithBroker team will review it
                     shortly and publish it on the website.
                   </p>
-                  {successInfo.photoCount > 0 && (
+                  {(successInfo.photoCount > 0 || successInfo.videoCount > 0) && (
                     <p className="mt-1.5 text-xs font-medium text-[#5C5E6B]">
-                      Saved {successInfo.photoCount} property{' '}
-                      {successInfo.photoCount === 1 ? 'photo' : 'photos'} for review.
+                      Saved{' '}
+                      {[
+                        successInfo.photoCount > 0
+                          ? `${successInfo.photoCount} flat ${successInfo.photoCount === 1 ? 'photo' : 'photos'}`
+                          : '',
+                        successInfo.videoCount > 0
+                          ? `${successInfo.videoCount} flat ${successInfo.videoCount === 1 ? 'video' : 'videos'}`
+                          : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' and ')}{' '}
+                      for review.
                     </p>
                   )}
 
@@ -917,71 +1007,155 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
                   </div>
                 </div>
 
-                {/* Multi-Photo Upload */}
-                <div>
-                  <label htmlFor="sub-photos" className="block text-xs font-medium text-[#5C5E6B]">
-                    Flat Photos (Up to 8)
-                  </label>
-                  <div className="mt-1.5 rounded-xl border border-dashed border-[#090A14]/18 bg-[#FAFAFC] p-3.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2.5">
-                      <label
-                        htmlFor="sub-photos"
-                        className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl border border-[#090A14]/14 bg-white px-4 text-xs font-semibold text-[#090A14] transition-colors hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
-                      >
-                        <ImagePlus className="h-4 w-4 text-[#6B1CD4]" aria-hidden="true" />
-                        <span>Add Photos ({selectedPhotos.length}/8)</span>
-                      </label>
-                      <input
-                        id="sub-photos"
-                        type="file"
-                        accept="image/*"
-                        multiple
-                        onChange={handlePhotoChange}
-                        className="sr-only"
-                      />
-                      {selectedPhotos.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={clearPhotos}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-[#5C5E6B] hover:text-red-600"
+                {/* Flat Photos & Videos Upload */}
+                <div className="space-y-3.5">
+                  <div>
+                    <label htmlFor="sub-photos" className="block text-xs font-medium text-[#5C5E6B]">
+                      Flat Photos (Up to 8)
+                    </label>
+                    <div className="mt-1.5 rounded-xl border border-dashed border-[#090A14]/18 bg-[#FAFAFC] p-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <label
+                          htmlFor="sub-photos"
+                          className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl border border-[#090A14]/14 bg-white px-4 text-xs font-semibold text-[#090A14] transition-colors hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
                         >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Clear all</span>
-                        </button>
+                          <ImagePlus className="h-4 w-4 text-[#6B1CD4]" aria-hidden="true" />
+                          <span>Add Photos ({selectedPhotos.length}/8)</span>
+                        </label>
+                        <input
+                          id="sub-photos"
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          onChange={handlePhotoChange}
+                          className="sr-only"
+                        />
+                        {selectedPhotos.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={clearPhotos}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-[#5C5E6B] hover:text-red-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Clear all</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {errors.photos && (
+                        <p role="alert" className="mt-2 text-xs font-medium text-red-600">
+                          {errors.photos}
+                        </p>
+                      )}
+
+                      {selectedPhotos.length > 0 && (
+                        <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-4">
+                          {selectedPhotos.map((item, idx) => (
+                            <div
+                              key={`${item.previewUrl}`}
+                              className="group relative aspect-[4/3] overflow-hidden rounded-xl border border-[#090A14]/10 bg-white"
+                            >
+                              <img
+                                src={item.previewUrl}
+                                alt={`Upload preview ${idx + 1}`}
+                                decoding="async"
+                                className="h-full w-full object-cover"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => removePhoto(idx)}
+                                aria-label={`Remove photo ${idx + 1}`}
+                                className="absolute top-1 right-1 inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#090A14]/75 text-white hover:bg-red-600"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
                       )}
                     </div>
+                  </div>
 
-                    {errors.photos && (
-                      <p role="alert" className="mt-2 text-xs font-medium text-red-600">
-                        {errors.photos}
-                      </p>
-                    )}
-
-                    {selectedPhotos.length > 0 && (
-                      <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-4">
-                        {selectedPhotos.map((item, idx) => (
-                          <div
-                            key={`${item.previewUrl}`}
-                            className="group relative aspect-[4/3] overflow-hidden rounded-xl border border-[#090A14]/10 bg-white"
+                  <div>
+                    <label htmlFor="sub-videos" className="block text-xs font-medium text-[#5C5E6B]">
+                      Flat Tour Videos (Optional · Up to {MAX_VIDEO_COUNT} · MP4/WebM/MOV · Max 8 MB each)
+                    </label>
+                    <div className="mt-1.5 rounded-xl border border-dashed border-[#090A14]/18 bg-[#FAFAFC] p-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <label
+                          htmlFor="sub-videos"
+                          className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl border border-[#090A14]/14 bg-white px-4 text-xs font-semibold text-[#090A14] transition-colors hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
+                        >
+                          <Video className="h-4 w-4 text-[#6B1CD4]" aria-hidden="true" />
+                          <span>
+                            Add Videos ({selectedVideos.length}/{MAX_VIDEO_COUNT})
+                          </span>
+                        </label>
+                        <input
+                          id="sub-videos"
+                          type="file"
+                          accept={VIDEO_FILE_ACCEPT}
+                          multiple
+                          onChange={handleVideoChange}
+                          className="sr-only"
+                        />
+                        {selectedVideos.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={clearVideos}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-[#5C5E6B] hover:text-red-600"
                           >
-                            <img
-                              src={item.previewUrl}
-                              alt={`Upload preview ${idx + 1}`}
-                              decoding="async"
-                              className="h-full w-full object-cover"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => removePhoto(idx)}
-                              aria-label={`Remove photo ${idx + 1}`}
-                              className="absolute top-1 right-1 inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#090A14]/75 text-white hover:bg-red-600"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        ))}
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Clear videos</span>
+                          </button>
+                        )}
                       </div>
-                    )}
+
+                      {errors.videos && (
+                        <p role="alert" className="mt-2 text-xs font-medium text-red-600">
+                          {errors.videos}
+                        </p>
+                      )}
+
+                      {selectedVideos.length > 0 && (
+                        <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                          {selectedVideos.map((item, idx) => (
+                            <div
+                              key={item.previewUrl}
+                              data-testid={`selected-video-preview-${idx}`}
+                              className="overflow-hidden rounded-xl border border-[#090A14]/10 bg-white"
+                            >
+                              <div className="relative aspect-video bg-[#140A29]">
+                                <video
+                                  src={item.previewUrl}
+                                  controls
+                                  playsInline
+                                  muted
+                                  preload="metadata"
+                                  className="h-full w-full object-contain"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => removeVideo(idx)}
+                                  aria-label={`Remove video ${idx + 1}`}
+                                  className="absolute top-1.5 right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#090A14]/80 text-white hover:bg-red-600"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] text-[#5C5E6B]">
+                                <span className="truncate font-medium text-[#090A14]">
+                                  {item.file.name}
+                                </span>
+                                <span className="shrink-0 tabular-nums">
+                                  {formatFileSize(item.file.size)}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>

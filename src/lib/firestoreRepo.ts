@@ -35,6 +35,20 @@ import {
   buildCanonicalPublicPropertyPayload,
   buildCanonicalSubmissionPayload,
 } from '../utils/submissionSanitizer';
+import {
+  MAX_VIDEO_CHUNKS,
+  MAX_VIDEO_COUNT,
+  VIDEO_CHUNK_BASE64_SIZE,
+  VIDEO_PREFIX,
+  base64ToUint8Array,
+  extractVideoId,
+  isFirestoreVideoRef,
+  reassembleBase64Chunks,
+  sanitizeVideoFilename,
+  splitBase64IntoChunks,
+  uint8ArrayToBase64,
+  validateVideoFileMeta,
+} from '../utils/videoMedia';
 import type { AiExtractedPropertyDraft } from '../types/aiPropertyChat';
 import { OperationType, db, handleFirestoreError } from './firebase';
 
@@ -43,12 +57,26 @@ export { buildDynamicLocalities, inferAreaMeta };
 const PUBLIC_COLLECTION = 'public_properties';
 const SUBMISSIONS_COLLECTION = 'property_submissions';
 const PHOTOS_COLLECTION = 'property_photos';
+const VIDEOS_COLLECTION = 'property_videos';
 const NOTIFICATIONS_COLLECTION = 'admin_notifications';
 const META_COLLECTION = 'app_meta';
 const CATALOG_META_DOC = 'catalog';
 
 const PHOTO_PREFIX = 'fbphoto://';
 const photoDataUrlCache = new Map<string, string>();
+
+export interface PropertyVideoMetadata {
+  videoId: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  chunkCount: number;
+  durationSeconds: number | null;
+  posterDataUrl: string | null;
+}
+
+const videoMetaCache = new Map<string, PropertyVideoMetadata>();
+const videoBlobUrlCache = new Map<string, string>();
 const SPAM_COOLDOWN_KEY = 'withbroker-last-submit-ts';
 
 function normalizePhone10(raw: string): string {
@@ -156,6 +184,9 @@ function mapDocToPublicProperty(
       : [],
     images: Array.isArray(data.images)
       ? data.images.map((img) => String(img)).slice(0, 15)
+      : [],
+    videos: Array.isArray(data.videos)
+      ? data.videos.map((v) => String(v)).slice(0, 4)
       : [],
   };
 }
@@ -311,6 +342,333 @@ export async function resolveFirestorePhotoUrl(rawUrl: string): Promise<string> 
   }
 }
 
+/**
+ * Extracts a lightweight JPEG poster thumbnail and duration from a local video file.
+ * Gracefully falls back to nulls if the browser cannot decode the video codec.
+ */
+async function captureVideoPosterAndDuration(
+  file: File
+): Promise<{ posterDataUrl: string | null; durationSeconds: number | null }> {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') {
+    return { posterDataUrl: null, durationSeconds: null };
+  }
+
+  return new Promise((resolve) => {
+    const objectUrl = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'metadata';
+
+    let settled = false;
+    const finish = (posterDataUrl: string | null, durationSeconds: number | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+      URL.revokeObjectURL(objectUrl);
+      resolve({ posterDataUrl, durationSeconds });
+    };
+
+    const timer = window.setTimeout(() => finish(null, null), 4500);
+
+    video.onerror = () => finish(null, null);
+
+    video.onloadedmetadata = () => {
+      const duration =
+        Number.isFinite(video.duration) && video.duration > 0
+          ? Math.min(600, Math.round(video.duration))
+          : null;
+      const targetTime =
+        Number.isFinite(video.duration) && video.duration > 0.6
+          ? Math.min(0.4, video.duration / 4)
+          : 0;
+      try {
+        video.currentTime = targetTime;
+      } catch {
+        finish(null, duration);
+      }
+    };
+
+    video.onseeked = () => {
+      const duration =
+        Number.isFinite(video.duration) && video.duration > 0
+          ? Math.min(600, Math.round(video.duration))
+          : null;
+      try {
+        const vw = video.videoWidth || 480;
+        const vh = video.videoHeight || 270;
+        const maxDim = 480;
+        const ratio = Math.min(1, maxDim / Math.max(vw, vh));
+        const cw = Math.max(1, Math.round(vw * ratio));
+        const ch = Math.max(1, Math.round(vh * ratio));
+        const canvas = document.createElement('canvas');
+        canvas.width = cw;
+        canvas.height = ch;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          finish(null, duration);
+          return;
+        }
+        ctx.drawImage(video, 0, 0, cw, ch);
+        let poster = canvas.toDataURL('image/jpeg', 0.65);
+        canvas.width = 0;
+        canvas.height = 0;
+        if (poster.length > 130_000) {
+          poster = '';
+        }
+        finish(poster || null, duration);
+      } catch {
+        finish(null, duration);
+      }
+    };
+
+    video.src = objectUrl;
+  });
+}
+
+/**
+ * Uploads a single flat walkthrough video (up to 8 MB) as a Firestore parent metadata doc
+ * plus immutable bounded base64 subcollection chunks (`/property_videos/{videoId}/chunks/chunk-{i}`).
+ */
+export async function uploadPropertyVideo(
+  file: File,
+  propertyCode: string,
+  isPublic: boolean,
+  onProgress?: (stage: string) => void
+): Promise<string> {
+  const check = validateVideoFileMeta({
+    name: file.name,
+    type: file.type,
+    size: file.size,
+  });
+  if (!check.valid || !check.mimeType) {
+    throw new Error(check.error || 'Unsupported video file.');
+  }
+
+  const filename = sanitizeVideoFilename(file.name);
+  onProgress?.(`Preparing video "${filename}"...`);
+  const [buffer, previewMeta] = await Promise.all([
+    file.arrayBuffer(),
+    captureVideoPosterAndDuration(file),
+  ]);
+
+  const bytes = new Uint8Array(buffer);
+  const base64 = uint8ArrayToBase64(bytes);
+  const chunks = splitBase64IntoChunks(base64, VIDEO_CHUNK_BASE64_SIZE);
+
+  if (chunks.length === 0 || chunks.length > MAX_VIDEO_CHUNKS) {
+    throw new Error(`Video "${file.name}" is too large to store. Please keep videos under 8 MB.`);
+  }
+
+  const videoId = generateDocId('video');
+  const videoDocRef = doc(db, VIDEOS_COLLECTION, videoId);
+
+  try {
+    await setDoc(videoDocRef, {
+      propertyCode,
+      filename,
+      mimeType: check.mimeType,
+      sizeBytes: bytes.byteLength,
+      chunkCount: chunks.length,
+      durationSeconds: previewMeta.durationSeconds,
+      posterDataUrl: previewMeta.posterDataUrl,
+      isPublic,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${VIDEOS_COLLECTION}/${videoId}`);
+  }
+
+  // Write chunks sequentially in small groups to stay responsive on mobile networks
+  for (let i = 0; i < chunks.length; i += 1) {
+    const pct = Math.round(((i + 1) / chunks.length) * 100);
+    onProgress?.(`Uploading video (${pct}%)...`);
+    const chunkId = `chunk-${i}`;
+    try {
+      await setDoc(doc(db, VIDEOS_COLLECTION, videoId, 'chunks', chunkId), {
+        index: i,
+        data: chunks[i],
+        createdAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.CREATE,
+        `${VIDEOS_COLLECTION}/${videoId}/chunks/${chunkId}`
+      );
+    }
+  }
+
+  videoMetaCache.set(videoId, {
+    videoId,
+    filename,
+    mimeType: check.mimeType,
+    sizeBytes: bytes.byteLength,
+    chunkCount: chunks.length,
+    durationSeconds: previewMeta.durationSeconds,
+    posterDataUrl: previewMeta.posterDataUrl,
+  });
+
+  if (typeof URL !== 'undefined') {
+    const blob = new Blob([bytes], { type: check.mimeType });
+    videoBlobUrlCache.set(videoId, URL.createObjectURL(blob));
+  }
+
+  return `${VIDEO_PREFIX}${videoId}`;
+}
+
+/**
+ * Fetches lightweight video metadata & poster thumbnail without downloading video chunks yet.
+ */
+export async function resolveFirestoreVideoMetadata(
+  rawRef: string
+): Promise<PropertyVideoMetadata | null> {
+  const videoId = extractVideoId(rawRef);
+  if (!videoId) return null;
+
+  const cached = videoMetaCache.get(videoId);
+  if (cached) return cached;
+
+  try {
+    const snap = await getDoc(doc(db, VIDEOS_COLLECTION, videoId));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Record<string, unknown>;
+    const meta: PropertyVideoMetadata = {
+      videoId,
+      filename: String(data.filename || 'flat-tour.mp4'),
+      mimeType: String(data.mimeType || 'video/mp4'),
+      sizeBytes: Number(data.sizeBytes || 0),
+      chunkCount: Number(data.chunkCount || 0),
+      durationSeconds:
+        typeof data.durationSeconds === 'number' ? data.durationSeconds : null,
+      posterDataUrl:
+        typeof data.posterDataUrl === 'string' && data.posterDataUrl.length > 0
+          ? data.posterDataUrl
+          : null,
+    };
+    videoMetaCache.set(videoId, meta);
+    return meta;
+  } catch (error) {
+    console.warn('Unable to load Firestore video metadata:', videoId, error);
+    return null;
+  }
+}
+
+/**
+ * Resolves a `fbvideo://<videoId>` reference into a cached browser Blob URL for native playback.
+ */
+export async function resolveFirestoreVideoBlobUrl(rawRef: string): Promise<string> {
+  if (!rawRef) return '';
+  if (!isFirestoreVideoRef(rawRef)) {
+    return rawRef;
+  }
+  const videoId = extractVideoId(rawRef);
+  if (!videoId) return '';
+
+  const cachedUrl = videoBlobUrlCache.get(videoId);
+  if (cachedUrl) return cachedUrl;
+
+  const meta = await resolveFirestoreVideoMetadata(rawRef);
+  if (!meta) return '';
+
+  try {
+    const chunksSnap = await getDocs(collection(db, VIDEOS_COLLECTION, videoId, 'chunks'));
+    const indexedChunks = chunksSnap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      return {
+        index: Number(data.index ?? 0),
+        data: String(data.data ?? ''),
+      };
+    });
+
+    const fullBase64 = reassembleBase64Chunks(indexedChunks, meta.chunkCount);
+    const bytes = base64ToUint8Array(fullBase64);
+    const blob = new Blob([bytes.buffer as ArrayBuffer], { type: meta.mimeType });
+    const blobUrl = URL.createObjectURL(blob);
+    videoBlobUrlCache.set(videoId, blobUrl);
+    return blobUrl;
+  } catch (error) {
+    console.warn('Unable to load Firestore video chunks:', videoId, error);
+    return '';
+  }
+}
+
+async function setVideosPublicFlag(videos: string[], isPublic: boolean): Promise<void> {
+  for (const ref of videos) {
+    const videoId = extractVideoId(ref);
+    if (!videoId) continue;
+    try {
+      await updateDoc(doc(db, VIDEOS_COLLECTION, videoId), { isPublic });
+    } catch (error) {
+      console.warn('Could not update video visibility:', videoId, error);
+    }
+  }
+}
+
+async function deletePropertyVideos(videos: string[]): Promise<void> {
+  for (const ref of videos) {
+    const videoId = extractVideoId(ref);
+    if (!videoId) continue;
+    try {
+      const chunksSnap = await getDocs(collection(db, VIDEOS_COLLECTION, videoId, 'chunks'));
+      for (const chunkDoc of chunksSnap.docs) {
+        try {
+          await deleteDoc(chunkDoc.ref);
+        } catch {
+          // Continue deleting remaining chunks
+        }
+      }
+      await deleteDoc(doc(db, VIDEOS_COLLECTION, videoId));
+      videoMetaCache.delete(videoId);
+      const cachedUrl = videoBlobUrlCache.get(videoId);
+      if (cachedUrl) {
+        URL.revokeObjectURL(cachedUrl);
+        videoBlobUrlCache.delete(videoId);
+      }
+    } catch {
+      // Ignore already-deleted video docs
+    }
+  }
+}
+
+/**
+ * Sole Admin: Uploads one or more new photos directly for an existing property during editing.
+ */
+export async function adminUploadPropertyPhotos(
+  propertyCode: string,
+  photoFiles: File[],
+  isPublic: boolean,
+  onProgress?: (stage: string) => void
+): Promise<string[]> {
+  const uploaded: string[] = [];
+  for (let i = 0; i < photoFiles.length; i += 1) {
+    const file = photoFiles[i];
+    onProgress?.(`Processing photo ${i + 1} of ${photoFiles.length}...`);
+    await new Promise((r) => window.setTimeout(r, 0));
+    const compressed = await compressImageFileToDataUrl(file);
+    onProgress?.(`Uploading photo ${i + 1} of ${photoFiles.length}...`);
+    const photoId = generateDocId('photo');
+    try {
+      await setDoc(doc(db, PHOTOS_COLLECTION, photoId), {
+        propertyCode,
+        filename: compressed.filename,
+        mimeType: compressed.mimeType,
+        dataUrl: compressed.dataUrl,
+        isPublic,
+        createdAt: serverTimestamp(),
+      });
+      photoDataUrlCache.set(photoId, compressed.dataUrl);
+      uploaded.push(`${PHOTO_PREFIX}${photoId}`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `${PHOTOS_COLLECTION}/${photoId}`);
+    }
+  }
+  return uploaded;
+}
+
 function getFallbackSeedListings(): PropertyListing[] {
   return SAMPLE_PROPERTIES.filter((prop) => prop.listingStatus === 'active').map((prop) => {
     const inferred = inferAreaMeta(`${prop.subLocality} ${prop.locality}`);
@@ -403,8 +761,9 @@ export function subscribePublicProperties(
 export async function submitPublicProperty(
   input: PropertySubmissionInput,
   photoFiles: File[],
-  onProgress?: (stage: string) => void
-): Promise<{ propertyCode: string; submittedAt: string; photoCount: number }> {
+  onProgress?: (stage: string) => void,
+  videoFiles: File[] = []
+): Promise<{ propertyCode: string; submittedAt: string; photoCount: number; videoCount: number }> {
   // Light client anti-spam cooldown (15s between submissions from the same browser)
   if (typeof window !== 'undefined') {
     try {
@@ -468,6 +827,19 @@ export async function submitPublicProperty(
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `${PHOTOS_COLLECTION}/${photoId}`);
     }
+  }
+
+  // Upload optional flat walkthrough videos (kept private while Pending)
+  const videosToUpload = videoFiles.slice(0, MAX_VIDEO_COUNT);
+  const videoRefs: string[] = [];
+  for (let i = 0; i < videosToUpload.length; i += 1) {
+    const file = videosToUpload[i];
+    const ref = await uploadPropertyVideo(file, propertyCode, false, (stage) => {
+      onProgress?.(
+        videosToUpload.length > 1 ? `Video ${i + 1}/${videosToUpload.length}: ${stage}` : stage
+      );
+    });
+    videoRefs.push(ref);
   }
 
   onProgress?.('Saving property listing...');
@@ -535,6 +907,7 @@ export async function submitPublicProperty(
         : 'Direct owner / zero brokerage listing.',
     facilities: input.facilities.slice(0, 15),
     images: photoRefs,
+    videos: videoRefs,
     submitterName: input.name.trim().slice(0, 100),
     submitterMobile: mobile,
     submitterWhatsapp: whatsapp,
@@ -580,6 +953,7 @@ export async function submitPublicProperty(
     propertyCode,
     submittedAt: new Date().toISOString(),
     photoCount: photoRefs.length,
+    videoCount: videoRefs.length,
   };
 }
 
@@ -789,6 +1163,7 @@ export async function adminUpdateSubmissionStatus(
 
   const raw = snap.data() as Record<string, unknown>;
   const images = Array.isArray(raw.images) ? raw.images.map(String) : [];
+  const videos = Array.isArray(raw.videos) ? raw.videos.map(String) : [];
 
   const submittedAtValue =
     raw.submittedAt instanceof Timestamp ? raw.submittedAt : serverTimestamp();
@@ -848,6 +1223,7 @@ export async function adminUpdateSubmissionStatus(
       handleFirestoreError(error, OperationType.WRITE, `${PUBLIC_COLLECTION}/${propertyCode}`);
     }
     await setPhotosPublicFlag(images, true);
+    await setVideosPublicFlag(videos, true);
   } else {
     try {
       await deleteDoc(pubRef);
@@ -855,6 +1231,7 @@ export async function adminUpdateSubmissionStatus(
       // Public doc may not exist if never approved
     }
     await setPhotosPublicFlag(images, false);
+    await setVideosPublicFlag(videos, false);
   }
 
   const notifType: AdminNotification['type'] =
@@ -898,6 +1275,8 @@ export async function adminEditSubmission(
     submitterRole: SubmitterRole;
     submitterName?: string;
     submitterMobile?: string;
+    images?: string[];
+    videos?: string[];
   }
 ): Promise<void> {
   const subRef = doc(db, SUBMISSIONS_COLLECTION, propertyCode);
@@ -957,6 +1336,8 @@ export async function adminEditSubmission(
       submitterRole: edits.submitterRole,
       ...(edits.submitterName !== undefined ? { submitterName: edits.submitterName } : {}),
       ...(edits.submitterMobile !== undefined ? { submitterMobile: edits.submitterMobile } : {}),
+      ...(edits.images !== undefined ? { images: edits.images } : {}),
+      ...(edits.videos !== undefined ? { videos: edits.videos } : {}),
     },
     {
       submittedAt: submittedAtValue,
@@ -997,6 +1378,31 @@ export async function adminEditSubmission(
       handleFirestoreError(error, OperationType.WRITE, `${PUBLIC_COLLECTION}/${propertyCode}`);
     }
   }
+
+  // Clean up any photos or videos that the admin explicitly removed during editing
+  if (edits.images !== undefined) {
+    const prevImages = Array.isArray(raw.images) ? raw.images.map(String) : [];
+    const nextSet = new Set(edits.images);
+    for (const oldImg of prevImages) {
+      if (!nextSet.has(oldImg) && oldImg.startsWith(PHOTO_PREFIX)) {
+        const photoId = oldImg.slice(PHOTO_PREFIX.length);
+        try {
+          await deleteDoc(doc(db, PHOTOS_COLLECTION, photoId));
+          photoDataUrlCache.delete(photoId);
+        } catch {
+          // Ignore already-deleted photo
+        }
+      }
+    }
+  }
+  if (edits.videos !== undefined) {
+    const prevVideos = Array.isArray(raw.videos) ? raw.videos.map(String) : [];
+    const nextSet = new Set(edits.videos);
+    const removedVideos = prevVideos.filter((v) => !nextSet.has(v));
+    if (removedVideos.length > 0) {
+      await deletePropertyVideos(removedVideos);
+    }
+  }
 }
 
 /**
@@ -1013,6 +1419,7 @@ export async function adminDeleteSubmission(propertyCode: string): Promise<void>
 
   const raw = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
   const images = raw && Array.isArray(raw.images) ? raw.images.map(String) : [];
+  const videos = raw && Array.isArray(raw.videos) ? raw.videos.map(String) : [];
 
   for (const img of images) {
     if (!img.startsWith(PHOTO_PREFIX)) continue;
@@ -1023,6 +1430,10 @@ export async function adminDeleteSubmission(propertyCode: string): Promise<void>
     } catch {
       // Ignore already-deleted photo docs
     }
+  }
+
+  if (videos.length > 0) {
+    await deletePropertyVideos(videos);
   }
 
   try {
@@ -1101,11 +1512,13 @@ export async function adminCreatePropertyFromAiDraft(
   draft: AiExtractedPropertyDraft,
   photoFiles: File[],
   publishMode: 'Available' | 'Pending' = 'Available',
-  onProgress?: (stage: string) => void
+  onProgress?: (stage: string) => void,
+  videoFiles: File[] = []
 ): Promise<{
   propertyCode: string;
   workflowStatus: WorkflowStatus;
   photoCount: number;
+  videoCount: number;
   title: string;
 }> {
   if (!draft.propertyType) {
@@ -1197,6 +1610,18 @@ export async function adminCreatePropertyFromAiDraft(
     }
   }
 
+  const videosToUpload = videoFiles.slice(0, MAX_VIDEO_COUNT);
+  const videoRefs: string[] = [];
+  for (let i = 0; i < videosToUpload.length; i += 1) {
+    const file = videosToUpload[i];
+    const ref = await uploadPropertyVideo(file, propertyCode, isPublicListing, (stage) => {
+      onProgress?.(
+        videosToUpload.length > 1 ? `Video ${i + 1}/${videosToUpload.length}: ${stage}` : stage
+      );
+    });
+    videoRefs.push(ref);
+  }
+
   onProgress?.(isPublicListing ? 'Publishing flat live on WithBroker...' : 'Saving flat as Pending...');
 
   const fallbackDesc = generateAutoPropertyDescription({
@@ -1265,6 +1690,7 @@ export async function adminCreatePropertyFromAiDraft(
         : 'Direct owner / zero brokerage listing.',
     facilities,
     images: photoRefs,
+    videos: videoRefs,
     submitterRole: draft.submitterRole,
     workflowStatus: publishMode as WorkflowStatus,
     submittedAt: serverTimestamp(),
@@ -1300,13 +1726,14 @@ export async function adminCreatePropertyFromAiDraft(
     isPublicListing
       ? `AI Assistant added & published ${propertyCode}`
       : `AI Assistant saved ${propertyCode} (Pending)`,
-    `${title} in ${cleanLocation} at ₹${monthlyRent.toLocaleString('en-IN')}/month (${photoRefs.length} photo${photoRefs.length === 1 ? '' : 's'}).`
+    `${title} in ${cleanLocation} at ₹${monthlyRent.toLocaleString('en-IN')}/month (${photoRefs.length} photo${photoRefs.length === 1 ? '' : 's'}${videoRefs.length > 0 ? `, ${videoRefs.length} video${videoRefs.length === 1 ? '' : 's'}` : ''}).`
   );
 
   return {
     propertyCode,
     workflowStatus: publishMode,
     photoCount: photoRefs.length,
+    videoCount: videoRefs.length,
     title,
   };
 }

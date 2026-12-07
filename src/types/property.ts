@@ -59,6 +59,7 @@ export interface PropertyListing {
   additionalNotes: string;
   facilities: string[];
   images: string[];
+  videos?: string[];
 }
 
 export interface AdminPropertyRecord extends PropertyListing {
@@ -158,6 +159,7 @@ export interface PropertySubmissionInput {
   description: string;
   facilities: string[];
   photoNames: string[];
+  videoNames?: string[];
 }
 
 export interface SubmissionValidationErrors {
@@ -174,4 +176,5 @@ export interface SubmissionValidationErrors {
   balconies?: string;
   description?: string;
   photos?: string;
+  videos?: string;
 }

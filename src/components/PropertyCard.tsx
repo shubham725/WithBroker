@@ -6,6 +6,7 @@ import {
   Heart,
   MapPin,
   Share2,
+  Video,
 } from 'lucide-react';
 import { buildSeoPropertyAltText } from '../data/seoCatalog';
 import { PropertyListing } from '../types/property';
@@ -38,6 +39,7 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
 }) => {
   const [photoIdx, setPhotoIdx] = useState(0);
   const images = property.images.length > 0 ? property.images : [''];
+  const videos = property.videos ?? [];
   const currentImg = images[photoIdx] ?? images[0];
 
   const propertySlugHref = `/property/${encodeURIComponent(property.propertyCode || property.id)}`;
@@ -168,13 +170,21 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
           </>
         )}
 
-        {/* Bottom-Right Photo Count Badge */}
-        <span className="pointer-events-none absolute right-3 bottom-2.5 inline-flex items-center gap-1 rounded-md bg-[#140A29]/75 px-2 py-0.5 text-[11px] font-semibold text-white tabular-nums backdrop-blur-xs">
-          <Camera className="h-3 w-3" aria-hidden="true" />
-          <span>
-            {photoIdx + 1}/{images.length}
+        {/* Bottom-Right Media Count Badges */}
+        <div className="pointer-events-none absolute right-3 bottom-2.5 flex items-center gap-1.5">
+          {videos.length > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-md bg-[#6B1CD4]/90 px-2 py-0.5 text-[11px] font-semibold text-white tabular-nums backdrop-blur-xs">
+              <Video className="h-3 w-3" aria-hidden="true" />
+              <span>{videos.length === 1 ? 'Video' : `${videos.length} Videos`}</span>
+            </span>
+          )}
+          <span className="inline-flex items-center gap-1 rounded-md bg-[#140A29]/75 px-2 py-0.5 text-[11px] font-semibold text-white tabular-nums backdrop-blur-xs">
+            <Camera className="h-3 w-3" aria-hidden="true" />
+            <span>
+              {photoIdx + 1}/{images.length}
+            </span>
           </span>
-        </span>
+        </div>
       </div>
 
       {/* Equal-Height Card Body */}
@@ -244,7 +254,9 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
           onClick={handleOpenDetailsLink}
           className="mt-2.5 self-start text-xs font-semibold text-[#6B1CD4] transition-colors hover:text-[#5412AD] hover:underline"
         >
-          View {images.length} {images.length === 1 ? 'photo' : 'photos'} &amp; details →
+          View {images.length} {images.length === 1 ? 'photo' : 'photos'}
+          {videos.length > 0 ? `, ${videos.length} ${videos.length === 1 ? 'video' : 'videos'}` : ''}{' '}
+          &amp; details →
         </a>
 
         {/* Clean Action Row: Secondary Share + Primary WhatsApp */}

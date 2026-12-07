@@ -56,6 +56,7 @@
         "additionalNotes": { "type": "string", "maxLength": 500 },
         "facilities": { "type": "array" },
         "images": { "type": "array" },
+        "videos": { "type": "array" },
         "submittedAt": { "type": "string", "format": "date-time" },
         "approvedAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -135,6 +136,7 @@
         "additionalNotes": { "type": "string", "maxLength": 500 },
         "facilities": { "type": "array" },
         "images": { "type": "array" },
+        "videos": { "type": "array" },
         "submitterName": { "type": "string", "minLength": 2, "maxLength": 100 },
         "submitterMobile": {
           "type": "string",
@@ -468,6 +470,43 @@
       },
       "required": ["propertyCode", "filename", "mimeType", "dataUrl", "isPublic", "createdAt"]
     },
+    "PropertyVideo": {
+      "title": "PropertyVideo",
+      "description": "Metadata document for an uploaded rental flat walkthrough video (up to 8 MB, stored across bounded base64 subcollection chunks). Private while Pending/Rejected; publicly readable only when Admin marks isPublic=true.",
+      "type": "object",
+      "properties": {
+        "propertyCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 24,
+          "pattern": "^WB-(RM-)?[0-9]{4,8}$"
+        },
+        "filename": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "mimeType": {
+          "type": "string",
+          "enum": ["video/mp4", "video/webm", "video/quicktime"]
+        },
+        "sizeBytes": { "type": "number" },
+        "chunkCount": { "type": "number" },
+        "durationSeconds": { "type": "number" },
+        "posterDataUrl": { "type": "string", "maxLength": 140000 },
+        "isPublic": { "type": "boolean" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["propertyCode", "filename", "mimeType", "sizeBytes", "chunkCount", "isPublic", "createdAt"]
+    },
+    "PropertyVideoChunk": {
+      "title": "PropertyVideoChunk",
+      "description": "Immutable base64 segment of an uploaded flat video stored under /property_videos/{videoId}/chunks/{chunkId}. Access is gated by parent PropertyVideo isPublic flag or admin/owner ownership.",
+      "type": "object",
+      "properties": {
+        "index": { "type": "number" },
+        "data": { "type": "string", "minLength": 1, "maxLength": 450000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["index", "data", "createdAt"]
+    },
     "AdminNotification": {
       "title": "AdminNotification",
       "description": "Admin dashboard notification feed for property & roommate submissions, reports, and status changes.",
@@ -766,6 +805,14 @@
     "/property_photos/{photoId}": {
       "schema": { "$ref": "#/entities/PropertyPhoto" },
       "description": "Compressed uploaded property & roommate images. Public create-only with isPublic=false; public get only when isPublic=true; sole admin full access."
+    },
+    "/property_videos/{videoId}": {
+      "schema": { "$ref": "#/entities/PropertyVideo" },
+      "description": "Uploaded rental flat video metadata & poster thumbnail. Public create-only with isPublic=false; public get only when isPublic=true; sole admin full access."
+    },
+    "/property_videos/{videoId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/PropertyVideoChunk" },
+      "description": "Immutable base64 video chunks gated by parent /property_videos/{videoId} isPublic flag or sole admin."
     },
     "/admin_notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/AdminNotification" },

@@ -217,6 +217,7 @@ export function buildCanonicalSubmissionPayload(
     additionalNotes,
     facilities: sanitizeStringArray(merged.facilities, 15, 180),
     images: sanitizeStringArray(merged.images, 15, 480),
+    videos: sanitizeStringArray(merged.videos, 4, 480),
     submitterName,
     submitterMobile,
     submitterWhatsapp,

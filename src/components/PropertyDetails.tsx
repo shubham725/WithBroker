@@ -4,6 +4,7 @@ import {
   Bath,
   Building2,
   Calendar,
+  Camera,
   Car,
   Check,
   ChevronLeft,
@@ -16,9 +17,11 @@ import {
   MapPin,
   Maximize2,
   Navigation,
+  Play,
   Share2,
   Sofa,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import {
@@ -43,6 +46,7 @@ import {
 } from '../utils/propertyLogic';
 import { PuneListingsMap } from './PuneListingsMap';
 import { SafeImage } from './SafeImage';
+import { SafeVideo } from './SafeVideo';
 import { WhatsAppIcon } from './WhatsAppButton';
 
 interface PropertyDetailsProps {
@@ -77,14 +81,16 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
 
-    const totalImages = property.images.length > 0 ? property.images.length : 1;
+    const photoCount = property.images.length > 0 ? property.images.length : 1;
+    const videoCount = property.videos?.length ?? 0;
+    const totalMedia = photoCount + videoCount;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
-      } else if (e.key === 'ArrowLeft' && totalImages > 1) {
-        setActiveIndex((prev) => (prev - 1 + totalImages) % totalImages);
-      } else if (e.key === 'ArrowRight' && totalImages > 1) {
-        setActiveIndex((prev) => (prev + 1) % totalImages);
+      } else if (e.key === 'ArrowLeft' && totalMedia > 1) {
+        setActiveIndex((prev) => (prev - 1 + totalMedia) % totalMedia);
+      } else if (e.key === 'ArrowRight' && totalMedia > 1) {
+        setActiveIndex((prev) => (prev + 1) % totalMedia);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -97,7 +103,12 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
   if (!property) return null;
 
   const images = property.images.length > 0 ? property.images : [''];
-  const currentImage = images[activeIndex] ?? images[0];
+  const videos = property.videos ?? [];
+  const totalMediaCount = images.length + videos.length;
+  const isViewingVideo = activeIndex >= images.length && videos.length > 0;
+  const activeVideoIndex = isViewingVideo ? activeIndex - images.length : 0;
+  const currentImage = images[Math.min(activeIndex, images.length - 1)] ?? images[0];
+  const currentVideo = isViewingVideo ? videos[activeVideoIndex] : null;
   const isRentedOut = isPropertyRentedOut(property);
   const shortLocation = formatShortLocation(property);
   const displayTitle = formatCleanPropertyTitle(property);
@@ -126,11 +137,11 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
   };
 
   const handlePrev = () => {
-    setActiveIndex((prev) => (prev - 1 + images.length) % images.length);
+    setActiveIndex((prev) => (prev - 1 + totalMediaCount) % totalMediaCount);
   };
 
   const handleNext = () => {
-    setActiveIndex((prev) => (prev + 1) % images.length);
+    setActiveIndex((prev) => (prev + 1) % totalMediaCount);
   };
 
   const specRows = [
@@ -312,56 +323,107 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
             </div>
           )}
 
-          {/* Hero Gallery Container */}
+          {/* Hero Gallery Container (Photos + Optional Flat Videos) */}
           <div className="overflow-hidden rounded-2xl border border-[#140A29]/[0.07] bg-white p-2 sm:p-2.5">
-            <div className="relative aspect-[16/10] max-h-[340px] w-full overflow-hidden rounded-xl bg-[#EFEAF9] sm:aspect-[16/9] sm:max-h-[420px]">
-              <SafeImage
-                src={currentImage}
-                alt={buildSeoPropertyAltText(property, activeIndex)}
-                width={1200}
-                height={675}
-                eager
-                className={`h-full w-full object-cover object-center ${
-                  isRentedOut ? 'grayscale-[30%] brightness-[0.85]' : ''
-                }`}
-              />
-              {isRentedOut && (
-                <span className="pointer-events-none absolute top-3 left-3 rounded-lg border border-white/40 bg-[#DC2626] px-3 py-1 text-xs font-extrabold tracking-wider text-white uppercase shadow-md">
-                  Rented Out
+            {videos.length > 0 && (
+              <div className="mb-2 flex items-center justify-between gap-2 px-1">
+                <div className="inline-flex rounded-xl bg-[#F4F2FA] p-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isViewingVideo) setActiveIndex(0);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      !isViewingVideo
+                        ? 'bg-white text-[#6B1CD4] shadow-xs'
+                        : 'text-[#58526A] hover:text-[#140A29]'
+                    }`}
+                  >
+                    <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Photos ({images.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!isViewingVideo) setActiveIndex(images.length);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      isViewingVideo
+                        ? 'bg-white text-[#6B1CD4] shadow-xs'
+                        : 'text-[#58526A] hover:text-[#140A29]'
+                    }`}
+                  >
+                    <Video className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      {videos.length === 1 ? 'Flat Video' : `Videos (${videos.length})`}
+                    </span>
+                  </button>
+                </div>
+                <span className="text-[11px] font-medium text-[#6B647D] tabular-nums">
+                  {activeIndex + 1} / {totalMediaCount}
                 </span>
+              </div>
+            )}
+
+            <div className="relative aspect-[16/10] max-h-[340px] w-full overflow-hidden rounded-xl bg-[#EFEAF9] sm:aspect-[16/9] sm:max-h-[420px]">
+              {isViewingVideo && currentVideo ? (
+                <SafeVideo
+                  key={currentVideo}
+                  src={currentVideo}
+                  title={`${displayTitle} flat tour video ${activeVideoIndex + 1}`}
+                  className="h-full w-full"
+                />
+              ) : (
+                <>
+                  <SafeImage
+                    src={currentImage}
+                    alt={buildSeoPropertyAltText(property, activeIndex)}
+                    width={1200}
+                    height={675}
+                    eager
+                    className={`h-full w-full object-cover object-center ${
+                      isRentedOut ? 'grayscale-[30%] brightness-[0.85]' : ''
+                    }`}
+                  />
+                  {isRentedOut && (
+                    <span className="pointer-events-none absolute top-3 left-3 rounded-lg border border-white/40 bg-[#DC2626] px-3 py-1 text-xs font-extrabold tracking-wider text-white uppercase shadow-md">
+                      Rented Out
+                    </span>
+                  )}
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between bg-gradient-to-t from-[#140A29]/80 via-[#140A29]/30 to-transparent px-4 py-3 text-xs font-semibold text-white">
+                    <span className="flex items-center gap-1.5 truncate">
+                      <MapPin className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{shortLocation}</span>
+                    </span>
+                    <span className="shrink-0 rounded-md bg-black/35 px-2 py-0.5 tabular-nums backdrop-blur-xs">
+                      {activeIndex + 1} / {totalMediaCount}
+                    </span>
+                  </div>
+                </>
               )}
-              {images.length > 1 && (
+              {totalMediaCount > 1 && (
                 <>
                   <button
                     type="button"
                     onClick={handlePrev}
-                    aria-label="Previous photo"
-                    className="absolute top-1/2 left-3 inline-flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-white/95 text-[#140A29] shadow-md transition-colors hover:bg-white"
+                    aria-label="Previous media"
+                    className="absolute top-1/2 left-3 z-20 inline-flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-white/95 text-[#140A29] shadow-md transition-colors hover:bg-white"
                   >
                     <ChevronLeft className="h-5 w-5" />
                   </button>
                   <button
                     type="button"
                     onClick={handleNext}
-                    aria-label="Next photo"
-                    className="absolute top-1/2 right-3 inline-flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-white/95 text-[#140A29] shadow-md transition-colors hover:bg-white"
+                    aria-label="Next media"
+                    className="absolute top-1/2 right-3 z-20 inline-flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-white/95 text-[#140A29] shadow-md transition-colors hover:bg-white"
                   >
                     <ChevronRight className="h-5 w-5" />
                   </button>
                 </>
               )}
-              <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between bg-gradient-to-t from-[#140A29]/80 via-[#140A29]/30 to-transparent px-4 py-3 text-xs font-semibold text-white">
-                <span className="flex items-center gap-1.5 truncate">
-                  <MapPin className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span className="truncate">{shortLocation}</span>
-                </span>
-                <span className="shrink-0 rounded-md bg-black/35 px-2 py-0.5 tabular-nums backdrop-blur-xs">
-                  {activeIndex + 1} / {images.length}
-                </span>
-              </div>
             </div>
 
-            {images.length > 1 && (
+            {totalMediaCount > 1 && (
               <div className="no-scrollbar mt-2.5 flex gap-2 overflow-x-auto pb-0.5">
                 {images.map((img, idx) => (
                   <button
@@ -384,6 +446,30 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
                     />
                   </button>
                 ))}
+                {videos.map((vid, vIdx) => {
+                  const mediaIdx = images.length + vIdx;
+                  const isActive = activeIndex === mediaIdx;
+                  return (
+                    <button
+                      key={`${vid}-${vIdx}`}
+                      type="button"
+                      onClick={() => setActiveIndex(mediaIdx)}
+                      aria-label={`Select flat video ${vIdx + 1}`}
+                      className={`relative flex h-14 w-20 shrink-0 flex-col items-center justify-center gap-0.5 overflow-hidden rounded-xl border-2 bg-[#140A29] text-white transition-all sm:h-16 sm:w-24 ${
+                        isActive
+                          ? 'border-[#6B1CD4] opacity-100 ring-2 ring-[#6B1CD4]/20'
+                          : 'border-transparent opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      <span className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-[#6B1CD4] text-white">
+                        <Play className="h-3.5 w-3.5 translate-x-0.5 fill-current" aria-hidden="true" />
+                      </span>
+                      <span className="text-[10px] font-semibold">
+                        Video {videos.length > 1 ? vIdx + 1 : ''}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>

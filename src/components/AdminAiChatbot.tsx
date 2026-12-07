@@ -16,6 +16,7 @@ import {
   Send,
   Sparkles,
   Trash2,
+  Video,
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
@@ -30,6 +31,12 @@ import type {
 } from '../types/aiPropertyChat';
 import { WEBSITE_URL, WHATSAPP_COMMUNITY_NAME, WHATSAPP_COMMUNITY_URL } from '../data/properties';
 import { formatINR, getPublicPropertyShareUrl } from '../utils/propertyLogic';
+import {
+  MAX_VIDEO_COUNT,
+  VIDEO_FILE_ACCEPT,
+  formatFileSize,
+  validateVideoFileMeta,
+} from '../utils/videoMedia';
 import { WhatsAppIcon } from './WhatsAppButton';
 
 interface AdminAiChatbotProps {
@@ -48,6 +55,7 @@ interface CreatedPropertyResult {
   propertyCode: string;
   workflowStatus: 'Available' | 'Pending';
   photoCount: number;
+  videoCount: number;
   title: string;
   location: string;
   monthlyRent: number;
@@ -104,6 +112,7 @@ export const AdminAiChatbot: React.FC<AdminAiChatbotProps> = ({
   const [inputText, setInputText] = useState('');
   const [stagedPhotos, setStagedPhotos] = useState<StagedPhoto[]>([]);
   const [pendingPhotos, setPendingPhotos] = useState<StagedPhoto[]>([]);
+  const [stagedVideos, setStagedVideos] = useState<StagedPhoto[]>([]);
   const [activeDraft, setActiveDraft] = useState<AiExtractedPropertyDraft | null>(null);
   const [savedForCurrentDraft, setSavedForCurrentDraft] = useState(false);
 
@@ -113,11 +122,14 @@ export const AdminAiChatbot: React.FC<AdminAiChatbotProps> = ({
   const [photoError, setPhotoError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const stagedPhotosRef = useRef<StagedPhoto[]>([]);
   stagedPhotosRef.current = stagedPhotos;
   const pendingPhotosRef = useRef<StagedPhoto[]>([]);
   pendingPhotosRef.current = pendingPhotos;
+  const stagedVideosRef = useRef<StagedPhoto[]>([]);
+  stagedVideosRef.current = stagedVideos;
 
   useEffect(() => {
     if (isOpen) {
@@ -129,6 +141,7 @@ export const AdminAiChatbot: React.FC<AdminAiChatbotProps> = ({
     return () => {
       stagedPhotosRef.current.forEach((p) => URL.revokeObjectURL(p.previewUrl));
       pendingPhotosRef.current.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+      stagedVideosRef.current.forEach((v) => URL.revokeObjectURL(v.previewUrl));
     };
   }, []);
 
@@ -137,8 +150,10 @@ export const AdminAiChatbot: React.FC<AdminAiChatbotProps> = ({
   const handleResetFlat = () => {
     stagedPhotos.forEach((p) => URL.revokeObjectURL(p.previewUrl));
     pendingPhotos.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+    stagedVideos.forEach((v) => URL.revokeObjectURL(v.previewUrl));
     setStagedPhotos([]);
     setPendingPhotos([]);
+    setStagedVideos([]);
     setActiveDraft(null);
     setSavedForCurrentDraft(false);
     setInputText('');
@@ -197,6 +212,49 @@ export const AdminAiChatbot: React.FC<AdminAiChatbotProps> = ({
     });
   };
 
+  const handleVideosSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setPhotoError(null);
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    const remaining = MAX_VIDEO_COUNT - stagedVideos.length;
+    if (remaining <= 0) {
+      setPhotoError(`Maximum ${MAX_VIDEO_COUNT} videos can be added per flat.`);
+      return;
+    }
+
+    const validNext: StagedPhoto[] = [];
+    for (const file of files.slice(0, remaining)) {
+      const check = validateVideoFileMeta({
+        name: file.name,
+        type: file.type,
+        size: file.size,
+      });
+      if (!check.valid) {
+        setPhotoError(check.error || 'Unsupported video file.');
+        continue;
+      }
+      validNext.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        file,
+        previewUrl: URL.createObjectURL(file),
+      });
+    }
+
+    if (validNext.length > 0) {
+      setStagedVideos((prev) => [...prev, ...validNext]);
+    }
+  };
+
+  const handleRemoveStagedVideo = (id: string) => {
+    setStagedVideos((prev) => {
+      const target = prev.find((v) => v.id === id);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((v) => v.id !== id);
+    });
+  };
+
   const handleSaveListing = async (
     draftToSave: AiExtractedPropertyDraft,
     publishMode: 'Available' | 'Pending',
@@ -208,14 +266,17 @@ export const AdminAiChatbot: React.FC<AdminAiChatbotProps> = ({
     );
     try {
       const photoList = (photosOverride ?? stagedPhotos).map((p) => p.file);
+      const videoList = stagedVideos.map((v) => v.file);
       const created = await adminCreatePropertyFromAiDraft(
         draftToSave,
         photoList,
         publishMode,
-        (stage) => setSavingStage(stage)
+        (stage) => setSavingStage(stage),
+        videoList
       );
 
       setSavedForCurrentDraft(true);
+      const mediaSummary = `${created.photoCount} photo${created.photoCount === 1 ? '' : 's'}${created.videoCount > 0 ? ` and ${created.videoCount} video${created.videoCount === 1 ? '' : 's'}` : ''}`;
       setMessages((prev) => [
         ...prev,
         {
@@ -223,12 +284,13 @@ export const AdminAiChatbot: React.FC<AdminAiChatbotProps> = ({
           role: 'assistant',
           text:
             created.workflowStatus === 'Available'
-              ? `Done! "${created.title}" (${created.propertyCode}) has been added to your property list and published live on WithBroker with ${created.photoCount} photo${created.photoCount === 1 ? '' : 's'}.`
-              : `Saved! "${created.title}" (${created.propertyCode}) has been added to your Pending Approval queue with ${created.photoCount} photo${created.photoCount === 1 ? '' : 's'}.`,
+              ? `Done! "${created.title}" (${created.propertyCode}) has been added to your property list and published live on WithBroker with ${mediaSummary}.`
+              : `Saved! "${created.title}" (${created.propertyCode}) has been added to your Pending Approval queue with ${mediaSummary}.`,
           createdResult: {
             propertyCode: created.propertyCode,
             workflowStatus: publishMode,
             photoCount: created.photoCount,
+            videoCount: created.videoCount,
             title: created.title,
             location: draftToSave.location,
             monthlyRent: draftToSave.monthlyRent || 0,
@@ -266,9 +328,11 @@ export const AdminAiChatbot: React.FC<AdminAiChatbotProps> = ({
     let currentDraftForRequest = activeDraft;
     if (savedForCurrentDraft) {
       stagedPhotos.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+      stagedVideos.forEach((v) => URL.revokeObjectURL(v.previewUrl));
       currentStaged = [];
       currentDraftForRequest = null;
       setStagedPhotos([]);
+      setStagedVideos([]);
       setActiveDraft(null);
       setSavedForCurrentDraft(false);
     }
@@ -448,53 +512,95 @@ export const AdminAiChatbot: React.FC<AdminAiChatbotProps> = ({
           </div>
         </div>
 
-        {/* Staged Photos Tray for Current Flat */}
-        {stagedPhotos.length > 0 && (
+        {/* Staged Photos & Videos Tray for Current Flat */}
+        {(stagedPhotos.length > 0 || stagedVideos.length > 0) && (
           <div className="border-b border-[#090A14]/8 bg-[#F9F8FC] px-4 py-2.5 sm:px-5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-bold text-[#524F61]">
-                Attached Flat Photos ({stagedPhotos.length}/{MAX_PHOTOS})
+                Attached Media: {stagedPhotos.length}/{MAX_PHOTOS} Photos · {stagedVideos.length}/{MAX_VIDEO_COUNT} Videos
               </span>
-              {totalPhotoCount < MAX_PHOTOS && !savedForCurrentDraft && (
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#6B1CD4] hover:underline"
-                >
-                  <Plus className="h-3 w-3" />
-                  Add more
-                </button>
-              )}
-            </div>
-            <div className="mt-2 flex gap-2 overflow-x-auto pb-1">
-              {stagedPhotos.map((photo, idx) => (
-                <div
-                  key={photo.id}
-                  className="relative h-14 w-16 shrink-0 overflow-hidden rounded-lg border border-[#090A14]/12 bg-white"
-                >
-                  <img
-                    src={photo.previewUrl}
-                    alt={`Flat photo ${idx + 1}`}
-                    className="h-full w-full object-cover"
-                  />
-                  {idx === 0 && (
-                    <span className="absolute bottom-0 left-0 right-0 bg-[#140A29]/80 text-center text-[9px] font-bold text-white">
-                      Cover
-                    </span>
-                  )}
-                  {!savedForCurrentDraft && (
+              {!savedForCurrentDraft && (
+                <div className="flex items-center gap-3">
+                  {totalPhotoCount < MAX_PHOTOS && (
                     <button
                       type="button"
-                      aria-label={`Remove photo ${idx + 1}`}
-                      onClick={() => handleRemoveStagedPhoto(photo.id)}
-                      className="absolute top-0.5 right-0.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-[#090A14]/75 text-white hover:bg-red-600"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#6B1CD4] hover:underline"
                     >
-                      <X className="h-2.5 w-2.5" />
+                      <Plus className="h-3 w-3" />
+                      Photo
+                    </button>
+                  )}
+                  {stagedVideos.length < MAX_VIDEO_COUNT && (
+                    <button
+                      type="button"
+                      onClick={() => videoInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#6B1CD4] hover:underline"
+                    >
+                      <Video className="h-3 w-3" />
+                      Video
                     </button>
                   )}
                 </div>
-              ))}
+              )}
             </div>
+            {stagedPhotos.length > 0 && (
+              <div className="mt-2 flex gap-2 overflow-x-auto pb-1">
+                {stagedPhotos.map((photo, idx) => (
+                  <div
+                    key={photo.id}
+                    className="relative h-14 w-16 shrink-0 overflow-hidden rounded-lg border border-[#090A14]/12 bg-white"
+                  >
+                    <img
+                      src={photo.previewUrl}
+                      alt={`Flat photo ${idx + 1}`}
+                      className="h-full w-full object-cover"
+                    />
+                    {idx === 0 && (
+                      <span className="absolute bottom-0 left-0 right-0 bg-[#140A29]/80 text-center text-[9px] font-bold text-white">
+                        Cover
+                      </span>
+                    )}
+                    {!savedForCurrentDraft && (
+                      <button
+                        type="button"
+                        aria-label={`Remove photo ${idx + 1}`}
+                        onClick={() => handleRemoveStagedPhoto(photo.id)}
+                        className="absolute top-0.5 right-0.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-[#090A14]/75 text-white hover:bg-red-600"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            {stagedVideos.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {stagedVideos.map((vid, idx) => (
+                  <div
+                    key={vid.id}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#6B1CD4]/30 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#5412AD]"
+                  >
+                    <Video className="h-3.5 w-3.5 shrink-0" />
+                    <span className="max-w-[160px] truncate">{vid.file.name}</span>
+                    <span className="text-[10px] text-[#656275] tabular-nums">
+                      ({formatFileSize(vid.file.size)})
+                    </span>
+                    {!savedForCurrentDraft && (
+                      <button
+                        type="button"
+                        aria-label={`Remove video ${idx + 1}`}
+                        onClick={() => handleRemoveStagedVideo(vid.id)}
+                        className="ml-0.5 text-[#656275] hover:text-red-600"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -622,9 +728,12 @@ export const AdminAiChatbot: React.FC<AdminAiChatbotProps> = ({
                         </p>
                       </div>
                       <div className="rounded-xl bg-[#F9F8FC] p-2.5">
-                        <p className="text-[10px] font-semibold text-[#656275]">Photos &amp; Floor</p>
+                        <p className="text-[10px] font-semibold text-[#656275]">Media &amp; Floor</p>
                         <p className="mt-0.5 font-semibold text-[#090A14]">
                           {stagedPhotos.length} photo{stagedPhotos.length === 1 ? '' : 's'}
+                          {stagedVideos.length > 0
+                            ? ` · ${stagedVideos.length} video${stagedVideos.length === 1 ? '' : 's'}`
+                            : ''}
                           {msg.draft.floorNumber
                             ? ` · Fl ${msg.draft.floorNumber}${msg.draft.totalFloors ? `/${msg.draft.totalFloors}` : ''}`
                             : ''}
@@ -725,6 +834,9 @@ export const AdminAiChatbot: React.FC<AdminAiChatbotProps> = ({
                     {msg.createdResult.title} · {formatINR(msg.createdResult.monthlyRent)}/mo ·{' '}
                     {msg.createdResult.photoCount} photo
                     {msg.createdResult.photoCount === 1 ? '' : 's'}
+                    {msg.createdResult.videoCount > 0
+                      ? ` · ${msg.createdResult.videoCount} video${msg.createdResult.videoCount === 1 ? '' : 's'}`
+                      : ''}
                   </p>
 
                   <div className="mt-3 flex flex-wrap gap-2">
@@ -851,6 +963,14 @@ export const AdminAiChatbot: React.FC<AdminAiChatbotProps> = ({
             onChange={handleFilesSelected}
             className="hidden"
           />
+          <input
+            ref={videoInputRef}
+            type="file"
+            accept={VIDEO_FILE_ACCEPT}
+            multiple
+            onChange={handleVideosSelected}
+            className="hidden"
+          />
 
           <div className="flex items-end gap-2">
             <button
@@ -863,6 +983,17 @@ export const AdminAiChatbot: React.FC<AdminAiChatbotProps> = ({
               className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#090A14]/15 bg-[#F9F8FC] text-[#6B1CD4] transition-colors hover:border-[#6B1CD4] hover:bg-[#F5EFFD] disabled:opacity-50"
             >
               <ImagePlus className="h-5 w-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => videoInputRef.current?.click()}
+              disabled={sending || Boolean(savingStage) || stagedVideos.length >= MAX_VIDEO_COUNT}
+              title="Attach flat tour videos (up to 8 MB)"
+              aria-label="Attach flat tour videos"
+              data-testid="ai-attach-videos-btn"
+              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#090A14]/15 bg-[#F9F8FC] text-[#6B1CD4] transition-colors hover:border-[#6B1CD4] hover:bg-[#F5EFFD] disabled:opacity-50"
+            >
+              <Video className="h-5 w-5" />
             </button>
 
             <textarea

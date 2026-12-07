@@ -16,6 +16,7 @@ import {
   ExternalLink,
   Eye,
   Home,
+  ImagePlus,
   Link2,
   Loader2,
   Lock,
@@ -33,6 +34,7 @@ import {
   User,
   UserCheck,
   Users,
+  Video,
   X,
   XCircle,
 } from 'lucide-react';
@@ -47,10 +49,12 @@ import {
   adminDeleteSubmission,
   adminEditSubmission,
   adminUpdateSubmissionStatus,
+  adminUploadPropertyPhotos,
   ensureInitialCatalogSeededByAdmin,
   listAdminNotificationsFromFirestore,
   listAdminSubmissionsAndStats,
   markAllAdminNotificationsRead,
+  uploadPropertyVideo,
 } from '../lib/firestoreRepo';
 import {
   ensureInitialRoommatesSeededByAdmin,
@@ -75,8 +79,15 @@ import {
   formatINR,
   getOwnerSubmissionShareUrl,
 } from '../utils/propertyLogic';
+import {
+  MAX_VIDEO_COUNT,
+  VIDEO_FILE_ACCEPT,
+  formatFileSize,
+  validateVideoFileMeta,
+} from '../utils/videoMedia';
 import { AdminAiChatbot } from './AdminAiChatbot';
 import { AdminRoommatePanel } from './AdminRoommatePanel';
+import { SafeVideo } from './SafeVideo';
 import { CrmAdminSettings } from './crm/CrmAdminSettings';
 import { CrmAnalyticsSuite } from './crm/CrmAnalyticsSuite';
 import { CrmContactsAndOwners } from './crm/CrmContactsAndOwners';
@@ -385,6 +396,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           updatedFields.submitterMobile !== undefined
             ? String(updatedFields.submitterMobile)
             : editingProperty.submitterMobile,
+        ...(updatedFields.images !== undefined ? { images: updatedFields.images } : {}),
+        ...(updatedFields.videos !== undefined ? { videos: updatedFields.videos } : {}),
       });
 
       showToast(`${editingProperty.propertyCode} updated successfully.`);
@@ -1413,9 +1426,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <span className="absolute top-2 left-2 rounded-md bg-[#140A29]/85 px-2 py-0.5 text-[11px] font-bold text-white tabular-nums">
                                 {prop.propertyCode}
                               </span>
-                              <span className="absolute right-2 bottom-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums">
-                                {prop.images.length} photo{prop.images.length === 1 ? '' : 's'}
-                              </span>
+                              <div className="absolute right-2 bottom-2 flex items-center gap-1">
+                                {(prop.videos?.length ?? 0) > 0 && (
+                                  <span className="inline-flex items-center gap-0.5 rounded-md bg-[#6B1CD4]/90 px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums">
+                                    <Video className="h-2.5 w-2.5" aria-hidden="true" />
+                                    {prop.videos?.length}
+                                  </span>
+                                )}
+                                <span className="rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums">
+                                  {prop.images.length} photo{prop.images.length === 1 ? '' : 's'}
+                                </span>
+                              </div>
                             </div>
 
                             {/* Core Property Info */}
@@ -1665,6 +1686,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               )}
 
+              {(viewingProperty.videos?.length ?? 0) > 0 && (
+                <div className="space-y-2">
+                  <h4 className="flex items-center gap-1.5 text-xs font-bold text-[#090A14]">
+                    <Video className="h-3.5 w-3.5 text-[#6B1CD4]" aria-hidden="true" />
+                    <span>Flat Walkthrough Videos ({viewingProperty.videos?.length})</span>
+                  </h4>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {(viewingProperty.videos ?? []).map((vid, idx) => (
+                      <div
+                        key={`${vid}-${idx}`}
+                        className="aspect-video overflow-hidden rounded-xl border border-[#090A14]/10 bg-[#140A29]"
+                      >
+                        <SafeVideo
+                          src={vid}
+                          title={`${viewingProperty.title} video ${idx + 1}`}
+                          className="h-full w-full"
+                          compact
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-3 rounded-xl bg-[#F9F8FC] p-4 text-xs sm:grid-cols-3">
                 <div>
                   <span className="text-[#656275]">Owner / Broker</span>
@@ -1887,27 +1932,140 @@ const AdminEditPropertyModal: React.FC<AdminEditPropertyModalProps> = ({
   const [submitterName, setSubmitterName] = useState(property.submitterName);
   const [submitterMobile, setSubmitterMobile] = useState(property.submitterMobile);
   const [submitterRole, setSubmitterRole] = useState<SubmitterRole>(property.submitterRole);
+  const [existingImages, setExistingImages] = useState<string[]>(property.images ?? []);
+  const [existingVideos, setExistingVideos] = useState<string[]>(property.videos ?? []);
+  const [newPhotoFiles, setNewPhotoFiles] = useState<File[]>([]);
+  const [newVideoFiles, setNewVideoFiles] = useState<File[]>([]);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [mediaUploadingStage, setMediaUploadingStage] = useState<string | null>(null);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const totalPhotoCount = existingImages.length + newPhotoFiles.length;
+  const totalVideoCount = existingVideos.length + newVideoFiles.length;
+  const isLiveProperty =
+    property.workflowStatus === 'Available' || property.workflowStatus === 'Rented';
+
+  const handleAddPhotos = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setMediaError(null);
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    const remaining = 8 - totalPhotoCount;
+    if (remaining <= 0) {
+      setMediaError('Maximum 8 photos allowed per property.');
+      return;
+    }
+
+    const valid: File[] = [];
+    for (const file of files.slice(0, remaining)) {
+      if (file.type && !file.type.startsWith('image/')) {
+        setMediaError('Please select JPG, PNG, or WebP images.');
+        continue;
+      }
+      if (file.size > 15 * 1024 * 1024) {
+        setMediaError(`"${file.name}" is larger than 15 MB.`);
+        continue;
+      }
+      valid.push(file);
+    }
+    if (valid.length > 0) {
+      setNewPhotoFiles((prev) => [...prev, ...valid]);
+    }
+  };
+
+  const handleAddVideos = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setMediaError(null);
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    const remaining = MAX_VIDEO_COUNT - totalVideoCount;
+    if (remaining <= 0) {
+      setMediaError(`Maximum ${MAX_VIDEO_COUNT} videos allowed per property.`);
+      return;
+    }
+
+    const valid: File[] = [];
+    for (const file of files.slice(0, remaining)) {
+      const check = validateVideoFileMeta({
+        name: file.name,
+        type: file.type,
+        size: file.size,
+      });
+      if (!check.valid) {
+        setMediaError(check.error || 'Unsupported video file.');
+        continue;
+      }
+      valid.push(file);
+    }
+    if (valid.length > 0) {
+      setNewVideoFiles((prev) => [...prev, ...valid]);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    void onSave({
-      title,
-      propertyType,
-      locality,
-      societyName: societyName || null,
-      monthlyRent: Number(monthlyRent),
-      securityDeposit: securityDeposit.trim() === '' ? null : Number(securityDeposit),
-      brokerageAmount: Number(brokerageAmount || 0),
-      furnishing,
-      availableFrom,
-      bathrooms: Number(bathrooms || 1),
-      balconies: Number(balconies || 0),
-      carpetArea: carpetArea.trim(),
-      fullDescription,
-      submitterName,
-      submitterMobile,
-      submitterRole,
-    });
+    if (busy || mediaUploadingStage) return;
+    setMediaError(null);
+
+    let nextImages = [...existingImages];
+    let nextVideos = [...existingVideos];
+
+    try {
+      if (newPhotoFiles.length > 0) {
+        setMediaUploadingStage(`Uploading ${newPhotoFiles.length} new photo(s)...`);
+        const uploadedPhotos = await adminUploadPropertyPhotos(
+          property.propertyCode,
+          newPhotoFiles,
+          isLiveProperty,
+          (stage) => setMediaUploadingStage(stage)
+        );
+        nextImages = [...nextImages, ...uploadedPhotos].slice(0, 15);
+      }
+
+      if (newVideoFiles.length > 0) {
+        for (let i = 0; i < newVideoFiles.length; i += 1) {
+          const ref = await uploadPropertyVideo(
+            newVideoFiles[i],
+            property.propertyCode,
+            isLiveProperty,
+            (stage) =>
+              setMediaUploadingStage(
+                newVideoFiles.length > 1
+                  ? `Video ${i + 1}/${newVideoFiles.length}: ${stage}`
+                  : stage
+              )
+          );
+          nextVideos.push(ref);
+        }
+        nextVideos = nextVideos.slice(0, MAX_VIDEO_COUNT);
+      }
+
+      setMediaUploadingStage(null);
+      await onSave({
+        title,
+        propertyType,
+        locality,
+        societyName: societyName || null,
+        monthlyRent: Number(monthlyRent),
+        securityDeposit: securityDeposit.trim() === '' ? null : Number(securityDeposit),
+        brokerageAmount: Number(brokerageAmount || 0),
+        furnishing,
+        availableFrom,
+        bathrooms: Number(bathrooms || 1),
+        balconies: Number(balconies || 0),
+        carpetArea: carpetArea.trim(),
+        fullDescription,
+        submitterName,
+        submitterMobile,
+        submitterRole,
+        images: nextImages,
+        videos: nextVideos,
+      });
+    } catch (err: unknown) {
+      setMediaUploadingStage(null);
+      setMediaError(err instanceof Error ? err.message : 'Unable to upload media right now.');
+    }
   };
 
   return (
@@ -2099,22 +2257,152 @@ const AdminEditPropertyModal: React.FC<AdminEditPropertyModalProps> = ({
                 className="mt-1 w-full rounded-xl border border-[#090A14]/15 p-3 text-sm"
               />
             </div>
+
+            {/* Flat Photos & Videos Management */}
+            <div className="sm:col-span-2 space-y-3 rounded-xl border border-[#090A14]/10 bg-[#F9F8FC] p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-[#090A14]">
+                  Flat Photos ({totalPhotoCount}/8) &amp; Videos ({totalVideoCount}/{MAX_VIDEO_COUNT})
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#090A14]/15 bg-white px-2.5 text-[11px] font-semibold text-[#090A14] hover:border-[#6B1CD4] hover:text-[#6B1CD4]">
+                    <ImagePlus className="h-3.5 w-3.5 text-[#6B1CD4]" />
+                    <span>Add Photos</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      disabled={totalPhotoCount >= 8 || busy || Boolean(mediaUploadingStage)}
+                      onChange={handleAddPhotos}
+                      className="sr-only"
+                    />
+                  </label>
+                  <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#090A14]/15 bg-white px-2.5 text-[11px] font-semibold text-[#090A14] hover:border-[#6B1CD4] hover:text-[#6B1CD4]">
+                    <Video className="h-3.5 w-3.5 text-[#6B1CD4]" />
+                    <span>Add Video (Max 8 MB)</span>
+                    <input
+                      type="file"
+                      accept={VIDEO_FILE_ACCEPT}
+                      multiple
+                      disabled={totalVideoCount >= MAX_VIDEO_COUNT || busy || Boolean(mediaUploadingStage)}
+                      onChange={handleAddVideos}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {mediaError && (
+                <p role="alert" className="text-[11px] font-medium text-red-600">
+                  {mediaError}
+                </p>
+              )}
+
+              {(existingImages.length > 0 || newPhotoFiles.length > 0) && (
+                <div className="grid grid-cols-4 gap-2 sm:grid-cols-6">
+                  {existingImages.map((img, idx) => (
+                    <div
+                      key={`${img}-${idx}`}
+                      className="relative aspect-[4/3] overflow-hidden rounded-lg border border-[#090A14]/10 bg-white"
+                    >
+                      <SafeImage src={img} alt={`Flat photo ${idx + 1}`} className="h-full w-full object-cover" />
+                      <button
+                        type="button"
+                        aria-label={`Remove existing photo ${idx + 1}`}
+                        onClick={() =>
+                          setExistingImages((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="absolute top-0.5 right-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#090A14]/80 text-white hover:bg-red-600"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                  {newPhotoFiles.map((file, idx) => (
+                    <div
+                      key={`new-photo-${file.name}-${idx}`}
+                      className="relative flex aspect-[4/3] items-center justify-center overflow-hidden rounded-lg border border-[#6B1CD4]/40 bg-[#F5EFFD] p-1 text-center text-[10px] font-semibold text-[#5412AD]"
+                    >
+                      <span className="line-clamp-2">{file.name}</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove new photo ${idx + 1}`}
+                        onClick={() =>
+                          setNewPhotoFiles((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="absolute top-0.5 right-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#090A14]/80 text-white hover:bg-red-600"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {(existingVideos.length > 0 || newVideoFiles.length > 0) && (
+                <div className="space-y-1.5">
+                  {existingVideos.map((vid, idx) => (
+                    <div
+                      key={`${vid}-${idx}`}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-[#090A14]/10 bg-white px-2.5 py-1.5"
+                    >
+                      <span className="flex items-center gap-1.5 truncate font-medium text-[#090A14]">
+                        <Video className="h-3.5 w-3.5 shrink-0 text-[#6B1CD4]" />
+                        <span className="truncate">Saved Flat Video {idx + 1}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExistingVideos((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="text-[11px] font-semibold text-red-600 hover:underline"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                  {newVideoFiles.map((file, idx) => (
+                    <div
+                      key={`new-video-${file.name}-${idx}`}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-[#6B1CD4]/35 bg-[#F5EFFD] px-2.5 py-1.5"
+                    >
+                      <span className="flex items-center gap-1.5 truncate font-medium text-[#5412AD]">
+                        <Video className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">
+                          New: {file.name} ({formatFileSize(file.size)})
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setNewVideoFiles((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="text-[11px] font-semibold text-red-600 hover:underline"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="flex items-center justify-end gap-2.5 border-t border-[#090A14]/8 pt-4">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl border border-[#090A14]/15 px-4 py-2 text-xs font-semibold text-[#090A14]"
+              disabled={busy || Boolean(mediaUploadingStage)}
+              className="rounded-xl border border-[#090A14]/15 px-4 py-2 text-xs font-semibold text-[#090A14] disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={busy}
+              disabled={busy || Boolean(mediaUploadingStage)}
               className="rounded-xl bg-[#6B1CD4] px-5 py-2 text-xs font-semibold text-white hover:bg-[#5412AD] disabled:opacity-50"
             >
-              {busy ? 'Saving...' : 'Save Changes'}
+              {mediaUploadingStage || (busy ? 'Saving...' : 'Save Changes')}
             </button>
           </div>
         </form>
