@@ -20,7 +20,11 @@ import { FloatingWhatsAppButton } from './components/WhatsAppButton';
 import { PrivacyNoticeBar } from './components/PrivacyNoticeBar';
 import { AuthProvider } from './contexts/AuthContext';
 import { trackAnalyticsEvent } from './lib/analyticsTracker';
-import { type SeoLandingMatch } from './data/seoCatalog';
+import {
+  type SeoLandingMatch,
+  propertyMatchesSeoArea,
+  roommateMatchesSeoArea,
+} from './data/seoCatalog';
 import {
   buildDynamicLocalities,
   subscribePublicProperties,
@@ -374,6 +378,32 @@ function WithBrokerAppContent() {
   // Dynamically update document.title, OpenGraph tags, Twitter Card, canonical URL, robots, and JSON-LD
   useEffect(() => {
     const isRentedSelected = Boolean(selectedProperty && isPropertyRentedOut(selectedProperty));
+    let isLocationNoIndex = false;
+
+    if (view === 'public' && !selectedProperty && !selectedRoommate && activeSeoLanding?.type === 'location') {
+      const { variant, area } = activeSeoLanding;
+      if (variant === 'rooms' || variant === 'shared-room') {
+        isLocationNoIndex = true;
+      } else if (variant === 'flats') {
+        if (!loadingListings) {
+          isLocationNoIndex = !allProperties.some(
+            (p) => !isPropertyRentedOut(p) && propertyMatchesSeoArea(p, area)
+          );
+        } else if (typeof document !== 'undefined') {
+          isLocationNoIndex = Boolean(
+            document.head.querySelector('meta[name="robots"]')?.getAttribute('content')?.includes('noindex')
+          );
+        }
+      } else if (variant === 'roommates') {
+        if (!loadingRoommates) {
+          isLocationNoIndex = !allRoommates.some((r) => roommateMatchesSeoArea(r, area));
+        } else if (typeof document !== 'undefined') {
+          isLocationNoIndex = Boolean(
+            document.head.querySelector('meta[name="robots"]')?.getAttribute('content')?.includes('noindex')
+          );
+        }
+      }
+    }
 
     applyClientDocumentMetadata(
       view === 'public' ? selectedProperty : null,
@@ -381,7 +411,7 @@ function WithBrokerAppContent() {
       view === 'public' ? selectedRoommate : null,
       view === 'public' ? activeSeoLanding : null,
       {
-        shouldNoIndex: isRentedSelected,
+        shouldNoIndex: isRentedSelected || isLocationNoIndex,
         privateNoFollow: view === 'admin' || myRoommatesOpen,
       }
     );
@@ -389,6 +419,10 @@ function WithBrokerAppContent() {
     selectedProperty,
     selectedRoommate,
     activeSeoLanding,
+    allProperties,
+    allRoommates,
+    loadingListings,
+    loadingRoommates,
     myRoommatesOpen,
     view,
   ]);

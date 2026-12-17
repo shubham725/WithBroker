@@ -6,8 +6,19 @@ import {
   PUNE_SEO_AREAS,
   SEO_CATEGORY_PAGES,
   SEO_GUIDES,
+  propertyMatchesSeoArea,
+  roommateMatchesSeoArea,
 } from '../src/data/seoCatalog.ts';
+import { SAMPLE_PROPERTIES } from '../src/data/properties.ts';
+import { BASELINE_ROOMMATE_LISTINGS } from '../src/data/roommates.ts';
 import { isNonCanonicalVercelHost } from '../src/lib/propertyOg.ts';
+import type { FurnishingStatus, PropertyListing, PropertyType } from '../src/types/property.ts';
+import type {
+  PreferredGender,
+  PublicRoommateListing,
+  RoommateFurnishing,
+  RoommateRoomType,
+} from '../src/types/roommate.ts';
 
 export const CANONICAL_ORIGIN = 'https://www.withbrokers.in';
 const DEFAULT_PROJECT_ID = 'arcane-fort-qvc14';
@@ -45,6 +56,7 @@ export interface SitemapEntry {
 export interface BuildSitemapOptions {
   properties: SitemapEntry[];
   roommates: SitemapEntry[];
+  activeLocationPaths?: string[];
   today?: string;
   includeBaselineFallback?: boolean;
   includeBaselineRoommates?: boolean;
@@ -171,6 +183,175 @@ export function extractRoommateEntriesFromRunQuery(
   return entries.sort((a, b) => a.code.localeCompare(b.code));
 }
 
+export function computeActiveLocationPathsFromRows(
+  propertyRows: FirestoreRunQueryRow[],
+  roommateRows: FirestoreRunQueryRow[],
+  nowMs: number = Date.now(),
+  includeBaselineRoommates = true
+): string[] {
+  const activePaths = new Set<string>();
+
+  const propsForMatch: PropertyListing[] = [];
+  for (const row of propertyRows) {
+    const doc = row.document;
+    const fields = doc?.fields;
+    if (!fields) continue;
+    const workflowStatus = (fields.workflowStatus?.stringValue || '').trim();
+    const availabilityLabel = (fields.availabilityLabel?.stringValue || '').trim();
+    if (workflowStatus !== 'Available' || availabilityLabel === 'Rented Out') continue;
+    const fallbackId = doc.name ? doc.name.split('/').pop() || '' : '';
+    const code = (fields.propertyCode?.stringValue || fallbackId).trim();
+    if (!VALID_CODE_PATTERN.test(code)) continue;
+    propsForMatch.push({
+      id: code,
+      propertyCode: code,
+      title: fields.title?.stringValue || '',
+      propertyType: (fields.propertyType?.stringValue || '1BHK') as PropertyType,
+      locality: fields.locality?.stringValue || '',
+      subLocality: fields.subLocality?.stringValue || '',
+      localitySlug: fields.localitySlug?.stringValue || '',
+      publicAreaNote: fields.publicAreaNote?.stringValue || '',
+      coordinates: { lat: 18.55, lng: 73.92 },
+      monthlyRent: 0,
+      securityDeposit: null,
+      brokerageStatus: 'Applicable',
+      brokerageAmount: 0,
+      furnishing: 'Semi-Furnished' as FurnishingStatus,
+      bathroomType: '',
+      parking: '',
+      waterAvailability: '',
+      liftAvailability: '',
+      suitableFor: 'Family / Bachelors',
+      availableFrom: 'Immediate',
+      availabilityLabel: 'Available',
+      listingStatus: 'active',
+      workflowStatus: 'Available',
+      isDemoListing: false,
+      shortDescription: '',
+      fullDescription: '',
+      additionalNotes: '',
+      facilities: [],
+      images: [],
+    });
+  }
+
+  if (propsForMatch.length === 0) {
+    for (const sample of SAMPLE_PROPERTIES) {
+      if (sample.listingStatus === 'active' && sample.availabilityLabel !== 'Rented Out') {
+        propsForMatch.push(sample);
+      }
+    }
+  }
+
+  const rmsForMatch: PublicRoommateListing[] = [];
+  if (includeBaselineRoommates) {
+    for (const baseRm of BASELINE_ROOMMATE_LISTINGS) {
+      if (baseRm.status === 'Active') {
+        rmsForMatch.push(baseRm);
+      }
+    }
+  }
+  for (const row of roommateRows) {
+    const doc = row.document;
+    const fields = doc?.fields;
+    if (!fields) continue;
+    if ((fields.status?.stringValue || '').trim() !== 'Active') continue;
+    const expiresRaw = readTimestampOrString(fields.expiresAt);
+    if (expiresRaw) {
+      const expMs = Date.parse(expiresRaw);
+      if (Number.isFinite(expMs) && expMs <= nowMs) continue;
+    }
+    const fallbackId = doc.name ? doc.name.split('/').pop() || '' : '';
+    const code = (fields.listingCode?.stringValue || fallbackId).trim();
+    if (!VALID_CODE_PATTERN.test(code)) continue;
+    rmsForMatch.push({
+      id: code,
+      listingCode: code,
+      userId: 'public',
+      listingType: 'have_room',
+      posterFirstName: 'Resident',
+      gender: 'Prefer not to say',
+      age: null,
+      occupation: 'Working Professional',
+      roomType: '2BHK' as RoommateRoomType,
+      location: fields.location?.stringValue || '',
+      localitySlug: fields.localitySlug?.stringValue || '',
+      publicBuildingName: fields.publicBuildingName?.stringValue || null,
+      showExactAddress: false,
+      showPublicContact: false,
+      publicWhatsappNumber: null,
+      rent: 0,
+      deposit: 0,
+      brokerage: 0,
+      furnishing: 'Semi-Furnished' as RoommateFurnishing,
+      availableFrom: '',
+      existingRoommates: 1,
+      peopleRequired: 1,
+      preferredGender: 'Any' as PreferredGender,
+      preferredOccupation: 'Any',
+      preferredAgeRange: null,
+      foodPreference: null,
+      smokingPreference: null,
+      description: fields.description?.stringValue || '',
+      images: [],
+      status: 'Active',
+      createdAt: '',
+      approvedAt: null,
+      updatedAt: '',
+      expiresAt: expiresRaw,
+    });
+  }
+
+  for (const area of PUNE_SEO_AREAS) {
+    if (propsForMatch.some((p) => propertyMatchesSeoArea(p, area))) {
+      activePaths.add(`/flats-for-rent-in-${area.slug}-pune`);
+    }
+    if (rmsForMatch.some((r) => roommateMatchesSeoArea(r, area))) {
+      activePaths.add(`/roommates-in-${area.slug}-pune`);
+    }
+  }
+
+  return Array.from(activePaths).sort();
+}
+
+function inferDefaultActiveLocationPaths(
+  properties: SitemapEntry[],
+  roommates: SitemapEntry[],
+  includeBaselineFallback: boolean,
+  includeBaselineRoommates: boolean
+): string[] {
+  const propCodes = new Set(
+    (properties.length > 0
+      ? properties
+      : includeBaselineFallback
+        ? BASELINE_PROPERTY_CODES.map((code) => ({ code }))
+        : []
+    ).map((p) => p.code.toUpperCase())
+  );
+  const rmCodes = new Set([
+    ...roommates.map((r) => r.code.toUpperCase()),
+    ...(includeBaselineRoommates ? BASELINE_ROOMMATE_CODES.map((c) => c.toUpperCase()) : []),
+  ]);
+
+  const matchedProps = SAMPLE_PROPERTIES.filter((p) =>
+    propCodes.has(p.propertyCode.toUpperCase())
+  );
+  const matchedRms = BASELINE_ROOMMATE_LISTINGS.filter((r) =>
+    rmCodes.has(r.listingCode.toUpperCase())
+  );
+
+  const activePaths: string[] = [];
+  for (const area of PUNE_SEO_AREAS) {
+    if (matchedProps.some((p) => propertyMatchesSeoArea(p, area))) {
+      activePaths.push(`/flats-for-rent-in-${area.slug}-pune`);
+    }
+    if (matchedRms.some((r) => roommateMatchesSeoArea(r, area))) {
+      activePaths.push(`/roommates-in-${area.slug}-pune`);
+    }
+  }
+  return activePaths;
+}
+
 export function buildSitemapXml(options: BuildSitemapOptions): string {
   const today = normalizeLastmod(options.today, new Date().toISOString().slice(0, 10));
   const includeBaselineFallback = options.includeBaselineFallback ?? true;
@@ -201,12 +382,22 @@ export function buildSitemapXml(options: BuildSitemapOptions): string {
     pushUrl(`${CANONICAL_ORIGIN}${category.path}`, 'daily', '0.9', today);
   }
 
-  // 3. Pune local SEO area hubs (20 Pune localities × flats, rooms, roommates, shared rooms)
-  for (const area of PUNE_SEO_AREAS) {
-    pushUrl(`${CANONICAL_ORIGIN}/flats-for-rent-in-${area.slug}-pune`, 'daily', '0.85', today);
-    pushUrl(`${CANONICAL_ORIGIN}/rooms-for-rent-in-${area.slug}-pune`, 'daily', '0.8', today);
-    pushUrl(`${CANONICAL_ORIGIN}/roommates-in-${area.slug}-pune`, 'daily', '0.8', today);
-    pushUrl(`${CANONICAL_ORIGIN}/shared-room-in-${area.slug}-pune`, 'weekly', '0.75', today);
+  // 3. Populated primary Pune local SEO area hubs only
+  // (Empty locality pages & secondary /rooms-for-rent-in-* /shared-room-in-* permutations stay noindex, follow)
+  const activeLocationPaths =
+    options.activeLocationPaths ??
+    inferDefaultActiveLocationPaths(
+      options.properties,
+      options.roommates,
+      includeBaselineFallback,
+      includeBaselineRoommates
+    );
+  for (const locPath of activeLocationPaths) {
+    if (/^\/flats-for-rent-in-[a-z0-9-]+-pune$/.test(locPath)) {
+      pushUrl(`${CANONICAL_ORIGIN}${locPath}`, 'daily', '0.85', today);
+    } else if (/^\/roommates-in-[a-z0-9-]+-pune$/.test(locPath)) {
+      pushUrl(`${CANONICAL_ORIGIN}${locPath}`, 'daily', '0.8', today);
+    }
   }
 
   // 4. Pune rental & roommate guides hub + articles
@@ -302,12 +493,18 @@ async function runFirestoreStructuredQuery(
   return null;
 }
 
-async function fetchActiveProperties(): Promise<SitemapEntry[]> {
+async function fetchActivePropertyRows(): Promise<FirestoreRunQueryRow[]> {
   // Query matches firestore.rules allow list: existing().workflowStatus in ['Available', 'Rented']
   const rows = await runFirestoreStructuredQuery({
     select: {
       fields: [
         { fieldPath: 'propertyCode' },
+        { fieldPath: 'title' },
+        { fieldPath: 'propertyType' },
+        { fieldPath: 'locality' },
+        { fieldPath: 'subLocality' },
+        { fieldPath: 'localitySlug' },
+        { fieldPath: 'publicAreaNote' },
         { fieldPath: 'workflowStatus' },
         { fieldPath: 'availabilityLabel' },
         { fieldPath: 'updatedAt' },
@@ -324,16 +521,19 @@ async function fetchActiveProperties(): Promise<SitemapEntry[]> {
     limit: 500,
   });
 
-  if (!rows) return [];
-  return extractPropertyEntriesFromRunQuery(rows);
+  return rows || [];
 }
 
-async function fetchActiveRoommates(): Promise<SitemapEntry[]> {
+async function fetchActiveRoommateRows(): Promise<FirestoreRunQueryRow[]> {
   // Query matches firestore.rules allow list: existing().status == 'Active'
   const rows = await runFirestoreStructuredQuery({
     select: {
       fields: [
         { fieldPath: 'listingCode' },
+        { fieldPath: 'location' },
+        { fieldPath: 'localitySlug' },
+        { fieldPath: 'publicBuildingName' },
+        { fieldPath: 'description' },
         { fieldPath: 'status' },
         { fieldPath: 'expiresAt' },
         { fieldPath: 'updatedAt' },
@@ -350,21 +550,30 @@ async function fetchActiveRoommates(): Promise<SitemapEntry[]> {
     limit: 500,
   });
 
-  if (!rows) return [];
-  return extractRoommateEntriesFromRunQuery(rows);
+  return rows || [];
 }
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   try {
     const today = new Date().toISOString().slice(0, 10);
-    const [properties, roommates] = await Promise.all([
-      fetchActiveProperties(),
-      fetchActiveRoommates(),
+    const [propertyRows, roommateRows] = await Promise.all([
+      fetchActivePropertyRows(),
+      fetchActiveRoommateRows(),
     ]);
+
+    const properties = extractPropertyEntriesFromRunQuery(propertyRows);
+    const roommates = extractRoommateEntriesFromRunQuery(roommateRows);
+    const activeLocationPaths = computeActiveLocationPathsFromRows(
+      propertyRows,
+      roommateRows,
+      Date.now(),
+      true
+    );
 
     const xml = buildSitemapXml({
       properties,
       roommates,
+      activeLocationPaths,
       today,
       includeBaselineFallback: true,
       includeBaselineRoommates: true,

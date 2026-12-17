@@ -117,13 +117,17 @@ test('extractRoommateEntriesFromRunQuery excludes expired and non-Active roommat
   assert.deepEqual(entries, [{ code: 'WB-RM-775554', lastmod: '2026-11-28' }]);
 });
 
-test('buildSitemapXml generates valid XML with static routes, live properties, and live + baseline roommates', () => {
+test('buildSitemapXml generates valid XML with static routes, live properties, live + baseline roommates, and populated locations only', () => {
   const xml = buildSitemapXml({
     properties: [
       { code: 'WB-1001', lastmod: '2026-11-25' },
       { code: 'WB-385631', lastmod: '2026-11-26' },
     ],
     roommates: [{ code: 'WB-RM-775554', lastmod: '2026-11-28' }],
+    activeLocationPaths: [
+      '/flats-for-rent-in-wadgaon-sheri-pune',
+      '/roommates-in-wakad-pune',
+    ],
     today: '2026-11-29',
   });
 
@@ -132,6 +136,12 @@ test('buildSitemapXml generates valid XML with static routes, live properties, a
   assert.ok(xml.includes(`<loc>${CANONICAL_ORIGIN}/roommates-in-pune</loc>`));
   assert.ok(!xml.includes(`<loc>${CANONICAL_ORIGIN}/roommates</loc>`));
   assert.ok(xml.includes(`<loc>${CANONICAL_ORIGIN}/owner-add-property</loc>`));
+  assert.ok(xml.includes(`<loc>${CANONICAL_ORIGIN}/flats-for-rent-in-wadgaon-sheri-pune</loc>`));
+  assert.ok(xml.includes(`<loc>${CANONICAL_ORIGIN}/roommates-in-wakad-pune</loc>`));
+  assert.ok(!/\/rooms-for-rent-in-(?!pune<)[a-z0-9-]+-pune/.test(xml));
+  assert.ok(!xml.includes(`/shared-room-in-`));
+  assert.ok(xml.includes(`<loc>${CANONICAL_ORIGIN}/rooms-for-rent-in-pune</loc>`));
+  assert.ok(!xml.includes(`/flats-for-rent-in-baner-pune</loc>`));
   assert.ok(xml.includes(`<loc>${CANONICAL_ORIGIN}/property/WB-1001</loc>`));
   assert.ok(xml.includes(`<loc>${CANONICAL_ORIGIN}/property/WB-385631</loc>`));
   assert.ok(xml.includes(`<loc>${CANONICAL_ORIGIN}/roommate/WB-RM-1001</loc>`));
@@ -141,7 +151,7 @@ test('buildSitemapXml generates valid XML with static routes, live properties, a
   assert.ok(!xml.includes(`/property/WB-1004</loc>`));
 });
 
-test('buildSitemapXml falls back to baseline properties when Firestore query returns empty', () => {
+test('buildSitemapXml falls back to baseline properties and their locations when Firestore query returns empty', () => {
   const xml = buildSitemapXml({
     properties: [],
     roommates: [],
@@ -155,4 +165,7 @@ test('buildSitemapXml falls back to baseline properties when Firestore query ret
   assert.ok(!BASELINE_PROPERTY_CODES.includes('WB-1007' as never));
   assert.ok(!BASELINE_PROPERTY_CODES.includes('WB-1009' as never));
   assert.ok(xml.includes(`<loc>${CANONICAL_ORIGIN}/roommate/WB-RM-1001</loc>`));
+  assert.ok(xml.includes(`<loc>${CANONICAL_ORIGIN}/flats-for-rent-in-wadgaon-sheri-pune</loc>`));
+  assert.ok(xml.includes(`<loc>${CANONICAL_ORIGIN}/roommates-in-wakad-pune</loc>`));
+  assert.ok(!xml.includes(`/flats-for-rent-in-baner-pune</loc>`));
 });

@@ -220,7 +220,7 @@
       "destination": "/api/seo-page?path=/post-roommate"
     },
     {
-      "source": "/:path((?!api/|assets/|robots\\.txt|sitemap\\.xml|google2adcd6d0a00c6ea6\\.html|favicon\\.ico).*)",
+      "source": "/:path((?!api/|assets/|src/|__/|\\.well-known/|robots\\.txt|sitemap\\.xml|google2adcd6d0a00c6ea6\\.html|favicon\\.|apple-touch-icon|manifest\\.).*)",
       "destination": "/api/seo-page?path=/:path"
     }
   ]

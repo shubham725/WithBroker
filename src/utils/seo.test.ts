@@ -22,6 +22,7 @@ import {
   buildNotFoundHtml,
   buildPropertyOgMetadata,
   buildRoommateOgMetadata,
+  classifyFirestoreLookupFailure,
   injectNoIndexIntoHtml,
   injectOwnerFormIntoHtml,
   injectPropertyOgIntoHtml,
@@ -350,7 +351,7 @@ test('buildSeoPropertyAltText generates descriptive Pune alt text', () => {
   assert.equal(alt, '1BHK semi-furnished flat for rent in Wadgaon Sheri, Pune — Photo 2');
 });
 
-test('sitemap includes About, Contact, FAQ, Pune areas, categories, guides, and excludes admin routes', () => {
+test('sitemap includes About, Contact, FAQ, populated Pune areas, categories, guides, and excludes empty/duplicate areas and admin routes', () => {
   const xml = buildSitemapXml({
     properties: [{ code: 'WB-1001', lastmod: '2026-11-29' }],
     roommates: [{ code: 'WB-RM-1001', lastmod: '2026-11-29' }],
@@ -360,8 +361,11 @@ test('sitemap includes About, Contact, FAQ, Pune areas, categories, guides, and 
   assert.ok(xml.includes('https://www.withbrokers.in/contact'));
   assert.ok(xml.includes('https://www.withbrokers.in/faq'));
   assert.ok(xml.includes('https://www.withbrokers.in/flats-for-rent-in-wadgaon-sheri-pune'));
-  assert.ok(xml.includes('https://www.withbrokers.in/flats-for-rent-in-hadapsar-pune'));
-  assert.ok(xml.includes('https://www.withbrokers.in/roommates-in-viman-nagar-pune'));
+  assert.ok(xml.includes('https://www.withbrokers.in/roommates-in-wakad-pune'));
+  assert.ok(!xml.includes('https://www.withbrokers.in/flats-for-rent-in-hadapsar-pune'));
+  assert.ok(!/\/rooms-for-rent-in-(?!pune<)[a-z0-9-]+-pune/.test(xml));
+  assert.ok(!xml.includes('/shared-room-in-'));
+  assert.ok(xml.includes('https://www.withbrokers.in/rooms-for-rent-in-pune'));
   assert.ok(xml.includes('https://www.withbrokers.in/1bhk-flats-for-rent-in-pune'));
   assert.ok(xml.includes('https://www.withbrokers.in/guides/how-to-find-a-flat-for-rent-in-pune'));
   assert.ok(xml.includes('https://www.withbrokers.in/guides'));
@@ -436,5 +440,101 @@ test('vercel.json and public/robots.txt enforce canonical redirects, 404 catch-a
   assert.ok(robotsTxt.includes('Disallow: /api/submissions'));
   assert.ok(robotsTxt.includes('Allow: /api/property-image/'));
   assert.ok(robotsTxt.includes('Sitemap: https://www.withbrokers.in/sitemap.xml'));
+});
+
+test('Node 22.x engine, Firestore 403 vs 404/503 classification, locality noindex/unique content, and Vercel catch-all exclusions', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
+    engines?: { node?: string };
+  };
+  assert.equal(pkg.engines?.node, '22.x');
+
+  // 1. Confirmed doc-level 403 under healthy collection rules -> not_found (404)
+  assert.equal(
+    classifyFirestoreLookupFailure(
+      403,
+      { code: 403, status: 'PERMISSION_DENIED', message: 'Missing or insufficient permissions.', reasons: [] },
+      true
+    ),
+    'not_found'
+  );
+  // 2. Systemic 403 when collection health probe fails -> error (503)
+  assert.equal(
+    classifyFirestoreLookupFailure(
+      403,
+      { code: 403, status: 'PERMISSION_DENIED', message: 'Missing or insufficient permissions.', reasons: [] },
+      false
+    ),
+    'error'
+  );
+  // 3. Billing / disabled API / App Check 403 even if collection probe skipped -> error (503)
+  assert.equal(
+    classifyFirestoreLookupFailure(
+      403,
+      { code: 403, status: 'PERMISSION_DENIED', message: 'Cloud Firestore API has not been used in project', reasons: ['SERVICE_DISABLED'] },
+      true
+    ),
+    'error'
+  );
+  // 4. Missing database 404 -> error (503), missing doc 404 -> not_found (404)
+  assert.equal(
+    classifyFirestoreLookupFailure(
+      404,
+      { code: 404, status: 'NOT_FOUND', message: 'The database bad-db does not exist for project arcane-fort-qvc14.', reasons: [] },
+      true
+    ),
+    'error'
+  );
+  assert.equal(
+    classifyFirestoreLookupFailure(
+      404,
+      { code: 404, status: 'NOT_FOUND', message: 'Document not found', reasons: [] },
+      true
+    ),
+    'not_found'
+  );
+
+  // Secondary duplicate locality variants must always stay noindex, follow
+  const roomsHtml = injectSeoLandingIntoHtml(
+    MOCK_HTML,
+    '/rooms-for-rent-in-wadgaon-sheri-pune',
+    'https://www.withbrokers.in',
+    { matchedProperties: [SAMPLE_PROPERTIES[0]], isIndexable: true }
+  );
+  assert.ok(roomsHtml?.includes('<meta name="robots" content="noindex, follow" />'));
+
+  // Empty primary locality page must stay noindex, follow
+  const emptyBanerHtml = injectSeoLandingIntoHtml(
+    MOCK_HTML,
+    '/flats-for-rent-in-baner-pune',
+    'https://www.withbrokers.in',
+    { matchedProperties: [], isIndexable: false }
+  );
+  assert.ok(emptyBanerHtml?.includes('<meta name="robots" content="noindex, follow" />'));
+  assert.ok(emptyBanerHtml?.includes('No live rental properties are currently open in Baner'));
+
+  // Populated primary locality page must be indexable and contain live listing summary
+  const populatedWadgaonHtml = injectSeoLandingIntoHtml(
+    MOCK_HTML,
+    '/flats-for-rent-in-wadgaon-sheri-pune',
+    'https://www.withbrokers.in',
+    { matchedProperties: [SAMPLE_PROPERTIES[0]], isIndexable: true }
+  );
+  assert.ok(populatedWadgaonHtml?.includes('<meta name="robots" content="index, follow, max-image-preview:large" />'));
+  assert.ok(populatedWadgaonHtml?.includes(SAMPLE_PROPERTIES[0].title));
+  assert.ok(populatedWadgaonHtml?.includes(`/property/${SAMPLE_PROPERTIES[0].propertyCode}`));
+
+  // Verify Vercel catch-all negative lookahead excludes auth, static src, API, well-known, and favicons
+  const vercelCfg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'vercel.json'), 'utf8')) as {
+    redirects?: Array<{ source?: string; destination?: string; has?: Array<{ value?: string }> }>;
+    rewrites?: Array<{ source?: string; destination?: string }>;
+  };
+  const catchAll = vercelCfg.rewrites?.find((r) => r.destination === '/api/seo-page?path=/:path');
+  assert.ok(catchAll?.source);
+  for (const token of ['api/', 'assets/', 'src/', '__/', 'favicon\\.', 'manifest\\.']) {
+    assert.ok(catchAll.source.includes(token), `Catch-all rewrite must exclude ${token}`);
+  }
+  for (const r of vercelCfg.redirects || []) {
+    assert.notEqual(r.source, r.destination);
+  }
 });
 

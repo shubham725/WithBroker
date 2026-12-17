@@ -4,9 +4,9 @@ import {
   getProductionSpaHtml,
   injectNoIndexIntoHtml,
   injectOwnerFormIntoHtml,
-  injectSeoLandingIntoHtml,
   injectSpaRouteIntoHtml,
   isNonCanonicalVercelHost,
+  renderSeoLandingHtmlWithLiveInventory,
   resolveRequestOrigin,
 } from '../src/lib/propertyOg.ts';
 
@@ -92,7 +92,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       html = injectOwnerFormIntoHtml(builtHtml, origin);
     } else {
       html =
-        injectSeoLandingIntoHtml(builtHtml, pathname, origin) ||
+        (await renderSeoLandingHtmlWithLiveInventory(builtHtml, pathname, origin)) ||
         injectSpaRouteIntoHtml(builtHtml, pathname, origin);
     }
 

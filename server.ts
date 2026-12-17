@@ -15,9 +15,9 @@ import {
   injectOwnerFormIntoHtml,
   injectPropertyOgIntoHtml,
   injectRoommateOgIntoHtml,
-  injectSeoLandingIntoHtml,
   injectSpaRouteIntoHtml,
   isNonCanonicalVercelHost,
+  renderSeoLandingHtmlWithLiveInventory,
   resolveRequestOrigin,
 } from './src/lib/propertyOg.ts';
 import sitemapHandler from './api/sitemap.ts';
@@ -874,7 +874,7 @@ async function startServer() {
         const matchedHtml =
           normalizedPath === '/owner-add-property'
             ? injectOwnerFormIntoHtml(baseHtml, origin)
-            : injectSeoLandingIntoHtml(baseHtml, req.path, origin) ||
+            : (await renderSeoLandingHtmlWithLiveInventory(baseHtml, req.path, origin)) ||
               injectSpaRouteIntoHtml(baseHtml, req.path, origin);
 
         if (!matchedHtml) {
@@ -982,13 +982,13 @@ async function startServer() {
     });
 
     app.use(express.static(distPath, { index: false }));
-    app.get('*', (req, res) => {
+    app.get('*', async (req, res) => {
       const origin = resolveRequestOrigin(req.headers);
       const normalizedPath = req.path.replace(/\/+$/, '').toLowerCase() || '/';
       const matchedHtml =
         normalizedPath === '/owner-add-property'
           ? injectOwnerFormIntoHtml(distIndexHtml, origin)
-          : injectSeoLandingIntoHtml(distIndexHtml, req.path, origin) ||
+          : (await renderSeoLandingHtmlWithLiveInventory(distIndexHtml, req.path, origin)) ||
             injectSpaRouteIntoHtml(distIndexHtml, req.path, origin);
 
       if (matchedHtml) {

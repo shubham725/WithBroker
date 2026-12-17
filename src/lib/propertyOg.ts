@@ -23,8 +23,17 @@ import {
   buildLocationSeoCopy,
   extractPropertyCodeFromSlug,
   extractRoommateCodeFromSlug,
+  propertyMatchesSeoArea,
   resolveSeoLandingRoute,
+  roommateMatchesSeoArea,
 } from '../data/seoCatalog.ts';
+import type { FurnishingStatus, PropertyListing, PropertyType } from '../types/property.ts';
+import type {
+  PreferredGender,
+  PublicRoommateListing,
+  RoommateFurnishing,
+  RoommateRoomType,
+} from '../types/roommate.ts';
 
 const DEFAULT_FIREBASE_PROJECT_ID = 'arcane-fort-qvc14';
 const DEFAULT_FIREBASE_DATABASE_ID = 'ai-studio-withbroker-27c2512f-6329-4c63-a8d3-25d926a9fd8c';
@@ -241,6 +250,19 @@ export type LookupResult<T> =
   | { status: 'not_found' }
   | { status: 'error'; reason: string };
 
+export interface FirestoreErrorPayload {
+  code?: number;
+  status?: string;
+  message?: string;
+  reasons: string[];
+}
+
+export interface ActiveSeoInventory {
+  properties: PropertyListing[];
+  roommates: PublicRoommateListing[];
+  source: 'firestore' | 'fallback';
+}
+
 const ACTIVE_BASELINE_PROPERTY_CODES = new Set([
   'WB-1001',
   'WB-1002',
@@ -248,6 +270,174 @@ const ACTIVE_BASELINE_PROPERTY_CODES = new Set([
   'WB-1005',
   'WB-1008',
 ]);
+
+const COLLECTION_HEALTH_TTL_MS = 60_000;
+const healthyCollectionUntilMs = new Map<string, number>();
+
+const INVENTORY_CACHE_TTL_MS = 60_000;
+let cachedSeoInventory: { expiresAt: number; data: ActiveSeoInventory } | null = null;
+
+function buildFirestoreRunQueryUrl(): string {
+  const cfg = loadFirebaseConfig();
+  const projectId = encodeURIComponent(cfg.projectId);
+  const databaseId = encodeURIComponent(cfg.firestoreDatabaseId || '(default)');
+  const keyParam = cfg.apiKey ? `?key=${encodeURIComponent(cfg.apiKey)}` : '';
+  return `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents:runQuery${keyParam}`;
+}
+
+export async function parseFirestoreErrorResponse(res: Response): Promise<FirestoreErrorPayload> {
+  const reasons: string[] = [];
+  try {
+    const raw = await res.text();
+    if (!raw) return { reasons };
+    const parsed = JSON.parse(raw) as {
+      error?: {
+        code?: number;
+        status?: string;
+        message?: string;
+        details?: Array<{ reason?: string }>;
+      };
+    };
+    const err = parsed?.error;
+    if (Array.isArray(err?.details)) {
+      for (const detail of err.details) {
+        if (typeof detail?.reason === 'string' && detail.reason.trim()) {
+          reasons.push(detail.reason.trim());
+        }
+      }
+    }
+    return {
+      code: typeof err?.code === 'number' ? err.code : undefined,
+      status: typeof err?.status === 'string' ? err.status : undefined,
+      message: typeof err?.message === 'string' ? err.message : undefined,
+      reasons,
+    };
+  } catch {
+    return { reasons };
+  }
+}
+
+const SYSTEMIC_403_REASONS = new Set([
+  'SERVICE_DISABLED',
+  'API_KEY_INVALID',
+  'API_KEY_SERVICE_BLOCKED',
+  'BILLING_DISABLED',
+  'RESOURCE_EXHAUSTED',
+  'SECURITY_POLICY_VIOLATED',
+  'CONSUMER_INVALID',
+  'CONSUMER_SUSPENDED',
+]);
+
+/**
+ * Classifies a failed Firestore REST lookup (`403` or `404`) so confirmed missing/private
+ * documents return `not_found` (HTTP 404), whereas missing databases, disabled APIs,
+ * billing/quota errors, or systemic permission outages return `error` (HTTP 503).
+ */
+export function classifyFirestoreLookupFailure(
+  httpStatus: number,
+  payload: FirestoreErrorPayload | null,
+  collectionHealthy: boolean
+): 'not_found' | 'error' {
+  const msg = (payload?.message || '').toLowerCase();
+  const statusStr = (payload?.status || '').toUpperCase();
+  const reasons = payload?.reasons || [];
+
+  if (httpStatus === 404) {
+    if (
+      /database\s+.+\s+does\s+not\s+exist|project\s+.+\s+does\s+not\s+exist|parent\s+resource/i.test(
+        msg
+      ) ||
+      reasons.some((r) => r === 'DATABASE_NOT_FOUND' || r === 'PROJECT_NOT_FOUND')
+    ) {
+      return 'error';
+    }
+    return 'not_found';
+  }
+
+  if (httpStatus === 403) {
+    if (
+      reasons.some((r) => SYSTEMIC_403_REASONS.has(r)) ||
+      (statusStr && statusStr !== 'PERMISSION_DENIED') ||
+      /service.*disabled|api\s*key|billing|quota|app\s*check|has\s+not\s+been\s+used\s+in\s+project|caller\s+does\s+not\s+have\s+permission/i.test(
+        msg
+      )
+    ) {
+      return 'error';
+    }
+    return collectionHealthy ? 'not_found' : 'error';
+  }
+
+  return 'error';
+}
+
+/**
+ * Probes public collection list permissions (`limit: 1`) when a document GET returns HTTP 403.
+ * Positive checks are cached for 60s; failures are never cached.
+ * (`property_photos` restricts `list` to admin, so photo 403 checks verify `public_properties` list health.)
+ */
+export async function verifyPublicCollectionHealthy(collectionName: string): Promise<boolean> {
+  const probeCollection =
+    collectionName === 'public_roommates' ? 'public_roommates' : 'public_properties';
+  const now = Date.now();
+  const cachedUntil = healthyCollectionUntilMs.get(probeCollection) || 0;
+  if (cachedUntil > now) {
+    return true;
+  }
+
+  const structuredQuery =
+    probeCollection === 'public_roommates'
+      ? {
+          select: { fields: [{ fieldPath: '__name__' }] },
+          from: [{ collectionId: 'public_roommates' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'status' },
+              op: 'EQUAL',
+              value: { stringValue: 'Active' },
+            },
+          },
+          limit: 1,
+        }
+      : {
+          select: { fields: [{ fieldPath: '__name__' }] },
+          from: [{ collectionId: 'public_properties' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'workflowStatus' },
+              op: 'EQUAL',
+              value: { stringValue: 'Available' },
+            },
+          },
+          limit: 1,
+        };
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 3500);
+  try {
+    const res = await fetch(buildFirestoreRunQueryUrl(), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ structuredQuery }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return false;
+    }
+    const parsed = (await res.json()) as unknown;
+    if (Array.isArray(parsed)) {
+      healthyCollectionUntilMs.set(probeCollection, Date.now() + COLLECTION_HEALTH_TTL_MS);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 async function fetchFirestoreDocumentWithStatus(
   collectionName: string,
@@ -266,9 +456,34 @@ async function fetchFirestoreDocumentWithStatus(
         signal: controller.signal,
       });
 
-      // With our security rules, missing documents or private/pending documents return 404 or 403.
       if (res.status === 404 || res.status === 403) {
-        return { status: 'not_found' };
+        const payload = await parseFirestoreErrorResponse(res);
+        if (res.status === 404) {
+          const outcome = classifyFirestoreLookupFailure(404, payload, true);
+          return outcome === 'error'
+            ? {
+                status: 'error',
+                reason: payload.message || 'Configured Firestore database or project was not found.',
+              }
+            : { status: 'not_found' };
+        }
+
+        const quickCheck = classifyFirestoreLookupFailure(403, payload, true);
+        if (quickCheck === 'error') {
+          return {
+            status: 'error',
+            reason: payload.message || 'Firestore API or billing configuration denied access.',
+          };
+        }
+
+        const collectionHealthy = await verifyPublicCollectionHealthy(collectionName);
+        if (classifyFirestoreLookupFailure(403, payload, collectionHealthy) === 'not_found') {
+          return { status: 'not_found' };
+        }
+        return {
+          status: 'error',
+          reason: payload.message || `Firestore public collection health check failed for ${collectionName}.`,
+        };
       }
 
       if (res.ok) {
@@ -1000,15 +1215,22 @@ export function injectRoommateOgIntoHtml(
   return replaceSsrRootContent(html, ssrMainBody);
 }
 
+export interface SeoLandingInjectOptions {
+  matchedProperties?: PropertyListing[];
+  matchedRoommates?: PublicRoommateListing[];
+  isIndexable?: boolean;
+}
+
 /**
  * Injects complete SSR SEO metadata, Open Graph/Twitter cards, Schema.org JSON-LD
- * (BreadcrumbList, FAQPage, Article / CollectionPage), and semantic `<noscript>` content
- * for all Pune SEO landing pages (20 areas × 4 intents, category/owner hubs, and 7 rental guides).
+ * (BreadcrumbList, FAQPage, Article / CollectionPage), and semantic `#root` content
+ * for all Pune SEO landing pages (20 areas, category/owner hubs, About/Contact/FAQ, and guides).
  */
 export function injectSeoLandingIntoHtml(
   baseHtml: string,
   pathname: string,
-  origin: string
+  origin: string,
+  options?: SeoLandingInjectOptions
 ): string | null {
   const match = resolveSeoLandingRoute(pathname);
   if (!match) return null;
@@ -1142,20 +1364,67 @@ export function injectSeoLandingIntoHtml(
     intro = `${match.area.intro} ${match.area.commuteNote}`;
     faqs = match.area.faqs;
 
-    const parentPath =
-      match.variant === 'roommates' || match.variant === 'shared-room'
-        ? '/roommates-in-pune'
-        : '/flats-for-rent-in-pune';
-    const parentLabel =
-      match.variant === 'roommates' || match.variant === 'shared-room'
-        ? 'Roommates in Pune'
-        : 'Flats for Rent in Pune';
+    const isRoommateVariant = match.variant === 'roommates' || match.variant === 'shared-room';
+    const isSecondaryVariant = match.variant === 'rooms' || match.variant === 'shared-room';
+    const matchedProps = options?.matchedProperties || [];
+    const matchedRms = options?.matchedRoommates || [];
+    const landmarkLine = match.area.landmarks.length
+      ? `Key landmarks: ${match.area.landmarks.join(', ')} (${match.area.zone}).`
+      : `Zone: ${match.area.zone}.`;
+
+    const inventorySectionHtml = (() => {
+      if (isRoommateVariant && matchedRms.length > 0) {
+        const rents = matchedRms.map((r) => r.rent).filter((v) => v > 0);
+        const minRent = rents.length ? formatInrPlain(Math.min(...rents)) : '';
+        const maxRent = rents.length ? formatInrPlain(Math.max(...rents)) : '';
+        const rangeText =
+          minRent && maxRent ? (minRent === maxRent ? minRent : `${minRent}–${maxRent}`) : '';
+        const itemsHtml = matchedRms
+          .slice(0, 8)
+          .map(
+            (rm) =>
+              `<li><a href="/roommate/${encodeURIComponent(rm.listingCode)}">${escapeHtmlAttr(
+                `${rm.peopleRequired} ${rm.preferredGender === 'Any' ? 'Roommate' : `${rm.preferredGender} Roommate`} Required (${rm.roomType}) in ${rm.location}`
+              )}</a> — ${escapeHtmlAttr(formatInrPlain(rm.rent))}/person · ${escapeHtmlAttr(rm.furnishing)}</li>`
+          )
+          .join('');
+        return `<section><h2>Active Roommate Vacancies in ${escapeHtmlAttr(match.area.name)} (${matchedRms.length} Live)</h2><p>${escapeHtmlAttr(landmarkLine)}${rangeText ? ` Per-person rent ranges from ${escapeHtmlAttr(rangeText)}/month.` : ''}</p><ul>${itemsHtml}</ul></section>`;
+      }
+      if (!isRoommateVariant && matchedProps.length > 0) {
+        const rents = matchedProps.map((p) => p.monthlyRent).filter((v) => v > 0);
+        const minRent = rents.length ? formatInrPlain(Math.min(...rents)) : '';
+        const maxRent = rents.length ? formatInrPlain(Math.max(...rents)) : '';
+        const rangeText =
+          minRent && maxRent ? (minRent === maxRent ? minRent : `${minRent}–${maxRent}`) : '';
+        const typesAvailable = Array.from(new Set(matchedProps.map((p) => p.propertyType))).join(', ');
+        const itemsHtml = matchedProps
+          .slice(0, 8)
+          .map(
+            (prop) =>
+              `<li><a href="/property/${encodeURIComponent(prop.propertyCode)}">${escapeHtmlAttr(
+                `${prop.title} (${prop.propertyType})`
+              )}</a> — ${escapeHtmlAttr(formatInrPlain(prop.monthlyRent))}/month · ${escapeHtmlAttr(prop.furnishing)}</li>`
+          )
+          .join('');
+        return `<section><h2>Available Rental Properties in ${escapeHtmlAttr(match.area.name)} (${matchedProps.length} Live)</h2><p>${escapeHtmlAttr(landmarkLine)} Available configurations: ${escapeHtmlAttr(typesAvailable)}.${rangeText ? ` Monthly rent ranges from ${escapeHtmlAttr(rangeText)}.` : ''}</p><ul>${itemsHtml}</ul></section>`;
+      }
+      return `<section><h2>${escapeHtmlAttr(match.area.name)} Locality Guide</h2><p>${escapeHtmlAttr(landmarkLine)}</p><p>No live ${isRoommateVariant ? 'roommate vacancies' : 'rental properties'} are currently open in ${escapeHtmlAttr(match.area.name)}. Browse nearby Pune hubs below or <a href="/owner-add-property">list your property free</a>.</p></section>`;
+    })();
+
+    extraBodyHtml = inventorySectionHtml;
+
+    const parentPath = isRoommateVariant ? '/roommates-in-pune' : '/flats-for-rent-in-pune';
+    const parentLabel = isRoommateVariant ? 'Roommates in Pune' : 'Flats for Rent in Pune';
 
     extraLinks = [
-      { href: `/flats-for-rent-in-${match.area.slug}-pune`, label: `Flats in ${match.area.name}` },
-      { href: `/rooms-for-rent-in-${match.area.slug}-pune`, label: `Rooms in ${match.area.name}` },
-      { href: `/roommates-in-${match.area.slug}-pune`, label: `Roommates in ${match.area.name}` },
-      { href: `/shared-room-in-${match.area.slug}-pune`, label: `Shared rooms in ${match.area.name}` },
+      ...(isSecondaryVariant || isRoommateVariant
+        ? [{ href: `/flats-for-rent-in-${match.area.slug}-pune`, label: `Flats in ${match.area.name}` }]
+        : []),
+      ...(!isRoommateVariant
+        ? [{ href: `/roommates-in-${match.area.slug}-pune`, label: `Roommates in ${match.area.name}` }]
+        : []),
+      { href: '/flats-for-rent-in-pune', label: 'All Flats for Rent in Pune' },
+      { href: '/roommates-in-pune', label: 'All Roommates in Pune' },
       ...match.area.nearbySlugs.slice(0, 4).map((slug) => {
         const nearby = PUNE_SEO_AREAS.find((a) => a.slug === slug);
         return {
@@ -1313,10 +1582,31 @@ export function injectSeoLandingIntoHtml(
     '@graph': graph,
   });
 
+  let robotsDirective = 'index, follow, max-image-preview:large';
+  if (match.type === 'location') {
+    if (match.variant === 'rooms' || match.variant === 'shared-room') {
+      robotsDirective = 'noindex, follow';
+    } else if (typeof options?.isIndexable === 'boolean') {
+      robotsDirective = options.isIndexable
+        ? 'index, follow, max-image-preview:large'
+        : 'noindex, follow';
+    } else if (match.variant === 'flats' && options?.matchedProperties) {
+      robotsDirective =
+        options.matchedProperties.length > 0
+          ? 'index, follow, max-image-preview:large'
+          : 'noindex, follow';
+    } else if (match.variant === 'roommates' && options?.matchedRoommates) {
+      robotsDirective =
+        options.matchedRoommates.length > 0
+          ? 'index, follow, max-image-preview:large'
+          : 'noindex, follow';
+    }
+  }
+
   const headTags = [
     `<title>${escapeHtmlAttr(title)}</title>`,
     `<meta name="description" content="${escapeHtmlAttr(description)}" />`,
-    `<meta name="robots" content="index, follow, max-image-preview:large" />`,
+    `<meta name="robots" content="${escapeHtmlAttr(robotsDirective)}" />`,
     `<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />`,
     `<meta property="og:site_name" content="${escapeHtmlAttr(SITE_NAME)}" />`,
     `<meta property="og:locale" content="en_IN" />`,
@@ -1369,6 +1659,268 @@ export function injectSeoLandingIntoHtml(
       </main>`;
 
   return replaceSsrRootContent(html, ssrMainBody);
+}
+
+/**
+ * Fetches live active properties & roommates from Firestore (cached 60s) so locality SSR pages
+ * can index only populated primary pages and embed genuine area-specific rental data.
+ */
+export async function fetchActiveSeoInventory(): Promise<ActiveSeoInventory> {
+  const now = Date.now();
+  if (cachedSeoInventory && cachedSeoInventory.expiresAt > now) {
+    return cachedSeoInventory.data;
+  }
+
+  const runQuery = async (structuredQuery: Record<string, unknown>) => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 3500);
+    try {
+      const res = await fetch(buildFirestoreRunQueryUrl(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ structuredQuery }),
+        signal: controller.signal,
+      });
+      if (!res.ok) return null;
+      const json = (await res.json()) as unknown;
+      return Array.isArray(json)
+        ? (json as Array<{ document?: FirestoreRestDoc }>)
+        : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
+
+  const [propRows, rmRows] = await Promise.all([
+    runQuery({
+      select: {
+        fields: [
+          { fieldPath: 'propertyCode' },
+          { fieldPath: 'title' },
+          { fieldPath: 'propertyType' },
+          { fieldPath: 'locality' },
+          { fieldPath: 'subLocality' },
+          { fieldPath: 'localitySlug' },
+          { fieldPath: 'publicAreaNote' },
+          { fieldPath: 'monthlyRent' },
+          { fieldPath: 'furnishing' },
+          { fieldPath: 'availabilityLabel' },
+          { fieldPath: 'workflowStatus' },
+        ],
+      },
+      from: [{ collectionId: 'public_properties' }],
+      where: {
+        fieldFilter: {
+          field: { fieldPath: 'workflowStatus' },
+          op: 'EQUAL',
+          value: { stringValue: 'Available' },
+        },
+      },
+      limit: 500,
+    }),
+    runQuery({
+      select: {
+        fields: [
+          { fieldPath: 'listingCode' },
+          { fieldPath: 'roomType' },
+          { fieldPath: 'flatOccupancy' },
+          { fieldPath: 'location' },
+          { fieldPath: 'localitySlug' },
+          { fieldPath: 'publicBuildingName' },
+          { fieldPath: 'rent' },
+          { fieldPath: 'preferredGender' },
+          { fieldPath: 'peopleRequired' },
+          { fieldPath: 'furnishing' },
+          { fieldPath: 'description' },
+          { fieldPath: 'status' },
+          { fieldPath: 'expiresAt' },
+        ],
+      },
+      from: [{ collectionId: 'public_roommates' }],
+      where: {
+        fieldFilter: {
+          field: { fieldPath: 'status' },
+          op: 'EQUAL',
+          value: { stringValue: 'Active' },
+        },
+      },
+      limit: 500,
+    }),
+  ]);
+
+  if (!propRows && !rmRows) {
+    return {
+      properties: SAMPLE_PROPERTIES.filter(
+        (p) => p.listingStatus === 'active' && p.availabilityLabel !== 'Rented Out'
+      ),
+      roommates: BASELINE_ROOMMATE_LISTINGS.filter((r) => r.status === 'Active'),
+      source: 'fallback',
+    };
+  }
+
+  const properties: PropertyListing[] = [];
+  if (propRows) {
+    for (const row of propRows) {
+      const doc = row.document;
+      if (!doc?.fields) continue;
+      const fields = doc.fields;
+      const workflowStatus = getString(fields, 'workflowStatus');
+      const availabilityLabel = getString(fields, 'availabilityLabel') || 'Available';
+      if (workflowStatus !== 'Available' || availabilityLabel === 'Rented Out') continue;
+      const fallbackId = doc.name ? doc.name.split('/').pop() || '' : '';
+      const propertyCode = getString(fields, 'propertyCode') || fallbackId;
+      if (!VALID_ID_RE.test(propertyCode)) continue;
+      properties.push({
+        id: propertyCode,
+        propertyCode,
+        title: getString(fields, 'title') || 'Rental Flat in Pune',
+        propertyType: (getString(fields, 'propertyType') || '1BHK') as PropertyType,
+        locality: getString(fields, 'locality') || 'Pune',
+        subLocality: getString(fields, 'subLocality'),
+        localitySlug: getString(fields, 'localitySlug'),
+        publicAreaNote: getString(fields, 'publicAreaNote'),
+        coordinates: { lat: 18.55, lng: 73.92 },
+        monthlyRent: Math.round(getNumber(fields, 'monthlyRent')),
+        securityDeposit: null,
+        brokerageStatus: 'Applicable',
+        brokerageAmount: 0,
+        furnishing: (getString(fields, 'furnishing') || 'Semi-Furnished') as FurnishingStatus,
+        bathroomType: '',
+        parking: '',
+        waterAvailability: '',
+        liftAvailability: '',
+        suitableFor: 'Family / Bachelors',
+        availableFrom: 'Immediate',
+        availabilityLabel: 'Available',
+        listingStatus: 'active',
+        workflowStatus: 'Available',
+        isDemoListing: false,
+        shortDescription: '',
+        fullDescription: '',
+        additionalNotes: '',
+        facilities: [],
+        images: [],
+      });
+    }
+  } else {
+    properties.push(
+      ...SAMPLE_PROPERTIES.filter(
+        (p) => p.listingStatus === 'active' && p.availabilityLabel !== 'Rented Out'
+      )
+    );
+  }
+
+  const roommateMap = new Map<string, PublicRoommateListing>();
+  for (const baseRm of BASELINE_ROOMMATE_LISTINGS) {
+    if (baseRm.status === 'Active') {
+      roommateMap.set(baseRm.listingCode, baseRm);
+    }
+  }
+  if (rmRows) {
+    for (const row of rmRows) {
+      const doc = row.document;
+      if (!doc?.fields) continue;
+      const fields = doc.fields;
+      if (getString(fields, 'status') !== 'Active') continue;
+      const expiresIso = fields.expiresAt?.timestampValue || getString(fields, 'expiresAt');
+      if (expiresIso) {
+        const expMs = Date.parse(expiresIso);
+        if (Number.isFinite(expMs) && expMs <= now) continue;
+      }
+      const fallbackId = doc.name ? doc.name.split('/').pop() || '' : '';
+      const listingCode = getString(fields, 'listingCode') || fallbackId;
+      if (!VALID_ID_RE.test(listingCode)) continue;
+      roommateMap.set(listingCode, {
+        id: listingCode,
+        listingCode,
+        userId: 'public',
+        listingType: 'have_room',
+        flatOccupancy:
+          (getString(fields, 'flatOccupancy') as PublicRoommateListing['flatOccupancy']) ||
+          'Pre-Occupied Flat',
+        posterFirstName: 'Resident',
+        gender: 'Prefer not to say',
+        age: null,
+        occupation: 'Working Professional',
+        roomType: (getString(fields, 'roomType') || 'Room') as RoommateRoomType,
+        location: getString(fields, 'location') || 'Pune',
+        localitySlug: getString(fields, 'localitySlug'),
+        publicBuildingName: getString(fields, 'publicBuildingName') || null,
+        showExactAddress: false,
+        showPublicContact: false,
+        publicWhatsappNumber: null,
+        rent: Math.round(getNumber(fields, 'rent')),
+        deposit: 0,
+        brokerage: 0,
+        furnishing: (getString(fields, 'furnishing') || 'Semi-Furnished') as RoommateFurnishing,
+        availableFrom: '',
+        existingRoommates: 1,
+        peopleRequired: Math.max(1, Math.round(getNumber(fields, 'peopleRequired') || 1)),
+        preferredGender: (getString(fields, 'preferredGender') || 'Any') as PreferredGender,
+        preferredOccupation: 'Any',
+        preferredAgeRange: null,
+        foodPreference: null,
+        smokingPreference: null,
+        description: getString(fields, 'description'),
+        images: [],
+        status: 'Active',
+        createdAt: '',
+        approvedAt: null,
+        updatedAt: '',
+        expiresAt: expiresIso || '',
+      });
+    }
+  }
+
+  const data: ActiveSeoInventory = {
+    properties,
+    roommates: Array.from(roommateMap.values()),
+    source: 'firestore',
+  };
+  cachedSeoInventory = {
+    expiresAt: now + INVENTORY_CACHE_TTL_MS,
+    data,
+  };
+  return data;
+}
+
+/**
+ * Renders any SEO landing page with live Pune inventory injected so locality pages
+ * only index when active properties/roommates exist and duplicate sub-variants stay noindex.
+ */
+export async function renderSeoLandingHtmlWithLiveInventory(
+  baseHtml: string,
+  pathname: string,
+  origin: string
+): Promise<string | null> {
+  const match = resolveSeoLandingRoute(pathname);
+  if (!match) return null;
+
+  if (match.type !== 'location') {
+    return injectSeoLandingIntoHtml(baseHtml, pathname, origin);
+  }
+
+  const inventory = await fetchActiveSeoInventory();
+  const matchedProperties = inventory.properties.filter((p) =>
+    propertyMatchesSeoArea(p, match.area)
+  );
+  const matchedRoommates = inventory.roommates.filter((r) =>
+    roommateMatchesSeoArea(r, match.area)
+  );
+  const isIndexable =
+    match.variant === 'flats'
+      ? matchedProperties.length > 0
+      : match.variant === 'roommates'
+        ? matchedRoommates.length > 0
+        : false;
+
+  return injectSeoLandingIntoHtml(baseHtml, pathname, origin, {
+    matchedProperties,
+    matchedRoommates,
+    isIndexable,
+  });
 }
 
 /**
