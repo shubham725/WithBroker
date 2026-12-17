@@ -85,6 +85,7 @@ import {
   formatFileSize,
   validateVideoFileMeta,
 } from '../utils/videoMedia';
+import { RentalInbox } from './RentalInbox';
 import { AdminAiChatbot } from './AdminAiChatbot';
 import { AdminRoommatePanel } from './AdminRoommatePanel';
 import { SafeVideo } from './SafeVideo';
@@ -1257,6 +1258,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             {/* 10. EXISTING RENTAL PROPERTY MANAGEMENT WORKFLOW (100% Preserved) */}
             {isPropertySection && (
               <>
+                <RentalInbox properties={properties} refresh={() => { void fetchAdminData(); onDataChanged(); }} />
                 {/* AI Property Chatbot Quick Launch Banner */}
                 <section
                   aria-label="AI Property Assistant"

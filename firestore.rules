@@ -3,6 +3,17 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // Private sourcing queue. A submitted import cannot be consumed twice.
+    match /wb_imports/{id} {
+      allow read: if isSoleAdmin();
+      allow create: if isSoleAdmin() && incoming().state == 'review'
+        && incoming().data is map && incoming().revision == 0;
+      allow update: if isSoleAdmin() && existing().state == 'review'
+        && incoming().revision == existing().revision + 1
+        && incoming().data is map
+        && incoming().state in ['review', 'rejected', 'submitted'];
+    }
+
     // Global default-deny safety net
     match /{document=**} {
       allow read, write: if false;

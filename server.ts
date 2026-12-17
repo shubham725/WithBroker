@@ -1,3 +1,4 @@
+import rentalSearch from './api/admin/rental-search.ts';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
@@ -10,6 +11,7 @@ import {
   fetchPublicPropertyForOg,
   fetchPublicRoommateForOg,
   injectNoIndexIntoHtml,
+  injectOwnerFormIntoHtml,
   injectPropertyOgIntoHtml,
   injectRoommateOgIntoHtml,
   injectSeoLandingIntoHtml,
@@ -604,6 +606,7 @@ async function startServer() {
   });
 
   // Admin API: AI Property Assistant Chatbot (Sole Admin Firebase ID token verified)
+  app.post('/api/admin/rental-search', rentalSearch);
   app.post('/api/admin/ai-property-chat', express.json({ limit: '12mb' }), async (req, res) => {
     const authCheck = await verifySoleAdminFirebaseToken(req.headers.authorization);
     if (authCheck.ok === false) {
@@ -761,7 +764,11 @@ async function startServer() {
         const templatePath = path.resolve(__dirname, 'index.html');
         const baseHtml = fs.readFileSync(templatePath, 'utf-8');
         const origin = resolveRequestOrigin(req.headers);
-        const seoHtml = injectSeoLandingIntoHtml(baseHtml, req.path, origin);
+        const normalizedPath = req.path.replace(/\/+$/, '').toLowerCase() || '/';
+        const seoHtml =
+          normalizedPath === '/owner-add-property'
+            ? injectOwnerFormIntoHtml(baseHtml, origin)
+            : injectSeoLandingIntoHtml(baseHtml, req.path, origin);
         if (!seoHtml) {
           return next();
         }
@@ -828,7 +835,11 @@ async function startServer() {
     app.use(express.static(distPath));
     app.get('*', (req, res) => {
       const origin = resolveRequestOrigin(req.headers);
-      const seoHtml = injectSeoLandingIntoHtml(distIndexHtml, req.path, origin);
+      const normalizedPath = req.path.replace(/\/+$/, '').toLowerCase() || '/';
+      const seoHtml =
+        normalizedPath === '/owner-add-property'
+          ? injectOwnerFormIntoHtml(distIndexHtml, origin)
+          : injectSeoLandingIntoHtml(distIndexHtml, req.path, origin);
       if (seoHtml) {
         res.status(200).set({
           'Content-Type': 'text/html; charset=utf-8',

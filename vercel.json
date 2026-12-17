@@ -1,5 +1,9 @@
 {
   "functions": {
+    "api/admin/rental-search.ts": {
+      "includeFiles": "firebase-applet-config.json",
+      "maxDuration": 60
+    },
     "api/property.ts": {
       "includeFiles": "{dist/index.html,firebase-applet-config.json}"
     },

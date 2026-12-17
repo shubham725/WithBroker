@@ -1576,7 +1576,8 @@ export async function adminCreatePropertyFromAiDraft(
   photoFiles: File[],
   publishMode: 'Available' | 'Pending' = 'Available',
   onProgress?: (stage: string) => void,
-  videoFiles: File[] = []
+  videoFiles: File[] = [],
+  imported?: { id: string; revision: number; data: Record<string, string> }
 ): Promise<{
   propertyCode: string;
   workflowStatus: WorkflowStatus;
@@ -1778,6 +1779,15 @@ export async function adminCreatePropertyFromAiDraft(
       });
     }
 
+    if (imported) {
+      batch.update(doc(db, 'wb_imports', imported.id), {
+        state: 'submitted',
+        propertyCode,
+        data: imported.data,
+        revision: imported.revision + 1,
+        verifiedAt: serverTimestamp(),
+      });
+    }
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `${SUBMISSIONS_COLLECTION}/${propertyCode}`);

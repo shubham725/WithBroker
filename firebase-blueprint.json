@@ -779,9 +779,27 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["businessName", "analyticsRetentionDays", "updatedAt"]
+    },
+    "WbImport": {
+      "title": "WbImport",
+      "description": "Sole-admin private property import review draft queued via Free Smart Paste or Bulk Import prior to verification and Pending Approval.",
+      "type": "object",
+      "properties": {
+        "state": { "type": "string", "enum": ["review", "rejected", "submitted"] },
+        "revision": { "type": "integer", "minimum": 0 },
+        "data": { "type": "object" },
+        "propertyCode": { "type": "string", "maxLength": 24 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "verifiedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["state", "revision", "data", "createdAt"]
     }
   },
   "firestore": {
+    "/wb_imports/{importId}": {
+      "schema": { "$ref": "#/entities/WbImport" },
+      "description": "Sole-admin private imported rental drafts awaiting verification before moving to Pending Approval."
+    },
     "/public_properties/{propertyId}": {
       "schema": { "$ref": "#/entities/PublicProperty" },
       "description": "Publicly readable approved rental listings (Available and Rented only, zero private contact PII)."

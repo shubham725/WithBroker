@@ -22,6 +22,7 @@ import {
   buildPropertyOgMetadata,
   buildRoommateOgMetadata,
   injectNoIndexIntoHtml,
+  injectOwnerFormIntoHtml,
   injectPropertyOgIntoHtml,
   injectSeoLandingIntoHtml,
 } from '../lib/propertyOg';
@@ -291,6 +292,10 @@ test('SSR HTML injectors replace default head tags and emit clean JSON-LD and no
   assert.ok(faqHtml);
   assert.ok(faqHtml.includes('rel="canonical" href="https://www.withbrokers.in/faq"'));
   assert.ok(faqHtml.includes('"@type":"FAQPage"'));
+
+  const ownerFormHtml = injectOwnerFormIntoHtml(MOCK_HTML, 'https://www.withbrokers.in');
+  assert.ok(ownerFormHtml.includes('rel="canonical" href="https://www.withbrokers.in/owner-add-property"'));
+  assert.ok(ownerFormHtml.includes('<meta name="robots" content="index, follow, max-image-preview:large" />'));
 
   const noIndexHtml = injectNoIndexIntoHtml(MOCK_HTML, 'Admin | WithBroker', 'Private');
   assert.ok(noIndexHtml.includes('<meta name="robots" content="noindex, nofollow" />'));
