@@ -5,7 +5,7 @@ import {
   PUNE_SEO_AREAS,
   SEO_CATEGORY_PAGES,
   SEO_GUIDES,
-} from '../src/data/seoCatalog';
+} from '../src/data/seoCatalog.ts';
 
 export const CANONICAL_ORIGIN = 'https://www.withbrokers.in';
 const DEFAULT_PROJECT_ID = 'arcane-fort-qvc14';
@@ -185,12 +185,12 @@ export function buildSitemapXml(options: BuildSitemapOptions): string {
     );
   };
 
-  // 1. Core public application entry & trust pages
+  // 1. Core public application entry & trust pages (canonical URLs only;
+  // /roommates canonicalizes to / while /roommates-in-pune is the canonical hub below)
   pushUrl(`${CANONICAL_ORIGIN}/`, 'daily', '1.0', today);
   pushUrl(`${CANONICAL_ORIGIN}/about`, 'monthly', '0.8', today);
   pushUrl(`${CANONICAL_ORIGIN}/contact`, 'monthly', '0.8', today);
   pushUrl(`${CANONICAL_ORIGIN}/faq`, 'monthly', '0.8', today);
-  pushUrl(`${CANONICAL_ORIGIN}/roommates`, 'daily', '0.9', today);
   pushUrl(`${CANONICAL_ORIGIN}/owner-add-property`, 'weekly', '0.8', today);
 
   // 2. High-intent Pune category, roommate & owner acquisition hubs
@@ -341,27 +341,35 @@ async function fetchActiveRoommates(): Promise<SitemapEntry[]> {
 }
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
-  const today = new Date().toISOString().slice(0, 10);
-  const [properties, roommates] = await Promise.all([
-    fetchActiveProperties(),
-    fetchActiveRoommates(),
-  ]);
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    const [properties, roommates] = await Promise.all([
+      fetchActiveProperties(),
+      fetchActiveRoommates(),
+    ]);
 
-  const xml = buildSitemapXml({
-    properties,
-    roommates,
-    today,
-    includeBaselineFallback: true,
-    includeBaselineRoommates: true,
-  });
+    const xml = buildSitemapXml({
+      properties,
+      roommates,
+      today,
+      includeBaselineFallback: true,
+      includeBaselineRoommates: true,
+    });
 
-  res.statusCode = 200;
-  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600');
-  if (req.method === 'HEAD') {
-    res.end();
-    return;
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600');
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    res.end(xml);
+  } catch (err) {
+    console.error('api/sitemap unexpected error:', err);
+    res.statusCode = 500;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.end('Internal Server Error');
   }
-  res.end(xml);
 }

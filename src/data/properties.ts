@@ -1,4 +1,4 @@
-import { LocalityConfig, PropertyListing } from '../types/property';
+import type { LocalityConfig, PropertyListing } from '../types/property';
 
 export const BRAND_NAME = 'WithBroker';
 export const SITE_NAME = 'WithBroker Pune';

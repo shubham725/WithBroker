@@ -129,7 +129,8 @@ test('buildSitemapXml generates valid XML with static routes, live properties, a
 
   assert.ok(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'));
   assert.ok(xml.includes(`<loc>${CANONICAL_ORIGIN}/</loc>`));
-  assert.ok(xml.includes(`<loc>${CANONICAL_ORIGIN}/roommates</loc>`));
+  assert.ok(xml.includes(`<loc>${CANONICAL_ORIGIN}/roommates-in-pune</loc>`));
+  assert.ok(!xml.includes(`<loc>${CANONICAL_ORIGIN}/roommates</loc>`));
   assert.ok(xml.includes(`<loc>${CANONICAL_ORIGIN}/owner-add-property</loc>`));
   assert.ok(xml.includes(`<loc>${CANONICAL_ORIGIN}/property/WB-1001</loc>`));
   assert.ok(xml.includes(`<loc>${CANONICAL_ORIGIN}/property/WB-385631</loc>`));

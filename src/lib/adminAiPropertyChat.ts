@@ -1,5 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { GoogleGenAI, Type } from '@google/genai';
-import firebaseConfig from '../../firebase-applet-config.json';
 import type { FurnishingStatus, PropertyType, SubmitterRole, SuitableFor } from '../types/property';
 import {
   type AdminAiChatImageInput,
@@ -9,7 +10,31 @@ import {
   type AiExtractedPropertyDraft,
   computeMissingDraftFields,
   createEmptyAiDraft,
-} from '../types/aiPropertyChat';
+} from '../types/aiPropertyChat.ts';
+
+let cachedFirebaseApiKey: string | null = null;
+
+function loadFirebaseApiKey(): string {
+  if (cachedFirebaseApiKey !== null) return cachedFirebaseApiKey;
+  const candidates = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), '..', 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), '..', '..', 'firebase-applet-config.json'),
+  ];
+  for (const filePath of candidates) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as { apiKey?: string };
+        cachedFirebaseApiKey = parsed.apiKey || '';
+        return cachedFirebaseApiKey;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  cachedFirebaseApiKey = '';
+  return cachedFirebaseApiKey;
+}
 
 export type {
   AdminAiChatImageInput,
@@ -160,7 +185,7 @@ export async function verifySoleAdminFirebaseToken(
     return { ok: false, status: 401, error: 'Unauthorized: Invalid authentication token.' };
   }
 
-  const apiKey = firebaseConfig.apiKey;
+  const apiKey = loadFirebaseApiKey();
   if (!apiKey) {
     return { ok: false, status: 500, error: 'Firebase configuration missing on server.' };
   }

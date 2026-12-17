@@ -1,6 +1,5 @@
-import fs from 'fs';
-import path from 'path';
-import firebaseConfig from '../../firebase-applet-config.json';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   HOMEPAGE_SEO_DESCRIPTION,
   HOMEPAGE_SEO_TITLE,
@@ -9,8 +8,8 @@ import {
   SITE_NAME,
   WHATSAPP_COMMUNITY_URL,
   WITHBROKER_LOGO_URL,
-} from '../data/properties';
-import { BASELINE_ROOMMATE_LISTINGS } from '../data/roommates';
+} from '../data/properties.ts';
+import { BASELINE_ROOMMATE_LISTINGS } from '../data/roommates.ts';
 import {
   ABOUT_PAGE_META,
   CONTACT_PAGE_META,
@@ -24,7 +23,48 @@ import {
   extractPropertyCodeFromSlug,
   extractRoommateCodeFromSlug,
   resolveSeoLandingRoute,
-} from '../data/seoCatalog';
+} from '../data/seoCatalog.ts';
+
+const DEFAULT_FIREBASE_PROJECT_ID = 'arcane-fort-qvc14';
+const DEFAULT_FIREBASE_DATABASE_ID = 'ai-studio-withbroker-27c2512f-6329-4c63-a8d3-25d926a9fd8c';
+
+interface RuntimeFirebaseConfig {
+  projectId: string;
+  firestoreDatabaseId: string;
+  apiKey: string;
+}
+
+let cachedFirebaseConfig: RuntimeFirebaseConfig | null = null;
+
+function loadFirebaseConfig(): RuntimeFirebaseConfig {
+  if (cachedFirebaseConfig) return cachedFirebaseConfig;
+  const candidates = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), '..', 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), '..', '..', 'firebase-applet-config.json'),
+  ];
+  for (const filePath of candidates) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<RuntimeFirebaseConfig>;
+        cachedFirebaseConfig = {
+          projectId: parsed.projectId || DEFAULT_FIREBASE_PROJECT_ID,
+          firestoreDatabaseId: parsed.firestoreDatabaseId || DEFAULT_FIREBASE_DATABASE_ID,
+          apiKey: parsed.apiKey || '',
+        };
+        return cachedFirebaseConfig;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  cachedFirebaseConfig = {
+    projectId: DEFAULT_FIREBASE_PROJECT_ID,
+    firestoreDatabaseId: DEFAULT_FIREBASE_DATABASE_ID,
+    apiKey: '',
+  };
+  return cachedFirebaseConfig;
+}
 
 const PHOTO_PREFIX = 'fbphoto://';
 const VALID_ID_RE = /^[A-Za-z0-9_-]{3,48}$/;
@@ -179,10 +219,11 @@ function getTimestampVersion(
 }
 
 function buildFirestoreDocUrl(collectionName: string, docId: string): string {
-  const projectId = encodeURIComponent(firebaseConfig.projectId);
-  const databaseId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
-  const apiKey = encodeURIComponent(firebaseConfig.apiKey);
-  return `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents/${collectionName}/${encodeURIComponent(docId)}?key=${apiKey}`;
+  const cfg = loadFirebaseConfig();
+  const projectId = encodeURIComponent(cfg.projectId);
+  const databaseId = encodeURIComponent(cfg.firestoreDatabaseId || '(default)');
+  const keyParam = cfg.apiKey ? `?key=${encodeURIComponent(cfg.apiKey)}` : '';
+  return `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents/${collectionName}/${encodeURIComponent(docId)}${keyParam}`;
 }
 
 async function fetchFirestoreDocument(
@@ -1215,6 +1256,82 @@ export function injectNoIndexIntoHtml(
     html = `${headTags}\n${html}`;
   }
   return html;
+}
+
+/**
+ * Injects self-referencing canonical, Open Graph, Twitter Card, and Schema.org metadata
+ * for the public `/owner-add-property` submission page so SSR HTML matches client-side metadata.
+ */
+export function injectOwnerFormIntoHtml(baseHtml: string, origin: string): string {
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  const title = 'Add Your Rental Property Free in Pune | WithBroker';
+  const description =
+    'Flat owners in Pune can submit their 1RK, 1BHK, 2BHK, or 3BHK rental property for free on WithBroker — fast submission with no login required.';
+  const canonicalUrl = `${DEFAULT_CANONICAL_ORIGIN}/owner-add-property`;
+  const ogImage = `${cleanOrigin || DEFAULT_CANONICAL_ORIGIN}/assets/properties/flat-1/photo-1.jpeg`;
+
+  const jsonLdString = safeJsonLd({
+    '@context': 'https://schema.org',
+    '@graph': [
+      ...buildCoreEntityGraph(),
+      {
+        '@type': 'WebPage',
+        name: title,
+        description,
+        url: canonicalUrl,
+        inLanguage: 'en-IN',
+        isPartOf: { '@id': `${DEFAULT_CANONICAL_ORIGIN}/#website` },
+      },
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Home', item: `${DEFAULT_CANONICAL_ORIGIN}/` },
+          { '@type': 'ListItem', position: 2, name: 'Add Your Rental Property', item: canonicalUrl },
+        ],
+      },
+    ],
+  });
+
+  const headTags = [
+    `<title>${escapeHtmlAttr(title)}</title>`,
+    `<meta name="description" content="${escapeHtmlAttr(description)}" />`,
+    `<meta name="robots" content="index, follow, max-image-preview:large" />`,
+    `<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />`,
+    `<meta property="og:site_name" content="${escapeHtmlAttr(SITE_NAME)}" />`,
+    `<meta property="og:locale" content="en_IN" />`,
+    `<meta property="og:type" content="website" />`,
+    `<meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}" />`,
+    `<meta property="og:title" content="${escapeHtmlAttr(title)}" />`,
+    `<meta property="og:description" content="${escapeHtmlAttr(description)}" />`,
+    `<meta property="og:image" content="${escapeHtmlAttr(ogImage)}" />`,
+    `<meta property="og:image:secure_url" content="${escapeHtmlAttr(ogImage)}" />`,
+    `<meta property="og:image:width" content="1200" />`,
+    `<meta property="og:image:height" content="630" />`,
+    `<meta property="og:image:alt" content="List your rental flat free on WithBroker Pune" />`,
+    `<meta name="twitter:card" content="summary_large_image" />`,
+    `<meta name="twitter:url" content="${escapeHtmlAttr(canonicalUrl)}" />`,
+    `<meta name="twitter:title" content="${escapeHtmlAttr(title)}" />`,
+    `<meta name="twitter:description" content="${escapeHtmlAttr(description)}" />`,
+    `<meta name="twitter:image" content="${escapeHtmlAttr(ogImage)}" />`,
+    `<meta name="twitter:image:alt" content="List your rental flat free on WithBroker Pune" />`,
+    `<script type="application/ld+json">${jsonLdString}</script>`,
+  ].join('\n    ');
+
+  let html = stripExistingSeoHeadTags(baseHtml);
+  if (/<head[^>]*>/i.test(html)) {
+    html = html.replace(/<head([^>]*)>/i, `<head$1>\n    ${headTags}`);
+  } else {
+    html = `${headTags}\n${html}`;
+  }
+
+  const noscriptBody = `<main style="max-width:780px;margin:2rem auto;padding:1rem;font-family:system-ui,sans-serif">
+        <nav aria-label="Breadcrumb"><a href="/">Home</a> / Add Your Rental Property</nav>
+        <h1>Add Your Rental Property Free in Pune</h1>
+        <p>${escapeHtmlAttr(description)}</p>
+        <p><a href="/list-your-property-in-pune">Learn how listing works</a> · <a href="/flats-for-rent-in-pune">Browse Pune flats</a> · <a href="/contact">Contact Us</a></p>
+      </main>`;
+
+  return replaceNoscriptFallback(html, noscriptBody);
 }
 
 /**

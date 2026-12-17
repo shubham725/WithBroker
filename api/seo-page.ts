@@ -3,9 +3,10 @@ import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   injectNoIndexIntoHtml,
+  injectOwnerFormIntoHtml,
   injectSeoLandingIntoHtml,
   resolveRequestOrigin,
-} from '../src/lib/propertyOg';
+} from '../src/lib/propertyOg.ts';
 
 interface VercelRequest extends IncomingMessage {
   query?: Record<string, string | string[] | undefined>;
@@ -90,9 +91,10 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     const builtHtml = await getProductionSpaHtml(origin);
 
     if (!builtHtml) {
-      res.statusCode = 302;
-      res.setHeader('Location', `${DEFAULT_ORIGIN}${pathname}`);
-      res.end();
+      res.statusCode = 503;
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.end('Service Unavailable: application shell could not be loaded.');
       return;
     }
 
@@ -110,6 +112,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
         'My Roommate Posts | WithBroker',
         'Manage your active roommate listings on WithBroker.'
       );
+    } else if (lower === '/owner-add-property') {
+      html = injectOwnerFormIntoHtml(builtHtml, origin);
     } else {
       html = injectSeoLandingIntoHtml(builtHtml, pathname, origin) || builtHtml;
     }
@@ -125,8 +129,9 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     res.end(html);
   } catch (err) {
     console.error('api/seo-page unexpected error:', err);
-    res.statusCode = 302;
-    res.setHeader('Location', DEFAULT_ORIGIN);
-    res.end();
+    res.statusCode = 500;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.end('Internal Server Error');
   }
 }

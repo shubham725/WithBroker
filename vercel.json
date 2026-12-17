@@ -150,6 +150,10 @@
       "destination": "/api/seo-page?path=/my-roommates"
     },
     {
+      "source": "/owner-add-property",
+      "destination": "/api/seo-page?path=/owner-add-property"
+    },
+    {
       "source": "/((?!api/|robots\\.txt|sitemap\\.xml|google2adcd6d0a00c6ea6\\.html).*)",
       "destination": "/index.html"
     }

@@ -541,9 +541,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     res.end(html);
   } catch (err) {
     console.error('api/property unexpected error:', err);
-    const fallbackUrl = DEFAULT_ORIGIN;
-    res.statusCode = 302;
-    res.setHeader('Location', fallbackUrl);
-    res.end();
+    res.statusCode = 500;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.end('Internal Server Error');
   }
 }
