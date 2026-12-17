@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   HOMEPAGE_SEO_DESCRIPTION,
   HOMEPAGE_SEO_TITLE,
@@ -27,6 +28,7 @@ import {
 
 const DEFAULT_FIREBASE_PROJECT_ID = 'arcane-fort-qvc14';
 const DEFAULT_FIREBASE_DATABASE_ID = 'ai-studio-withbroker-27c2512f-6329-4c63-a8d3-25d926a9fd8c';
+const __MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 interface RuntimeFirebaseConfig {
   projectId: string;
@@ -35,14 +37,22 @@ interface RuntimeFirebaseConfig {
 }
 
 let cachedFirebaseConfig: RuntimeFirebaseConfig | null = null;
+let cachedBuiltSpaHtml: string | null = null;
+
+function resolveWorkspaceCandidatePaths(relativeFile: string): string[] {
+  return [
+    path.resolve(process.cwd(), relativeFile),
+    path.resolve(process.cwd(), '..', relativeFile),
+    path.resolve(process.cwd(), '..', '..', relativeFile),
+    path.resolve(__MODULE_DIR, '..', '..', relativeFile),
+    path.resolve(__MODULE_DIR, '..', '..', '..', relativeFile),
+    path.resolve(__MODULE_DIR, '..', relativeFile),
+  ];
+}
 
 function loadFirebaseConfig(): RuntimeFirebaseConfig {
   if (cachedFirebaseConfig) return cachedFirebaseConfig;
-  const candidates = [
-    path.resolve(process.cwd(), 'firebase-applet-config.json'),
-    path.resolve(process.cwd(), '..', 'firebase-applet-config.json'),
-    path.resolve(process.cwd(), '..', '..', 'firebase-applet-config.json'),
-  ];
+  const candidates = resolveWorkspaceCandidatePaths('firebase-applet-config.json');
   for (const filePath of candidates) {
     try {
       if (fs.existsSync(filePath)) {
@@ -226,27 +236,65 @@ function buildFirestoreDocUrl(collectionName: string, docId: string): string {
   return `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents/${collectionName}/${encodeURIComponent(docId)}${keyParam}`;
 }
 
-async function fetchFirestoreDocument(
+export type LookupResult<T> =
+  | { status: 'found'; data: T }
+  | { status: 'not_found' }
+  | { status: 'error'; reason: string };
+
+const ACTIVE_BASELINE_PROPERTY_CODES = new Set([
+  'WB-1001',
+  'WB-1002',
+  'WB-1003',
+  'WB-1005',
+  'WB-1008',
+]);
+
+async function fetchFirestoreDocumentWithStatus(
   collectionName: string,
   docId: string
-): Promise<FirestoreRestDoc | null> {
+): Promise<LookupResult<FirestoreRestDoc>> {
   const url = buildFirestoreDocUrl(collectionName, docId);
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 5000);
-  try {
-    const res = await fetch(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as FirestoreRestDoc;
-    return data?.fields ? data : null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timeout);
+  let lastReason = 'Firestore request failed';
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4500);
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+
+      // With our security rules, missing documents or private/pending documents return 404 or 403.
+      if (res.status === 404 || res.status === 403) {
+        return { status: 'not_found' };
+      }
+
+      if (res.ok) {
+        const data = (await res.json()) as FirestoreRestDoc;
+        if (!data?.fields) {
+          return { status: 'not_found' };
+        }
+        return { status: 'found', data };
+      }
+
+      lastReason = `Firestore HTTP ${res.status}`;
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+        return { status: 'error', reason: lastReason };
+      }
+    } catch (err) {
+      lastReason = err instanceof Error ? err.message : 'Network error';
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    if (attempt === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
   }
+
+  return { status: 'error', reason: lastReason };
 }
 
 function mapFirestoreDocToOg(docId: string, docData: FirestoreRestDoc): OgPropertyData | null {
@@ -306,36 +354,49 @@ function findSampleFallback(rawId: string): OgPropertyData | null {
 }
 
 /**
+ * Fetches an approved public property strictly from `/public_properties` (zero PII, zero Pending/Rejected)
+ * and distinguishes missing properties (`not_found` -> 404) from Firestore failures (`error` -> 503).
+ */
+export async function fetchPublicPropertyForOgWithStatus(
+  rawId: string
+): Promise<LookupResult<OgPropertyData>> {
+  const extracted = extractPropertyCodeFromSlug(rawId);
+  if (!VALID_ID_RE.test(extracted)) {
+    return { status: 'not_found' };
+  }
+
+  const sampleMatch = findSampleFallback(extracted);
+  const lookupCode =
+    sampleMatch && sampleMatch.propertyCode !== extracted ? sampleMatch.propertyCode : extracted;
+
+  const directResult = await fetchFirestoreDocumentWithStatus('public_properties', lookupCode);
+  if (directResult.status === 'found') {
+    const mapped = mapFirestoreDocToOg(lookupCode, directResult.data);
+    if (mapped) {
+      return { status: 'found', data: mapped };
+    }
+    return { status: 'not_found' };
+  }
+
+  if (directResult.status === 'not_found') {
+    return { status: 'not_found' };
+  }
+
+  // Fallback to verified baseline active sample listings only if Firestore is temporarily unreachable
+  if (sampleMatch && ACTIVE_BASELINE_PROPERTY_CODES.has(sampleMatch.propertyCode.toUpperCase())) {
+    return { status: 'found', data: sampleMatch };
+  }
+
+  return directResult;
+}
+
+/**
  * Fetches an approved public property strictly from `/public_properties` (zero PII, zero Pending/Rejected).
  * Supports both canonical codes (`/property/WB-1001`) and descriptive slugs (`/property/1bhk-flat-wadgaon-sheri-WB-1001`).
  */
 export async function fetchPublicPropertyForOg(rawId: string): Promise<OgPropertyData | null> {
-  const extracted = extractPropertyCodeFromSlug(rawId);
-  if (!VALID_ID_RE.test(extracted)) {
-    return null;
-  }
-
-  // 1. Direct lookup in Firestore `/public_properties/{id}`
-  const directDoc = await fetchFirestoreDocument('public_properties', extracted);
-  if (directDoc) {
-    const mapped = mapFirestoreDocToOg(extracted, directDoc);
-    if (mapped) return mapped;
-  }
-
-  // 2. If user shared a legacy slug like `wb-flat-1`, map to its propertyCode (`WB-1001`) and check Firestore first
-  const sampleMatch = findSampleFallback(extracted);
-  if (sampleMatch) {
-    if (sampleMatch.propertyCode !== extracted) {
-      const codeDoc = await fetchFirestoreDocument('public_properties', sampleMatch.propertyCode);
-      if (codeDoc) {
-        const mapped = mapFirestoreDocToOg(sampleMatch.propertyCode, codeDoc);
-        if (mapped) return mapped;
-      }
-    }
-    return sampleMatch;
-  }
-
-  return null;
+  const result = await fetchPublicPropertyForOgWithStatus(rawId);
+  return result.status === 'found' ? result.data : null;
 }
 
 function mapFirestoreRoommateToOg(
@@ -395,25 +456,86 @@ function findBaselineRoommateFallback(rawCode: string): OgRoommateData | null {
 
 /**
  * Fetches an approved public roommate vacancy strictly from `/public_roommates` (zero PII)
- * with fallback to baseline Pune roommate listings.
+ * and distinguishes missing codes (`not_found` -> 404) from Firestore failures (`error` -> 503).
  */
-export async function fetchPublicRoommateForOg(rawCode: string): Promise<OgRoommateData | null> {
+export async function fetchPublicRoommateForOgWithStatus(
+  rawCode: string
+): Promise<LookupResult<OgRoommateData>> {
   const extracted = extractRoommateCodeFromSlug(rawCode);
   if (!VALID_ID_RE.test(extracted)) {
-    return null;
+    return { status: 'not_found' };
   }
 
   const normalized = extracted.toUpperCase();
-  const directDoc =
-    (await fetchFirestoreDocument('public_roommates', normalized)) ||
-    (normalized !== extracted ? await fetchFirestoreDocument('public_roommates', extracted) : null);
-
-  if (directDoc) {
-    const mapped = mapFirestoreRoommateToOg(normalized, directDoc);
-    if (mapped) return mapped;
+  let directResult = await fetchFirestoreDocumentWithStatus('public_roommates', normalized);
+  if (directResult.status === 'not_found' && normalized !== extracted) {
+    directResult = await fetchFirestoreDocumentWithStatus('public_roommates', extracted);
   }
 
-  return findBaselineRoommateFallback(extracted);
+  if (directResult.status === 'found') {
+    const mapped = mapFirestoreRoommateToOg(normalized, directResult.data);
+    if (mapped) {
+      return { status: 'found', data: mapped };
+    }
+    return { status: 'not_found' };
+  }
+
+  // WB-RM-1001 is a published baseline vacancy included in sitemap.xml & client catalog
+  const baseline = findBaselineRoommateFallback(extracted);
+  if (baseline) {
+    return { status: 'found', data: baseline };
+  }
+
+  return directResult;
+}
+
+/**
+ * Fetches an approved public roommate vacancy strictly from `/public_roommates` (zero PII)
+ * with fallback to baseline Pune roommate listings.
+ */
+export async function fetchPublicRoommateForOg(rawCode: string): Promise<OgRoommateData | null> {
+  const result = await fetchPublicRoommateForOgWithStatus(rawCode);
+  return result.status === 'found' ? result.data : null;
+}
+
+/**
+ * Fetches raw image bytes for a public approved photo (`isPublic === true`) stored in Firestore `/property_photos`,
+ * distinguishing missing/private photos (`not_found` -> 404) from backend errors (`error` -> 503).
+ */
+export async function fetchPublicPhotoBytesWithStatus(
+  rawPhotoId: string
+): Promise<LookupResult<{ buffer: Buffer; mimeType: string }>> {
+  const photoId = String(rawPhotoId || '').trim();
+  if (!VALID_PHOTO_ID_RE.test(photoId)) {
+    return { status: 'not_found' };
+  }
+
+  const docResult = await fetchFirestoreDocumentWithStatus('property_photos', photoId);
+  if (docResult.status === 'not_found') {
+    return { status: 'not_found' };
+  }
+  if (docResult.status === 'error') {
+    return docResult;
+  }
+
+  const fields = docResult.data.fields;
+  if (!fields || !getBoolean(fields, 'isPublic')) {
+    return { status: 'not_found' };
+  }
+
+  const dataUrl = getString(fields, 'dataUrl');
+  const match = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl);
+  if (!match) return { status: 'not_found' };
+
+  const mimeType = match[1];
+  if (!ALLOWED_MIME_TYPES.has(mimeType)) return { status: 'not_found' };
+
+  const buffer = Buffer.from(match[2], 'base64');
+  if (buffer.length === 0 || buffer.length > 2 * 1024 * 1024) {
+    return { status: 'not_found' };
+  }
+
+  return { status: 'found', data: { buffer, mimeType } };
 }
 
 /**
@@ -422,32 +544,37 @@ export async function fetchPublicRoommateForOg(rawCode: string): Promise<OgRoomm
 export async function fetchPublicPhotoBytes(
   rawPhotoId: string
 ): Promise<{ buffer: Buffer; mimeType: string } | null> {
-  const photoId = String(rawPhotoId || '').trim();
-  if (!VALID_PHOTO_ID_RE.test(photoId)) {
-    return null;
+  const result = await fetchPublicPhotoBytesWithStatus(rawPhotoId);
+  return result.status === 'found' ? result.data : null;
+}
+
+/**
+ * Returns true if the request arrived on a preview/non-canonical Vercel host
+ * (`*.vercel.app`) that must not be indexed by search engines.
+ */
+export function isNonCanonicalVercelHost(
+  headers: Record<string, string | string[] | undefined>
+): boolean {
+  const rawHost =
+    (Array.isArray(headers['x-forwarded-host'])
+      ? headers['x-forwarded-host'][0]
+      : headers['x-forwarded-host']) ||
+    (Array.isArray(headers.host) ? headers.host[0] : headers.host) ||
+    '';
+
+  const cleanHost = rawHost.split(',')[0].trim().toLowerCase().replace(/:\d+$/, '');
+  if (!cleanHost) return false;
+  if (cleanHost.endsWith('.vercel.app')) return true;
+  if (
+    cleanHost === 'www.withbrokers.in' ||
+    cleanHost === 'withbrokers.in' ||
+    cleanHost === 'localhost' ||
+    cleanHost === '127.0.0.1' ||
+    cleanHost === '0.0.0.0'
+  ) {
+    return false;
   }
-
-  const docData = await fetchFirestoreDocument('property_photos', photoId);
-  if (!docData?.fields) return null;
-
-  // Enforce public-only access strictly matching firestore.rules
-  if (!getBoolean(docData.fields, 'isPublic')) {
-    return null;
-  }
-
-  const dataUrl = getString(docData.fields, 'dataUrl');
-  const match = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl);
-  if (!match) return null;
-
-  const mimeType = match[1];
-  if (!ALLOWED_MIME_TYPES.has(mimeType)) return null;
-
-  const buffer = Buffer.from(match[2], 'base64');
-  if (buffer.length === 0 || buffer.length > 2 * 1024 * 1024) {
-    return null;
-  }
-
-  return { buffer, mimeType };
+  return true;
 }
 
 /**
@@ -517,15 +644,20 @@ function stripExistingSeoHeadTags(baseHtml: string): string {
     .replace(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/gi, '');
 }
 
-function replaceNoscriptFallback(html: string, semanticNoscriptHtml: string): string {
-  const wrapped = `<noscript>\n      ${semanticNoscriptHtml}\n    </noscript>`;
-  if (/<noscript>[\s\S]*?<\/noscript>/i.test(html)) {
-    return html.replace(/<noscript>[\s\S]*?<\/noscript>/i, wrapped);
+function replaceSsrRootContent(html: string, semanticMainHtml: string): string {
+  const marked = `<!--ssr-outlet-start-->${semanticMainHtml}<!--ssr-outlet-end-->`;
+  let updated = html.replace(/<noscript>[\s\S]*?<\/noscript>/gi, '');
+
+  if (/<!--ssr-outlet-start-->[\s\S]*?<!--ssr-outlet-end-->/i.test(updated)) {
+    return updated.replace(/<!--ssr-outlet-start-->[\s\S]*?<!--ssr-outlet-end-->/i, marked);
   }
-  if (/<div\s+id=["']root["']\s*><\/div>/i.test(html)) {
-    return html.replace(/<div\s+id=["']root["']\s*><\/div>/i, `<div id="root"></div>\n    ${wrapped}`);
+  if (/<div\s+id=["']root["']\s*>\s*<\/div>/i.test(updated)) {
+    return updated.replace(
+      /<div\s+id=["']root["']\s*>\s*<\/div>/i,
+      `<div id="root">${marked}</div>`
+    );
   }
-  return html;
+  return updated;
 }
 
 export function resolveAbsoluteShareImageUrl(
@@ -703,13 +835,15 @@ export function injectPropertyOgIntoHtml(
     html = `${ogBlock}\n${html}`;
   }
 
-  const noscriptBody = `<main style="max-width:780px;margin:2rem auto;padding:1rem;font-family:system-ui,sans-serif">
+  const ssrMainBody = `<main style="max-width:780px;margin:2rem auto;padding:1.5rem;font-family:system-ui,sans-serif;color:#140A29;line-height:1.6;">
+        <nav aria-label="Breadcrumb"><a href="/">Home</a> / <a href="/flats-for-rent-in-pune">Flats for Rent in Pune</a> / ${escapeHtmlAttr(property.title)}</nav>
         <h1>${escapeHtmlAttr(property.title)}</h1>
         <p>${escapeHtmlAttr(meta.ogDescription)}</p>
+        <p><strong>Location:</strong> ${escapeHtmlAttr(property.locality)} · <strong>Type:</strong> ${escapeHtmlAttr(property.propertyType)} · <strong>Furnishing:</strong> ${escapeHtmlAttr(property.furnishing)} · <strong>Status:</strong> ${escapeHtmlAttr(property.availabilityLabel)}</p>
         <p><a href="/flats-for-rent-in-pune">Explore more flats for rent in Pune</a> · <a href="/">WithBroker Pune Home</a> · <a href="/contact">Contact Us</a></p>
       </main>`;
 
-  return replaceNoscriptFallback(html, noscriptBody);
+  return replaceSsrRootContent(html, ssrMainBody);
 }
 
 export function buildRoommateOgMetadata(roommate: OgRoommateData, origin: string) {
@@ -855,13 +989,15 @@ export function injectRoommateOgIntoHtml(
     html = `${ogBlock}\n${html}`;
   }
 
-  const noscriptBody = `<main style="max-width:780px;margin:2rem auto;padding:1rem;font-family:system-ui,sans-serif">
+  const ssrMainBody = `<main style="max-width:780px;margin:2rem auto;padding:1.5rem;font-family:system-ui,sans-serif;color:#140A29;line-height:1.6;">
+        <nav aria-label="Breadcrumb"><a href="/">Home</a> / <a href="/roommates-in-pune">Roommates in Pune</a> / ${escapeHtmlAttr(roommate.listingCode)}</nav>
         <h1>${escapeHtmlAttr(meta.ogTitle)}</h1>
         <p>${escapeHtmlAttr(meta.ogDescription)}</p>
+        <p><strong>Location:</strong> ${escapeHtmlAttr(roommate.location)} · <strong>Preference:</strong> ${escapeHtmlAttr(roommate.preferredGender)} · <strong>Furnishing:</strong> ${escapeHtmlAttr(roommate.furnishing)}</p>
         <p><a href="/roommates-in-pune">Explore more roommates in Pune</a> · <a href="/">WithBroker Pune Home</a> · <a href="/contact">Contact Us</a></p>
       </main>`;
 
-  return replaceNoscriptFallback(html, noscriptBody);
+  return replaceSsrRootContent(html, ssrMainBody);
 }
 
 /**
@@ -1223,7 +1359,7 @@ export function injectSeoLandingIntoHtml(
           .join('')}</section>`
       : '';
 
-  const noscriptBody = `<main style="max-width:860px;margin:2rem auto;padding:1rem;font-family:system-ui,sans-serif;line-height:1.6">
+  const ssrMainBody = `<main style="max-width:860px;margin:2rem auto;padding:1.5rem;font-family:system-ui,sans-serif;color:#140A29;line-height:1.6;">
         <nav aria-label="Breadcrumb"><a href="/">Home</a> / ${escapeHtmlAttr(h1)}</nav>
         <h1>${escapeHtmlAttr(h1)}</h1>
         <p>${escapeHtmlAttr(intro)}</p>
@@ -1232,7 +1368,7 @@ export function injectSeoLandingIntoHtml(
         ${linksHtml ? `<section><h2>Related Pune Rental Pages</h2><ul>${linksHtml}</ul></section>` : ''}
       </main>`;
 
-  return replaceNoscriptFallback(html, noscriptBody);
+  return replaceSsrRootContent(html, ssrMainBody);
 }
 
 /**
@@ -1324,55 +1460,186 @@ export function injectOwnerFormIntoHtml(baseHtml: string, origin: string): strin
     html = `${headTags}\n${html}`;
   }
 
-  const noscriptBody = `<main style="max-width:780px;margin:2rem auto;padding:1rem;font-family:system-ui,sans-serif">
+  const ssrMainBody = `<main style="max-width:780px;margin:2rem auto;padding:1.5rem;font-family:system-ui,sans-serif;color:#140A29;line-height:1.6;">
         <nav aria-label="Breadcrumb"><a href="/">Home</a> / Add Your Rental Property</nav>
         <h1>Add Your Rental Property Free in Pune</h1>
         <p>${escapeHtmlAttr(description)}</p>
         <p><a href="/list-your-property-in-pune">Learn how listing works</a> · <a href="/flats-for-rent-in-pune">Browse Pune flats</a> · <a href="/contact">Contact Us</a></p>
       </main>`;
 
-  return replaceNoscriptFallback(html, noscriptBody);
+  return replaceSsrRootContent(html, ssrMainBody);
+}
+
+const KNOWN_SPA_UTILITY_HUBS: Record<
+  string,
+  { canonicalPath: string; robots: string; title: string; h1: string; description: string }
+> = {
+  '/': {
+    canonicalPath: '/',
+    robots: 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1',
+    title: HOMEPAGE_SEO_TITLE,
+    h1: 'Flats for Rent in Pune | Rooms & Roommates | WithBroker Pune',
+    description: HOMEPAGE_SEO_DESCRIPTION,
+  },
+  '/flats': {
+    canonicalPath: '/flats-for-rent-in-pune',
+    robots: 'noindex, follow',
+    title: 'Flats for Rent in Pune | WithBroker Pune',
+    h1: 'Flats for Rent in Pune',
+    description: HOMEPAGE_SEO_DESCRIPTION,
+  },
+  '/areas': {
+    canonicalPath: '/flats-for-rent-in-pune',
+    robots: 'noindex, follow',
+    title: 'Pune Rental Localities | WithBroker Pune',
+    h1: 'Explore Pune Rental Localities',
+    description: HOMEPAGE_SEO_DESCRIPTION,
+  },
+  '/roommates': {
+    canonicalPath: '/roommates-in-pune',
+    robots: 'noindex, follow',
+    title: 'Roommates & Flatmates in Pune | WithBroker Pune',
+    h1: 'Roommates & Flatmates in Pune',
+    description: 'Find verified roommates and shared flats across Pune on WithBroker Pune.',
+  },
+  '/find-roommate': {
+    canonicalPath: '/roommates-in-pune',
+    robots: 'noindex, follow',
+    title: 'Find a Roommate in Pune | WithBroker Pune',
+    h1: 'Find a Roommate in Pune',
+    description: 'Find verified roommates and shared flats across Pune on WithBroker Pune.',
+  },
+  '/add-property': {
+    canonicalPath: '/list-your-property-in-pune',
+    robots: 'noindex, follow',
+    title: 'Add Rental Property in Pune | WithBroker Pune',
+    h1: 'List Your Rental Property in Pune',
+    description: 'Submit your 1RK, 1BHK, 2BHK, or 3BHK rental property on WithBroker Pune.',
+  },
+  '/post-roommate': {
+    canonicalPath: '/post-roommate-requirement-pune',
+    robots: 'noindex, follow',
+    title: 'Post Roommate Vacancy in Pune | WithBroker Pune',
+    h1: 'Post a Roommate Requirement in Pune',
+    description: 'Post your shared room or flatmate vacancy in Pune for free on WithBroker Pune.',
+  },
+};
+
+/**
+ * Injects clean metadata and SSR content for `/` and known SPA utility paths (`/flats`, `/roommates`, etc.),
+ * returning `null` for unknown URLs so callers return a real HTTP 404.
+ */
+export function injectSpaRouteIntoHtml(
+  baseHtml: string,
+  pathname: string,
+  origin: string
+): string | null {
+  const cleanPath = (pathname || '/').replace(/\/+$/, '').toLowerCase() || '/';
+  const cfg = KNOWN_SPA_UTILITY_HUBS[cleanPath];
+  if (!cfg) return null;
+
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  const canonicalUrl = `${DEFAULT_CANONICAL_ORIGIN}${cfg.canonicalPath}`;
+  const ogImage = `${cleanOrigin || DEFAULT_CANONICAL_ORIGIN}/assets/properties/flat-1/photo-1.jpeg`;
+
+  const headTags = [
+    `<title>${escapeHtmlAttr(cfg.title)}</title>`,
+    `<meta name="description" content="${escapeHtmlAttr(cfg.description)}" />`,
+    `<meta name="robots" content="${escapeHtmlAttr(cfg.robots)}" />`,
+    `<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />`,
+    `<meta property="og:site_name" content="${escapeHtmlAttr(SITE_NAME)}" />`,
+    `<meta property="og:locale" content="en_IN" />`,
+    `<meta property="og:type" content="website" />`,
+    `<meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}" />`,
+    `<meta property="og:title" content="${escapeHtmlAttr(cfg.title)}" />`,
+    `<meta property="og:description" content="${escapeHtmlAttr(cfg.description)}" />`,
+    `<meta property="og:image" content="${escapeHtmlAttr(ogImage)}" />`,
+    `<meta property="og:image:secure_url" content="${escapeHtmlAttr(ogImage)}" />`,
+    `<meta name="twitter:card" content="summary_large_image" />`,
+    `<meta name="twitter:url" content="${escapeHtmlAttr(canonicalUrl)}" />`,
+    `<meta name="twitter:title" content="${escapeHtmlAttr(cfg.title)}" />`,
+    `<meta name="twitter:description" content="${escapeHtmlAttr(cfg.description)}" />`,
+    `<meta name="twitter:image" content="${escapeHtmlAttr(ogImage)}" />`,
+  ].join('\n    ');
+
+  let html = stripExistingSeoHeadTags(baseHtml);
+  if (/<head[^>]*>/i.test(html)) {
+    html = html.replace(/<head([^>]*)>/i, `<head$1>\n    ${headTags}`);
+  } else {
+    html = `${headTags}\n${html}`;
+  }
+
+  const ssrMainBody = `<main style="max-width:860px;margin:2rem auto;padding:1.5rem;font-family:system-ui,sans-serif;color:#140A29;line-height:1.6;">
+        <h1>${escapeHtmlAttr(cfg.h1)}</h1>
+        <p>${escapeHtmlAttr(cfg.description)}</p>
+        <p><a href="/flats-for-rent-in-pune">Flats for Rent in Pune</a> · <a href="/roommates-in-pune">Roommates in Pune</a> · <a href="/guides">Pune Rental Guides</a> · <a href="/about">About</a> · <a href="/contact">Contact</a></p>
+      </main>`;
+
+  return replaceSsrRootContent(html, ssrMainBody);
+}
+
+/**
+ * Generates an HTTP 404 HTML response with `noindex, nofollow` and NO homepage canonical tag
+ * (never emits meta refresh redirects or masks missing pages with fake 200 homepage metadata).
+ */
+export function buildNotFoundHtml(
+  baseHtml: string | null,
+  _origin: string,
+  requestedLabel = 'This page'
+): string {
+  const title = 'Listing or Page Not Found (404) | WithBroker Pune';
+  const description =
+    'The requested rental property, roommate listing, or page could not be found on WithBroker Pune.';
+
+  const ssrMainBody = `<main style="max-width:760px;margin:3rem auto;padding:1.5rem;font-family:system-ui,sans-serif;color:#140A29;line-height:1.6;">
+        <h1>404 — Page Not Found</h1>
+        <p>${escapeHtmlAttr(requestedLabel)} is no longer available or does not exist on WithBroker Pune.</p>
+        <p><a href="/flats-for-rent-in-pune">Browse Flats for Rent in Pune</a> · <a href="/roommates-in-pune">Browse Roommates in Pune</a> · <a href="/">Go to WithBroker Pune Home</a></p>
+      </main>`;
+
+  const headTags = [
+    `<title>${escapeHtmlAttr(title)}</title>`,
+    `<meta name="description" content="${escapeHtmlAttr(description)}" />`,
+    `<meta name="robots" content="noindex, nofollow" />`,
+  ].join('\n    ');
+
+  if (baseHtml) {
+    let html = stripExistingSeoHeadTags(baseHtml);
+    if (/<head[^>]*>/i.test(html)) {
+      html = html.replace(/<head([^>]*)>/i, `<head$1>\n    ${headTags}`);
+    } else {
+      html = `${headTags}\n${html}`;
+    }
+    return replaceSsrRootContent(html, ssrMainBody);
+  }
+
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    ${headTags}
+  </head>
+  <body class="bg-[#F9F7FD] text-[#140A29]">
+    <div id="root">${ssrMainBody}</div>
+  </body>
+</html>`;
 }
 
 /**
  * Fallback HTML when `dist/index.html` cannot be read from disk in a serverless runtime:
- * serves complete Open Graph metadata to crawlers and immediately routes human visitors into the app.
+ * serves complete Open Graph metadata, JSON-LD, canonical URL, and semantic #root HTML.
  */
 export function buildStandalonePropertyFallbackHtml(
   property: OgPropertyData | null,
   origin: string,
   propertyId: string
 ): string {
-  const cleanOrigin = origin.replace(/\/+$/, '');
-  const safeId = encodeURIComponent(propertyId);
-  const redirectTarget = `${cleanOrigin}/?flat=${safeId}#flats`;
-
   if (!property) {
-    return `<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>${escapeHtmlAttr(HOMEPAGE_SEO_TITLE)}</title>
-    <meta name="description" content="${escapeHtmlAttr(HOMEPAGE_SEO_DESCRIPTION)}" />
-    <meta name="robots" content="noindex, follow" />
-    <link rel="canonical" href="${DEFAULT_CANONICAL_ORIGIN}/" />
-    <meta property="og:site_name" content="${escapeHtmlAttr(SITE_NAME)}" />
-    <meta property="og:locale" content="en_IN" />
-    <meta property="og:type" content="website" />
-    <meta property="og:title" content="${escapeHtmlAttr(HOMEPAGE_SEO_TITLE)}" />
-    <meta property="og:description" content="${escapeHtmlAttr(HOMEPAGE_SEO_DESCRIPTION)}" />
-    <meta property="og:image" content="${escapeHtmlAttr(`${DEFAULT_CANONICAL_ORIGIN}/assets/properties/flat-1/photo-1.jpeg`)}" />
-    <meta property="og:url" content="${DEFAULT_CANONICAL_ORIGIN}/" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta http-equiv="refresh" content="0;url=${escapeHtmlAttr(cleanOrigin)}" />
-  </head>
-  <body>
-    <script>window.location.replace(${JSON.stringify(cleanOrigin)});</script>
-  </body>
-</html>`;
+    return buildNotFoundHtml(null, origin, `Property ${propertyId || ''}`.trim());
   }
 
+  const cleanOrigin = origin.replace(/\/+$/, '');
   const meta = buildPropertyOgMetadata(property, cleanOrigin);
   return `<!doctype html>
 <html lang="en">
@@ -1401,14 +1668,124 @@ export function buildStandalonePropertyFallbackHtml(
     <meta name="twitter:image" content="${escapeHtmlAttr(meta.ogImage)}" />
     <meta name="twitter:image:alt" content="${escapeHtmlAttr(property.title)}" />
     <script type="application/ld+json">${meta.jsonLdString}</script>
-    <meta http-equiv="refresh" content="0;url=${escapeHtmlAttr(redirectTarget)}" />
   </head>
-  <body style="font-family:system-ui,sans-serif;padding:24px;color:#090A14;">
-    <p>Opening <strong>${escapeHtmlAttr(property.title)}</strong> on ${escapeHtmlAttr(SITE_NAME)}…</p>
-    <p><a href="${escapeHtmlAttr(redirectTarget)}">Click here if not redirected automatically</a></p>
-    <script>window.location.replace(${JSON.stringify(redirectTarget)});</script>
+  <body style="font-family:system-ui,sans-serif;padding:24px;color:#140A29;">
+    <div id="root"><main style="max-width:780px;margin:2rem auto;padding:1rem;">
+      <h1>${escapeHtmlAttr(property.title)}</h1>
+      <p>${escapeHtmlAttr(meta.ogDescription)}</p>
+      <p><a href="${escapeHtmlAttr(meta.ogUrl)}">View listing details on WithBroker Pune</a> · <a href="/flats-for-rent-in-pune">Explore more Pune rental flats</a></p>
+    </main></div>
   </body>
 </html>`;
+}
+
+export function buildStandaloneRoommateFallbackHtml(
+  roommate: OgRoommateData | null,
+  origin: string,
+  roommateCode: string
+): string {
+  if (!roommate) {
+    return buildNotFoundHtml(null, origin, `Roommate listing ${roommateCode || ''}`.trim());
+  }
+
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  const meta = buildRoommateOgMetadata(roommate, cleanOrigin);
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${escapeHtmlAttr(meta.titleTag)}</title>
+    <meta name="description" content="${escapeHtmlAttr(meta.ogDescription)}" />
+    <meta name="robots" content="${escapeHtmlAttr(meta.robotsContent)}" />
+    <link rel="canonical" href="${escapeHtmlAttr(meta.ogUrl)}" />
+    <meta property="og:site_name" content="${escapeHtmlAttr(SITE_NAME)}" />
+    <meta property="og:locale" content="en_IN" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="${escapeHtmlAttr(meta.ogUrl)}" />
+    <meta property="og:title" content="${escapeHtmlAttr(meta.ogTitle)}" />
+    <meta property="og:description" content="${escapeHtmlAttr(meta.ogDescription)}" />
+    <meta property="og:image" content="${escapeHtmlAttr(meta.ogImage)}" />
+    <meta property="og:image:secure_url" content="${escapeHtmlAttr(meta.ogImage)}" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="${escapeHtmlAttr(meta.ogTitle)}" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:url" content="${escapeHtmlAttr(meta.ogUrl)}" />
+    <meta name="twitter:title" content="${escapeHtmlAttr(meta.ogTitle)}" />
+    <meta name="twitter:description" content="${escapeHtmlAttr(meta.ogDescription)}" />
+    <meta name="twitter:image" content="${escapeHtmlAttr(meta.ogImage)}" />
+    <meta name="twitter:image:alt" content="${escapeHtmlAttr(meta.ogTitle)}" />
+    <script type="application/ld+json">${meta.jsonLdString}</script>
+  </head>
+  <body style="font-family:system-ui,sans-serif;padding:24px;color:#140A29;">
+    <div id="root"><main style="max-width:780px;margin:2rem auto;padding:1rem;">
+      <h1>${escapeHtmlAttr(meta.ogTitle)}</h1>
+      <p>${escapeHtmlAttr(meta.ogDescription)}</p>
+      <p><a href="${escapeHtmlAttr(meta.ogUrl)}">View roommate listing on WithBroker Pune</a> · <a href="/roommates-in-pune">Explore more roommates in Pune</a></p>
+    </main></div>
+  </body>
+</html>`;
+}
+
+/**
+ * Resolves the production built `dist/index.html` from bundled lambda files or edge fallback fetch.
+ * Rejects dev `index.html` referencing `/src/main.tsx` so production SSR never emits broken script tags.
+ */
+export async function getProductionSpaHtml(origin: string): Promise<string | null> {
+  if (cachedBuiltSpaHtml) return cachedBuiltSpaHtml;
+
+  const diskCandidates = resolveWorkspaceCandidatePaths(path.join('dist', 'index.html'));
+  for (const candidate of diskCandidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        const content = fs.readFileSync(candidate, 'utf8');
+        if (content.includes('<div id="root">') && !content.includes('/src/main.tsx')) {
+          cachedBuiltSpaHtml = content;
+          return content;
+        }
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  const fetchTargets = Array.from(
+    new Set(
+      [
+        cleanOrigin.startsWith('https://') ? `${cleanOrigin}/index.html` : '',
+        `${DEFAULT_CANONICAL_ORIGIN}/index.html`,
+      ].filter(Boolean)
+    )
+  );
+
+  for (const targetUrl of fetchTargets) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 4500);
+      try {
+        const res = await fetch(targetUrl, {
+          method: 'GET',
+          headers: { Accept: 'text/html' },
+          signal: controller.signal,
+        });
+        if (res.ok) {
+          const text = await res.text();
+          if (text.includes('<div id="root">') && !text.includes('/src/main.tsx')) {
+            cachedBuiltSpaHtml = text;
+            return text;
+          }
+        }
+      } catch {
+        // Retry or try next target
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -1416,7 +1793,7 @@ export function buildStandalonePropertyFallbackHtml(
  */
 export function readBuiltIndexHtml(): string | null {
   const candidates = [
-    path.resolve(process.cwd(), 'dist', 'index.html'),
+    ...resolveWorkspaceCandidatePaths(path.join('dist', 'index.html')),
     path.resolve(process.cwd(), 'index.html'),
   ];
   for (const candidate of candidates) {

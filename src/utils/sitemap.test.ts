@@ -151,5 +151,8 @@ test('buildSitemapXml falls back to baseline properties when Firestore query ret
   for (const code of BASELINE_PROPERTY_CODES) {
     assert.ok(xml.includes(`<loc>${CANONICAL_ORIGIN}/property/${code}</loc>`), `Missing fallback ${code}`);
   }
+  assert.ok(!BASELINE_PROPERTY_CODES.includes('WB-1004' as never));
+  assert.ok(!BASELINE_PROPERTY_CODES.includes('WB-1007' as never));
+  assert.ok(!BASELINE_PROPERTY_CODES.includes('WB-1009' as never));
   assert.ok(xml.includes(`<loc>${CANONICAL_ORIGIN}/roommate/WB-RM-1001</loc>`));
 });

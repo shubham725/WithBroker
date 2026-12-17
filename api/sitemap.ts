@@ -1,24 +1,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   PUNE_SEO_AREAS,
   SEO_CATEGORY_PAGES,
   SEO_GUIDES,
 } from '../src/data/seoCatalog.ts';
+import { isNonCanonicalVercelHost } from '../src/lib/propertyOg.ts';
 
 export const CANONICAL_ORIGIN = 'https://www.withbrokers.in';
 const DEFAULT_PROJECT_ID = 'arcane-fort-qvc14';
 const DEFAULT_DATABASE_ID = 'ai-studio-withbroker-27c2512f-6329-4c63-a8d3-25d926a9fd8c';
+const __MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 export const BASELINE_PROPERTY_CODES = [
   'WB-1001',
   'WB-1002',
   'WB-1003',
   'WB-1005',
-  'WB-1007',
   'WB-1008',
-  'WB-1009',
 ] as const;
 
 export const BASELINE_ROOMMATE_CODES = ['WB-RM-1001'] as const;
@@ -56,6 +57,8 @@ function loadFirebaseConfig(): { projectId: string; databaseId: string; apiKey: 
   const candidates = [
     path.resolve(process.cwd(), 'firebase-applet-config.json'),
     path.resolve(process.cwd(), '..', 'firebase-applet-config.json'),
+    path.resolve(__MODULE_DIR, '..', 'firebase-applet-config.json'),
+    path.resolve(__MODULE_DIR, '..', '..', 'firebase-applet-config.json'),
   ];
   for (const filePath of candidates) {
     try {
@@ -266,26 +269,37 @@ async function runFirestoreStructuredQuery(
   const keyParam = cfg.apiKey ? `?key=${encodeURIComponent(cfg.apiKey)}` : '';
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(cfg.databaseId)}/documents:runQuery${keyParam}`;
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 5000);
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify({ structuredQuery }),
-      signal: controller.signal,
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as unknown;
-    return Array.isArray(data) ? (data as FirestoreRunQueryRow[]) : null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timeout);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4500);
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({ structuredQuery }),
+        signal: controller.signal,
+      });
+      if (res.ok) {
+        const data = (await res.json()) as unknown;
+        return Array.isArray(data) ? (data as FirestoreRunQueryRow[]) : null;
+      }
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+        return null;
+      }
+    } catch {
+      // Retry transient error once
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    if (attempt === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
   }
+  return null;
 }
 
 async function fetchActiveProperties(): Promise<SitemapEntry[]> {
@@ -360,6 +374,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600');
+    if (isNonCanonicalVercelHost(req.headers)) {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    }
     if (req.method === 'HEAD') {
       res.end();
       return;
@@ -367,9 +384,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     res.end(xml);
   } catch (err) {
     console.error('api/sitemap unexpected error:', err);
-    res.statusCode = 500;
+    res.statusCode = 503;
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
-    res.end('Internal Server Error');
+    res.setHeader('Retry-After', '30');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    res.end('Service Unavailable');
   }
 }

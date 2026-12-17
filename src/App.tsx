@@ -20,11 +20,7 @@ import { FloatingWhatsAppButton } from './components/WhatsAppButton';
 import { PrivacyNoticeBar } from './components/PrivacyNoticeBar';
 import { AuthProvider } from './contexts/AuthContext';
 import { trackAnalyticsEvent } from './lib/analyticsTracker';
-import {
-  type SeoLandingMatch,
-  propertyMatchesSeoArea,
-  roommateMatchesSeoArea,
-} from './data/seoCatalog';
+import { type SeoLandingMatch } from './data/seoCatalog';
 import {
   buildDynamicLocalities,
   subscribePublicProperties,
@@ -375,28 +371,9 @@ function WithBrokerAppContent() {
     }
   }, [requestedRoommateId, allRoommates, loadingRoommates]);
 
-  const locationHasActiveListings = useMemo(() => {
-    if (!activeSeoLanding || activeSeoLanding.type !== 'location') return true;
-    if (loadingListings || loadingRoommates) return true;
-    const isRoommateVariant =
-      activeSeoLanding.variant === 'roommates' || activeSeoLanding.variant === 'shared-room';
-    if (isRoommateVariant) {
-      return allRoommates.some((r) => roommateMatchesSeoArea(r, activeSeoLanding.area));
-    }
-    return allProperties.some(
-      (p) => !isPropertyRentedOut(p) && propertyMatchesSeoArea(p, activeSeoLanding.area)
-    );
-  }, [activeSeoLanding, allProperties, allRoommates, loadingListings, loadingRoommates]);
-
   // Dynamically update document.title, OpenGraph tags, Twitter Card, canonical URL, robots, and JSON-LD
   useEffect(() => {
     const isRentedSelected = Boolean(selectedProperty && isPropertyRentedOut(selectedProperty));
-    const isThinLocation =
-      view === 'public' &&
-      !selectedProperty &&
-      !selectedRoommate &&
-      activeSeoLanding?.type === 'location' &&
-      !locationHasActiveListings;
 
     applyClientDocumentMetadata(
       view === 'public' ? selectedProperty : null,
@@ -404,7 +381,7 @@ function WithBrokerAppContent() {
       view === 'public' ? selectedRoommate : null,
       view === 'public' ? activeSeoLanding : null,
       {
-        shouldNoIndex: isRentedSelected || isThinLocation,
+        shouldNoIndex: isRentedSelected,
         privateNoFollow: view === 'admin' || myRoommatesOpen,
       }
     );
@@ -412,7 +389,6 @@ function WithBrokerAppContent() {
     selectedProperty,
     selectedRoommate,
     activeSeoLanding,
-    locationHasActiveListings,
     myRoommatesOpen,
     view,
   ]);

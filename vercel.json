@@ -1,4 +1,5 @@
 {
+  "trailingSlash": false,
   "functions": {
     "api/admin/rental-search.ts": {
       "includeFiles": "firebase-applet-config.json",
@@ -32,6 +33,23 @@
       "includeFiles": "firebase-applet-config.json"
     }
   },
+  "headers": [
+    {
+      "source": "/(.*)",
+      "has": [
+        {
+          "type": "host",
+          "value": ".*\\.vercel\\.app"
+        }
+      ],
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        }
+      ]
+    }
+  ],
   "redirects": [
     {
       "source": "/:path(.*)",
@@ -42,6 +60,11 @@
         }
       ],
       "destination": "https://www.withbrokers.in/:path",
+      "permanent": true
+    },
+    {
+      "source": "/index.html",
+      "destination": "/",
       "permanent": true
     },
     {
@@ -58,9 +81,28 @@
       "source": "/faqs",
       "destination": "/faq",
       "permanent": true
+    },
+    {
+      "source": "/roommates/:id",
+      "destination": "/roommate/:id",
+      "permanent": true
+    },
+    {
+      "source": "/owner-form",
+      "destination": "/owner-add-property",
+      "permanent": true
+    },
+    {
+      "source": "/owner",
+      "destination": "/owner-add-property",
+      "permanent": true
     }
   ],
   "rewrites": [
+    {
+      "source": "/",
+      "destination": "/index.html"
+    },
     {
       "source": "/sitemap.xml",
       "destination": "/api/sitemap"
@@ -75,10 +117,6 @@
     },
     {
       "source": "/roommate/:id",
-      "destination": "/api/roommate?id=:id"
-    },
-    {
-      "source": "/roommates/:id",
       "destination": "/api/roommate?id=:id"
     },
     {
@@ -158,8 +196,32 @@
       "destination": "/api/seo-page?path=/owner-add-property"
     },
     {
-      "source": "/((?!api/|robots\\.txt|sitemap\\.xml|google2adcd6d0a00c6ea6\\.html).*)",
-      "destination": "/index.html"
+      "source": "/flats",
+      "destination": "/api/seo-page?path=/flats"
+    },
+    {
+      "source": "/areas",
+      "destination": "/api/seo-page?path=/areas"
+    },
+    {
+      "source": "/roommates",
+      "destination": "/api/seo-page?path=/roommates"
+    },
+    {
+      "source": "/find-roommate",
+      "destination": "/api/seo-page?path=/find-roommate"
+    },
+    {
+      "source": "/add-property",
+      "destination": "/api/seo-page?path=/add-property"
+    },
+    {
+      "source": "/post-roommate",
+      "destination": "/api/seo-page?path=/post-roommate"
+    },
+    {
+      "source": "/:path((?!api/|assets/|robots\\.txt|sitemap\\.xml|google2adcd6d0a00c6ea6\\.html|favicon\\.ico).*)",
+      "destination": "/api/seo-page?path=/:path"
     }
   ]
 }

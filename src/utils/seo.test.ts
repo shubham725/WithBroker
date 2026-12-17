@@ -19,12 +19,15 @@ import {
 } from './seoMetadata';
 import {
   buildCoreEntityGraph,
+  buildNotFoundHtml,
   buildPropertyOgMetadata,
   buildRoommateOgMetadata,
   injectNoIndexIntoHtml,
   injectOwnerFormIntoHtml,
   injectPropertyOgIntoHtml,
   injectSeoLandingIntoHtml,
+  injectSpaRouteIntoHtml,
+  isNonCanonicalVercelHost,
 } from '../lib/propertyOg';
 import { buildSitemapXml } from '../../api/sitemap';
 import {
@@ -258,7 +261,7 @@ test('parseAppRoute and buildClientPageMetadata produce unique titles, canonical
   assert.ok(flatMeta.description.includes('/month'));
 });
 
-test('SSR HTML injectors replace default head tags and emit clean JSON-LD and noscript content', () => {
+test('SSR HTML injectors replace default head tags and emit clean JSON-LD and visible #root content', () => {
   const locationHtml = injectSeoLandingIntoHtml(
     MOCK_HTML,
     '/flats-for-rent-in-wadgaon-sheri-pune',
@@ -366,3 +369,72 @@ test('sitemap includes About, Contact, FAQ, Pune areas, categories, guides, and 
   assert.ok(!xml.includes('/my-roommates'));
   assert.ok(!/withbroker\.in\b/i.test(xml));
 });
+
+test('SSR #root content, 404 HTML, SPA utility routes, and preview-host checks behave safely', () => {
+  const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+  assert.ok(indexHtml.includes('<div id="root"><!--ssr-outlet-start--><main'));
+  assert.ok(!/<noscript>/i.test(indexHtml), 'index.html should keep fallback copy inside #root instead of hidden <noscript>');
+
+  const locationHtml = injectSeoLandingIntoHtml(
+    MOCK_HTML,
+    '/flats-for-rent-in-kharadi-pune',
+    'https://www.withbrokers.in'
+  );
+  assert.ok(locationHtml);
+  assert.ok(locationHtml.includes('<div id="root"><!--ssr-outlet-start--><main'));
+  assert.ok(locationHtml.includes('<h1>Flats for Rent in Kharadi, Pune</h1>'));
+  assert.ok(!/<noscript>/i.test(locationHtml));
+
+  const notFound = buildNotFoundHtml(MOCK_HTML, 'https://www.withbrokers.in', 'Property WB-999999');
+  assert.ok(notFound.includes('<meta name="robots" content="noindex, nofollow" />'));
+  assert.ok(notFound.includes('<h1>404 — Page Not Found</h1>'));
+  assert.ok(!notFound.includes('rel="canonical"'), '404 pages must never emit a canonical URL pointing to /');
+  assert.ok(!notFound.includes('http-equiv="refresh"'), '404 pages must never meta-refresh redirect');
+
+  const homeSsr = injectSpaRouteIntoHtml(MOCK_HTML, '/', 'https://www.withbrokers.in');
+  assert.ok(homeSsr);
+  assert.ok(homeSsr.includes('rel="canonical" href="https://www.withbrokers.in/"'));
+  assert.ok(homeSsr.includes('<meta name="robots" content="index, follow'));
+
+  const flatsAliasSsr = injectSpaRouteIntoHtml(MOCK_HTML, '/flats', 'https://www.withbrokers.in');
+  assert.ok(flatsAliasSsr);
+  assert.ok(flatsAliasSsr.includes('rel="canonical" href="https://www.withbrokers.in/flats-for-rent-in-pune"'));
+  assert.ok(flatsAliasSsr.includes('<meta name="robots" content="noindex, follow" />'));
+
+  assert.equal(injectSpaRouteIntoHtml(MOCK_HTML, '/unknown-fake-route', 'https://www.withbrokers.in'), null);
+
+  assert.equal(isNonCanonicalVercelHost({ host: 'withbroker-git-main.vercel.app' }), true);
+  assert.equal(isNonCanonicalVercelHost({ host: 'www.withbrokers.in' }), false);
+  assert.equal(isNonCanonicalVercelHost({ host: 'withbrokers.in' }), false);
+  assert.equal(isNonCanonicalVercelHost({ host: 'localhost:3000' }), false);
+});
+
+test('vercel.json and public/robots.txt enforce canonical redirects, 404 catch-all, and private API blocks', () => {
+  const vercelRaw = fs.readFileSync(path.resolve(process.cwd(), 'vercel.json'), 'utf8');
+  const vercelCfg = JSON.parse(vercelRaw) as {
+    trailingSlash?: boolean;
+    headers?: Array<{ source?: string; headers?: Array<{ key?: string; value?: string }> }>;
+    redirects?: Array<{ source?: string; destination?: string }>;
+    rewrites?: Array<{ source?: string; destination?: string }>;
+  };
+  assert.equal(vercelCfg.trailingSlash, false);
+  assert.ok(vercelCfg.redirects?.some((r) => r.source === '/index.html' && r.destination === '/'));
+  assert.ok(vercelCfg.redirects?.some((r) => r.source === '/roommates/:id' && r.destination === '/roommate/:id'));
+  assert.ok(vercelCfg.redirects?.some((r) => r.source === '/owner-form' && r.destination === '/owner-add-property'));
+  assert.ok(vercelCfg.rewrites?.some((r) => r.destination === '/api/seo-page?path=/:path'));
+  assert.ok(
+    vercelCfg.headers?.some((h) =>
+      h.headers?.some((hdr) => hdr.key === 'X-Robots-Tag' && hdr.value === 'noindex, nofollow')
+    )
+  );
+
+  const robotsTxt = fs.readFileSync(path.resolve(process.cwd(), 'public/robots.txt'), 'utf8');
+  assert.ok(robotsTxt.includes('Disallow: /admin'));
+  assert.ok(robotsTxt.includes('Disallow: /api/admin/'));
+  assert.ok(robotsTxt.includes('Disallow: /api/properties'));
+  assert.ok(robotsTxt.includes('Disallow: /api/photos/'));
+  assert.ok(robotsTxt.includes('Disallow: /api/submissions'));
+  assert.ok(robotsTxt.includes('Allow: /api/property-image/'));
+  assert.ok(robotsTxt.includes('Sitemap: https://www.withbrokers.in/sitemap.xml'));
+});
+

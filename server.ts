@@ -7,14 +7,17 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import {
-  fetchPublicPhotoBytes,
-  fetchPublicPropertyForOg,
-  fetchPublicRoommateForOg,
+  buildNotFoundHtml,
+  fetchPublicPhotoBytesWithStatus,
+  fetchPublicPropertyForOgWithStatus,
+  fetchPublicRoommateForOgWithStatus,
   injectNoIndexIntoHtml,
   injectOwnerFormIntoHtml,
   injectPropertyOgIntoHtml,
   injectRoommateOgIntoHtml,
   injectSeoLandingIntoHtml,
+  injectSpaRouteIntoHtml,
+  isNonCanonicalVercelHost,
   resolveRequestOrigin,
 } from './src/lib/propertyOg.ts';
 import sitemapHandler from './api/sitemap.ts';
@@ -145,6 +148,41 @@ async function startServer() {
       },
     })
   );
+
+  // Canonical 308 redirects matching vercel.json (strip trailing slashes, normalize legacy paths)
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      return next();
+    }
+    if (req.path.startsWith('/api/')) {
+      return next();
+    }
+    const rawUrl = req.originalUrl || req.url || req.path;
+    const queryIdx = rawUrl.indexOf('?');
+    const querySuffix = queryIdx >= 0 ? rawUrl.slice(queryIdx) : '';
+    const trimmedPath = req.path.replace(/\/+$/, '') || '/';
+    const cleanPathLower = trimmedPath.toLowerCase();
+
+    const exactRedirects: Record<string, string> = {
+      '/index.html': '/',
+      '/about-us': '/about',
+      '/contact-us': '/contact',
+      '/faqs': '/faq',
+      '/owner-form': '/owner-add-property',
+      '/owner': '/owner-add-property',
+    };
+    if (cleanPathLower !== '/' && exactRedirects[cleanPathLower]) {
+      return res.redirect(308, `${exactRedirects[cleanPathLower]}${querySuffix}`);
+    }
+    if (/^\/roommates\/[^/]+$/i.test(trimmedPath)) {
+      const slug = trimmedPath.slice('/roommates/'.length);
+      return res.redirect(308, `/roommate/${encodeURIComponent(slug)}${querySuffix}`);
+    }
+    if (req.path.length > 1 && req.path.endsWith('/')) {
+      return res.redirect(308, `${trimmedPath}${querySuffix}`);
+    }
+    return next();
+  });
 
   // Public API: Fetch approved & live properties (Pending/Rejected & private PII never exposed)
   app.get('/api/properties', async (_req, res) => {
@@ -344,10 +382,16 @@ async function startServer() {
   // Public approved Firestore photo endpoint for WhatsApp/Social Open Graph images
   app.get('/api/property-image/:photoId', async (req, res) => {
     const { photoId } = req.params;
-    const photo = await fetchPublicPhotoBytes(photoId);
-    if (!photo) {
+    const photoResult = await fetchPublicPhotoBytesWithStatus(photoId);
+    if (photoResult.status === 'not_found') {
       return res.status(404).json({ error: 'Public property photo not found.' });
     }
+    if (photoResult.status === 'error') {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Retry-After', '30');
+      return res.status(503).json({ error: 'Temporary error loading property photo.' });
+    }
+    const photo = photoResult.data;
     res.setHeader('Content-Type', photo.mimeType);
     res.setHeader('Content-Length', String(photo.buffer.length));
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -673,11 +717,39 @@ async function startServer() {
       await sitemapHandler(req, res);
     } catch (error) {
       console.error('GET /sitemap.xml failed:', error);
-      res.status(500).send('Unable to generate sitemap.');
+      res.status(503);
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Retry-After', '30');
+      res.send('Unable to generate sitemap right now.');
     }
   });
 
   const httpServer = http.createServer(app);
+
+  const sendHtmlWithPreviewHeaders = (
+    req: express.Request,
+    res: express.Response,
+    statusCode: number,
+    html: string,
+    cacheControl: string,
+    extraHeaders?: Record<string, string>
+  ) => {
+    res.status(statusCode);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', cacheControl);
+    if (extraHeaders) {
+      for (const [key, val] of Object.entries(extraHeaders)) {
+        res.setHeader(key, val);
+      }
+    }
+    if (isNonCanonicalVercelHost(req.headers) || statusCode >= 400) {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    }
+    if (req.method === 'HEAD') {
+      return res.end();
+    }
+    return res.send(html);
+  };
 
   // Frontend Vite / Static Assets Serving + Dynamic Open Graph HTML for /property/:propertyId
   if (process.env.NODE_ENV !== 'production') {
@@ -696,38 +768,66 @@ async function startServer() {
         const propertyId = String(req.params.propertyId || '').trim();
         const origin = resolveRequestOrigin(req.headers);
         const templatePath = path.resolve(__dirname, 'index.html');
-        let html = fs.readFileSync(templatePath, 'utf-8');
-        const property = await fetchPublicPropertyForOg(propertyId);
-        if (property) {
-          html = injectPropertyOgIntoHtml(html, property, origin);
+        const baseHtml = fs.readFileSync(templatePath, 'utf-8');
+        const lookup = await fetchPublicPropertyForOgWithStatus(propertyId);
+
+        if (lookup.status === 'error') {
+          const errHtml = await vite.transformIndexHtml(
+            req.originalUrl,
+            injectNoIndexIntoHtml(baseHtml, 'Temporary Service Error | WithBroker', 'Please retry shortly.')
+          );
+          return sendHtmlWithPreviewHeaders(req, res, 503, errHtml, 'no-store', {
+            'Retry-After': '30',
+          });
         }
-        html = await vite.transformIndexHtml(req.originalUrl, html);
-        res.status(200).set({
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'public, max-age=0, s-maxage=300',
-        });
-        return res.send(html);
+        if (lookup.status === 'not_found') {
+          const notFoundHtml = await vite.transformIndexHtml(
+            req.originalUrl,
+            buildNotFoundHtml(baseHtml, origin, `Property ${propertyId}`)
+          );
+          return sendHtmlWithPreviewHeaders(req, res, 404, notFoundHtml, 'no-store');
+        }
+
+        const html = await vite.transformIndexHtml(
+          req.originalUrl,
+          injectPropertyOgIntoHtml(baseHtml, lookup.data, origin)
+        );
+        return sendHtmlWithPreviewHeaders(req, res, 200, html, 'public, max-age=0, s-maxage=300');
       } catch (err) {
         return next(err);
       }
     });
 
-    app.get(['/roommate/:listingCode', '/roommates/:listingCode'], async (req, res, next) => {
+    app.get('/roommate/:listingCode', async (req, res, next) => {
       try {
         const listingCode = String(req.params.listingCode || '').trim();
         const origin = resolveRequestOrigin(req.headers);
         const templatePath = path.resolve(__dirname, 'index.html');
-        let html = fs.readFileSync(templatePath, 'utf-8');
-        const roommate = await fetchPublicRoommateForOg(listingCode);
-        if (roommate) {
-          html = injectRoommateOgIntoHtml(html, roommate, origin);
+        const baseHtml = fs.readFileSync(templatePath, 'utf-8');
+        const lookup = await fetchPublicRoommateForOgWithStatus(listingCode);
+
+        if (lookup.status === 'error') {
+          const errHtml = await vite.transformIndexHtml(
+            req.originalUrl,
+            injectNoIndexIntoHtml(baseHtml, 'Temporary Service Error | WithBroker', 'Please retry shortly.')
+          );
+          return sendHtmlWithPreviewHeaders(req, res, 503, errHtml, 'no-store', {
+            'Retry-After': '30',
+          });
         }
-        html = await vite.transformIndexHtml(req.originalUrl, html);
-        res.status(200).set({
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'public, max-age=0, s-maxage=300',
-        });
-        return res.send(html);
+        if (lookup.status === 'not_found') {
+          const notFoundHtml = await vite.transformIndexHtml(
+            req.originalUrl,
+            buildNotFoundHtml(baseHtml, origin, `Roommate listing ${listingCode}`)
+          );
+          return sendHtmlWithPreviewHeaders(req, res, 404, notFoundHtml, 'no-store');
+        }
+
+        const html = await vite.transformIndexHtml(
+          req.originalUrl,
+          injectRoommateOgIntoHtml(baseHtml, lookup.data, origin)
+        );
+        return sendHtmlWithPreviewHeaders(req, res, 200, html, 'public, max-age=0, s-maxage=300');
       } catch (err) {
         return next(err);
       }
@@ -746,18 +846,24 @@ async function startServer() {
             : 'Manage your active roommate listings on WithBroker.'
         );
         html = await vite.transformIndexHtml(req.originalUrl, html);
-        res.status(200).set({
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'private, no-store',
+        return sendHtmlWithPreviewHeaders(req, res, 200, html, 'private, no-store', {
+          'X-Robots-Tag': 'noindex, nofollow',
         });
-        return res.send(html);
       } catch (err) {
         return next(err);
       }
     });
 
     app.use(async (req, res, next) => {
-      if (req.method !== 'GET' || req.path.startsWith('/api/') || req.path.includes('.')) {
+      if (
+        (req.method !== 'GET' && req.method !== 'HEAD') ||
+        req.path.startsWith('/api/') ||
+        req.path.startsWith('/@') ||
+        req.path.startsWith('/src/') ||
+        req.path.startsWith('/node_modules/') ||
+        req.path.startsWith('/assets/') ||
+        req.path.includes('.')
+      ) {
         return next();
       }
       try {
@@ -765,19 +871,28 @@ async function startServer() {
         const baseHtml = fs.readFileSync(templatePath, 'utf-8');
         const origin = resolveRequestOrigin(req.headers);
         const normalizedPath = req.path.replace(/\/+$/, '').toLowerCase() || '/';
-        const seoHtml =
+        const matchedHtml =
           normalizedPath === '/owner-add-property'
             ? injectOwnerFormIntoHtml(baseHtml, origin)
-            : injectSeoLandingIntoHtml(baseHtml, req.path, origin);
-        if (!seoHtml) {
-          return next();
+            : injectSeoLandingIntoHtml(baseHtml, req.path, origin) ||
+              injectSpaRouteIntoHtml(baseHtml, req.path, origin);
+
+        if (!matchedHtml) {
+          const notFoundHtml = await vite.transformIndexHtml(
+            req.originalUrl,
+            buildNotFoundHtml(baseHtml, origin, req.path)
+          );
+          return sendHtmlWithPreviewHeaders(req, res, 404, notFoundHtml, 'no-store');
         }
-        const transformed = await vite.transformIndexHtml(req.originalUrl, seoHtml);
-        res.status(200).set({
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'public, max-age=0, s-maxage=300',
-        });
-        return res.send(transformed);
+
+        const transformed = await vite.transformIndexHtml(req.originalUrl, matchedHtml);
+        return sendHtmlWithPreviewHeaders(
+          req,
+          res,
+          200,
+          transformed,
+          'public, max-age=0, s-maxage=300'
+        );
       } catch (err) {
         return next(err);
       }
@@ -791,29 +906,65 @@ async function startServer() {
     app.get('/property/:propertyId', async (req, res) => {
       const propertyId = String(req.params.propertyId || '').trim();
       const origin = resolveRequestOrigin(req.headers);
-      const property = await fetchPublicPropertyForOg(propertyId);
-      const html = property
-        ? injectPropertyOgIntoHtml(distIndexHtml, property, origin)
-        : distIndexHtml;
-      res.status(200).set({
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'public, max-age=0, s-maxage=300, stale-while-revalidate=600',
-      });
-      return res.send(html);
+      const lookup = await fetchPublicPropertyForOgWithStatus(propertyId);
+      if (lookup.status === 'error') {
+        const errHtml = injectNoIndexIntoHtml(
+          distIndexHtml,
+          'Temporary Service Error | WithBroker',
+          'Please retry shortly.'
+        );
+        return sendHtmlWithPreviewHeaders(req, res, 503, errHtml, 'no-store', {
+          'Retry-After': '30',
+        });
+      }
+      if (lookup.status === 'not_found') {
+        return sendHtmlWithPreviewHeaders(
+          req,
+          res,
+          404,
+          buildNotFoundHtml(distIndexHtml, origin, `Property ${propertyId}`),
+          'no-store'
+        );
+      }
+      return sendHtmlWithPreviewHeaders(
+        req,
+        res,
+        200,
+        injectPropertyOgIntoHtml(distIndexHtml, lookup.data, origin),
+        'public, max-age=0, s-maxage=300, stale-while-revalidate=600'
+      );
     });
 
-    app.get(['/roommate/:listingCode', '/roommates/:listingCode'], async (req, res) => {
+    app.get('/roommate/:listingCode', async (req, res) => {
       const listingCode = String(req.params.listingCode || '').trim();
       const origin = resolveRequestOrigin(req.headers);
-      const roommate = await fetchPublicRoommateForOg(listingCode);
-      const html = roommate
-        ? injectRoommateOgIntoHtml(distIndexHtml, roommate, origin)
-        : distIndexHtml;
-      res.status(200).set({
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'public, max-age=0, s-maxage=300, stale-while-revalidate=600',
-      });
-      return res.send(html);
+      const lookup = await fetchPublicRoommateForOgWithStatus(listingCode);
+      if (lookup.status === 'error') {
+        const errHtml = injectNoIndexIntoHtml(
+          distIndexHtml,
+          'Temporary Service Error | WithBroker',
+          'Please retry shortly.'
+        );
+        return sendHtmlWithPreviewHeaders(req, res, 503, errHtml, 'no-store', {
+          'Retry-After': '30',
+        });
+      }
+      if (lookup.status === 'not_found') {
+        return sendHtmlWithPreviewHeaders(
+          req,
+          res,
+          404,
+          buildNotFoundHtml(distIndexHtml, origin, `Roommate listing ${listingCode}`),
+          'no-store'
+        );
+      }
+      return sendHtmlWithPreviewHeaders(
+        req,
+        res,
+        200,
+        injectRoommateOgIntoHtml(distIndexHtml, lookup.data, origin),
+        'public, max-age=0, s-maxage=300, stale-while-revalidate=600'
+      );
     });
 
     app.get(['/admin', '/my-roommates'], (req, res) => {
@@ -825,29 +976,37 @@ async function startServer() {
           ? 'Private WithBroker administration portal.'
           : 'Manage your active roommate listings on WithBroker.'
       );
-      res.status(200).set({
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'private, no-store',
+      return sendHtmlWithPreviewHeaders(req, res, 200, html, 'private, no-store', {
+        'X-Robots-Tag': 'noindex, nofollow',
       });
-      return res.send(html);
     });
 
-    app.use(express.static(distPath));
+    app.use(express.static(distPath, { index: false }));
     app.get('*', (req, res) => {
       const origin = resolveRequestOrigin(req.headers);
       const normalizedPath = req.path.replace(/\/+$/, '').toLowerCase() || '/';
-      const seoHtml =
+      const matchedHtml =
         normalizedPath === '/owner-add-property'
           ? injectOwnerFormIntoHtml(distIndexHtml, origin)
-          : injectSeoLandingIntoHtml(distIndexHtml, req.path, origin);
-      if (seoHtml) {
-        res.status(200).set({
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'public, max-age=0, s-maxage=600, stale-while-revalidate=1800',
-        });
-        return res.send(seoHtml);
+          : injectSeoLandingIntoHtml(distIndexHtml, req.path, origin) ||
+            injectSpaRouteIntoHtml(distIndexHtml, req.path, origin);
+
+      if (matchedHtml) {
+        return sendHtmlWithPreviewHeaders(
+          req,
+          res,
+          200,
+          matchedHtml,
+          'public, max-age=0, s-maxage=600, stale-while-revalidate=1800'
+        );
       }
-      return res.sendFile(path.join(distPath, 'index.html'));
+      return sendHtmlWithPreviewHeaders(
+        req,
+        res,
+        404,
+        buildNotFoundHtml(distIndexHtml, origin, req.path),
+        'no-store'
+      );
     });
   }
 
