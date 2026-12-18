@@ -31,6 +31,9 @@
     },
     "api/crm/integrations.ts": {
       "includeFiles": "firebase-applet-config.json"
+    },
+    "api/instagram.ts": {
+      "includeFiles": "firebase-applet-config.json"
     }
   },
   "headers": [
@@ -110,6 +113,22 @@
     {
       "source": "/api/property-image/:photoId",
       "destination": "/api/property-image?photoId=:photoId"
+    },
+    {
+      "source": "/api/instagram/connect",
+      "destination": "/api/instagram?action=connect"
+    },
+    {
+      "source": "/api/instagram/callback",
+      "destination": "/api/instagram?action=callback"
+    },
+    {
+      "source": "/api/instagram/status",
+      "destination": "/api/instagram?action=status"
+    },
+    {
+      "source": "/api/instagram/disconnect",
+      "destination": "/api/instagram?action=disconnect"
     },
     {
       "source": "/property/:id",

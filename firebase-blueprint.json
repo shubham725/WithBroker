@@ -793,6 +793,38 @@
         "verifiedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["state", "revision", "data", "createdAt"]
+    },
+    "InstagramOAuthState": {
+      "title": "InstagramOAuthState",
+      "description": "Server-only single-use SHA-256 hashed OAuth state and browser nonce record for Meta Unified Login.",
+      "type": "object",
+      "properties": {
+        "stateHash": { "type": "string" },
+        "nonceHash": { "type": "string" },
+        "adminEmail": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "redirectUri": { "type": "string" },
+        "createdAt": { "type": "number" },
+        "expiresAt": { "type": "number" },
+        "consumedAt": { "type": "number" }
+      },
+      "required": ["stateHash", "nonceHash", "adminEmail", "adminUid", "redirectUri", "createdAt", "expiresAt"]
+    },
+    "InstagramPrivateIntegration": {
+      "title": "InstagramPrivateIntegration",
+      "description": "Server-only AES-256-GCM encrypted Meta Instagram connection record (client read/write denied).",
+      "type": "object",
+      "properties": {
+        "provider": { "type": "string", "enum": ["meta_unified"] },
+        "connectionStatus": { "type": "string", "enum": ["Connected", "Expired", "Revoked", "Error"] },
+        "encryptedAccessToken": { "type": "string" },
+        "instagramAccountId": { "type": "string" },
+        "username": { "type": "string" },
+        "connectedByEmail": { "type": "string" },
+        "connectedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["provider", "connectionStatus", "encryptedAccessToken", "instagramAccountId", "username", "connectedByEmail", "connectedAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -907,6 +939,14 @@
     "/crm_settings/{settingId}": {
       "schema": { "$ref": "#/entities/CrmSettings" },
       "description": "CRM system configuration. Strict sole-admin read/write only."
+    },
+    "/crm_instagram_oauth_states/{stateId}": {
+      "schema": { "$ref": "#/entities/InstagramOAuthState" },
+      "description": "Server-only Admin SDK single-use Meta Unified Login OAuth states. Client read/write denied."
+    },
+    "/crm_private_integrations/{integrationId}": {
+      "schema": { "$ref": "#/entities/InstagramPrivateIntegration" },
+      "description": "Server-only Admin SDK encrypted integration credentials (Instagram). Client read/write denied."
     }
   }
 }

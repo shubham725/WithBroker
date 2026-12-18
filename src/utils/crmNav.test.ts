@@ -46,6 +46,7 @@ const ALL_CRM_SECTIONS: CrmNavSection[] = [
   'deals',
   'revenue',
   'calendar',
+  'instagram-marketing',
   'analytics-website',
   'analytics-users',
   'analytics-search',
@@ -103,15 +104,15 @@ function makeLead(overrides: Partial<CrmLead> = {}): CrmLead {
   };
 }
 
-test('sidebar matches reference 8 primary workspaces cleanly', () => {
+test('sidebar matches reference primary workspaces cleanly including Instagram Marketing', () => {
   assert.deepEqual(
     CRM_WORKSPACES.map((w) => w.label),
-    ['Dashboard', 'Leads', 'Properties', 'Requirements', 'Follow-ups', 'Deals', 'Reports', 'Settings']
+    ['Dashboard', 'Leads', 'Properties', 'Requirements', 'Follow-ups', 'Deals', 'Instagram Marketing', 'Reports', 'Settings']
   );
   assert.equal(CRM_WORKSPACES[0].items.length, 1);
 });
 
-test('all 43 CRM sections are uniquely reachable across the 8 workspaces', () => {
+test('all CRM sections are uniquely reachable across the workspaces', () => {
   const mappedIds = CRM_WORKSPACES.flatMap((ws) => ws.items.map((item) => item.id));
   assert.equal(mappedIds.length, ALL_CRM_SECTIONS.length);
   assert.equal(new Set(mappedIds).size, ALL_CRM_SECTIONS.length);

@@ -93,6 +93,7 @@ import { CrmAdminSettings } from './crm/CrmAdminSettings';
 import { CrmAnalyticsSuite } from './crm/CrmAnalyticsSuite';
 import { CrmContactsAndOwners } from './crm/CrmContactsAndOwners';
 import { CrmDashboardOverview, type CrmQuickActionKind } from './crm/CrmDashboardOverview';
+import { CrmInstagramMarketing } from './crm/CrmInstagramMarketing';
 import { CrmLeadsAndPipeline } from './crm/CrmLeadsAndPipeline';
 import {
   CrmSidebar,
@@ -1252,6 +1253,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 notifications={notifications}
                 onMarkAllRead={handleMarkAllRead}
                 onRefresh={fetchAdminData}
+              />
+            )}
+
+            {/* 9b. INSTAGRAM MARKETING */}
+            {activeSection === 'instagram-marketing' && (
+              <CrmInstagramMarketing
+                properties={properties}
+                roommates={adminRoommates}
+                adminEmail={adminEmail}
+                onNotify={showToast}
               />
             )}
 

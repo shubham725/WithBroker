@@ -43,6 +43,8 @@ export type CrmNavSection =
   | 'analytics-conversion'
   | 'analytics-areas'
   | 'analytics-campaigns'
+  // Marketing
+  | 'instagram-marketing'
   // Administration
   | 'reports'
   | 'notifications'

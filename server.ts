@@ -28,6 +28,7 @@ import {
 import whatsappWebhookHandler from './api/webhooks/whatsapp.ts';
 import telegramWebhookHandler from './api/webhooks/telegram.ts';
 import crmIntegrationsHandler from './api/crm/integrations.ts';
+import { handleInstagramRequest } from './src/lib/instagramHttpHandler.ts';
 import {
   sendTelegramAdminAlert,
   verifyCronSecret,
@@ -696,6 +697,23 @@ async function startServer() {
     const telegramResult = await sendTelegramAdminAlert(summaryText);
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({ ok: true, telegram: telegramResult });
+  });
+
+  // Instagram Marketing — Meta Unified Login (Facebook Login for Business)
+  app.all('/api/instagram/connect', async (req, res) => {
+    await handleInstagramRequest('connect', req, res);
+  });
+  app.get('/api/instagram/callback', async (req, res) => {
+    await handleInstagramRequest('callback', req, res);
+  });
+  app.get('/api/instagram/callback/', async (req, res) => {
+    await handleInstagramRequest('callback', req, res);
+  });
+  app.get('/api/instagram/status', async (req, res) => {
+    await handleInstagramRequest('status', req, res);
+  });
+  app.post('/api/instagram/disconnect', async (req, res) => {
+    await handleInstagramRequest('disconnect', req, res);
   });
 
   app.use('/api', (_req, res) => {

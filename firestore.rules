@@ -1495,5 +1495,14 @@ service cloud.firestore {
       allow list: if isSoleAdmin();
       allow create, update: if isSoleAdmin() && isValidId(settingId) && isValidCrmSettings(incoming());
     }
+
+    // Server-side Admin SDK only collections (OAuth challenges & AES-256-GCM encrypted tokens)
+    match /crm_instagram_oauth_states/{stateId} {
+      allow read, write: if false;
+    }
+
+    match /crm_private_integrations/{integrationId} {
+      allow read, write: if false;
+    }
   }
 }

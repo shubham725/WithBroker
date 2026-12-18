@@ -21,6 +21,7 @@ import {
   Home,
   Inbox,
   IndianRupee,
+  Instagram,
   Kanban,
   LogOut,
   MapPin,
@@ -155,6 +156,15 @@ export const CRM_WORKSPACES: CrmWorkspaceGroup[] = [
     ],
   },
   {
+    id: 'instagram-marketing',
+    label: 'Instagram Marketing',
+    icon: Instagram,
+    defaultSection: 'instagram-marketing',
+    items: [
+      { id: 'instagram-marketing', label: 'Instagram Marketing', shortLabel: 'Instagram', icon: Instagram },
+    ],
+  },
+  {
     id: 'reports',
     label: 'Reports',
     icon: BarChart3,
@@ -280,8 +290,8 @@ export const CrmSidebar: React.FC<CrmSidebarProps> = ({
           </button>
         </div>
 
-        {/* 8 Core Navigation Items */}
-        <nav className="relative z-10 flex-1 px-3 py-1 space-y-1.5" aria-label="Primary CRM Sections">
+        {/* Core Navigation Items */}
+        <nav className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-3 py-1 space-y-1.5" aria-label="Primary CRM Sections">
           {CRM_WORKSPACES.map((ws) => {
             const Icon = ws.icon;
             const isActive = activeWorkspace.id === ws.id;
