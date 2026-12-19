@@ -29,6 +29,10 @@ import {
   buildRoommateWhatsAppUrl,
   formatRoommateDate,
 } from '../utils/roommateLogic';
+import {
+  decorateWhatsAppUrlWithAttribution,
+  trackInstagramWhatsAppClick,
+} from '../utils/instagramAttributionClient';
 import { SafeImage } from './SafeImage';
 import { WhatsAppIcon } from './WhatsAppButton';
 
@@ -93,7 +97,10 @@ export const RoommateDetailModal: React.FC<RoommateDetailModalProps> = ({
     listing.preferredGender === 'Any' ? 'Roommate' : `${listing.preferredGender} Roommate`;
   const headline = `${listing.peopleRequired} ${genderLabel}${listing.peopleRequired > 1 ? 's' : ''} Required · ${listing.roomType}`;
 
-  const withBrokerWaUrl = buildRoommateWhatsAppUrl(listing);
+  const withBrokerWaUrl = decorateWhatsAppUrlWithAttribution(
+    buildRoommateWhatsAppUrl(listing),
+    listing.listingCode
+  );
   const directWaUrl = buildDirectRoommateWhatsAppUrl(listing);
   const shareWaUrl = buildRoommateShareWhatsAppUrl(listing);
 
@@ -421,6 +428,7 @@ export const RoommateDetailModal: React.FC<RoommateDetailModalProps> = ({
             target="_blank"
             rel="noopener noreferrer"
             data-testid="roommate-whatsapp-cta"
+            onClick={() => trackInstagramWhatsAppClick(listing.listingCode)}
             className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-[#16A34A] px-4 text-xs font-bold text-white shadow-xs transition-colors hover:bg-[#15803D] sm:text-sm"
           >
             <WhatsAppIcon className="h-4 w-4 text-white" />

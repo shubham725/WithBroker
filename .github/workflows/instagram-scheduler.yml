@@ -1,0 +1,48 @@
+# WithBroker Automatic Instagram Scheduler (Task 09)
+# Zero-additional-cost GitHub Actions runner invoking the secured production endpoint.
+#
+# IMPORTANT: Live automatic scheduling is DISABLED by default.
+# Do NOT uncomment the `schedule` trigger below until:
+#   1. migrations/007_instagram_scheduling.sql has been executed in Neon PostgreSQL.
+#   2. INSTAGRAM_SCHEDULER_SECRET is set in BOTH Vercel Production and GitHub Repository Secrets.
+#   3. INSTAGRAM_SCHEDULER_ENABLED=true is explicitly approved and set in Vercel Production.
+#
+# Free-tier notes:
+#   - Private repos receive 2,000 free GitHub Actions minutes/month.
+#   - Running every 30 min (offset :13 and :43 UTC) ≈ 1,440 runs/month (fits inside 2,000 min/month).
+#   - GitHub Actions cron is best-effort only (typical delay: a few minutes to 15-60 min).
+#   - Offset minutes avoid top-of-hour (:00) congestion.
+
+name: WithBroker Instagram Scheduler
+
+on:
+  workflow_dispatch: {}
+  # Uncomment ONLY after explicit approval to enable live automatic scheduling:
+  # schedule:
+  #   - cron: '13,43 * * * *'
+
+concurrency:
+  group: withbroker-instagram-scheduler
+  cancel-in-progress: false
+
+jobs:
+  run-due-posts:
+    name: Trigger due scheduled Instagram posts
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Call secured WithBroker scheduler endpoint
+        env:
+          SCHEDULER_URL: https://www.withbrokers.in/api/instagram/scheduler-run
+          INSTAGRAM_SCHEDULER_SECRET: ${{ secrets.INSTAGRAM_SCHEDULER_SECRET }}
+        run: |
+          if [ -z "$INSTAGRAM_SCHEDULER_SECRET" ]; then
+            echo "INSTAGRAM_SCHEDULER_SECRET is not configured in GitHub Secrets. Aborting safely."
+            exit 0
+          fi
+          curl --fail-with-body --silent --show-error --max-time 55 \
+            -X POST "$SCHEDULER_URL" \
+            -H "Authorization: Bearer $INSTAGRAM_SCHEDULER_SECRET" \
+            -H "X-Scheduler-Source: github_actions" \
+            -H "Content-Type: application/json" \
+            -d '{}'

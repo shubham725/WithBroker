@@ -7,6 +7,7 @@ import {
   buildCombinedInstagramCaption,
   executeOneClickInstagramCarouselPublish,
   executeOneClickInstagramPublish,
+  executeOneClickInstagramReelPublish,
   getGrantedPublishPermission,
   hasInstagramPublishPermission,
   InstagramPublishError,
@@ -1684,4 +1685,207 @@ test('migration 005_instagram_carousel.sql is additive, idempotent, and safe to 
   assert.match(sql, /CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+idx_crm_instagram_posters_listing_sha256/i);
   assert.equal(/\b(DROP|TRUNCATE|DELETE|ALTER\s+COLUMN)\b/i.test(sql), false);
 });
+
+test('Reel publishing executes non-blocking start -> status -> finalize, blocks duplicates, and never leaks secrets', async () => {
+  const storage = createMemoryInstagramStorage();
+  await storage.saveConnection(makeStoredConnection());
+  const allowAuth = async () => ({ ok: true as const, uid: 'admin-1', email: 'admin@withbrokers.in' });
+
+  const captured: { createBody: URLSearchParams | null; publishCalls: number } = {
+    createBody: null,
+    publishCalls: 0,
+  };
+
+  const fetchImpl = async (input: URL | RequestInfo, init?: RequestInit) => {
+    const url = getReqUrl(input);
+    const params = new URLSearchParams(typeof init?.body === 'string' ? init.body : '');
+    if (url.includes('/me/permissions')) {
+      return makeJsonResponse(200, {
+        data: [
+          { permission: 'instagram_basic', status: 'granted' },
+          { permission: 'instagram_content_publish', status: 'granted' },
+        ],
+      });
+    }
+    if (url.includes('/content_publishing_limit')) {
+      return makeJsonResponse(200, { data: [{ quota_usage: 1, config: { quota_total: 50 } }] });
+    }
+    if (url.endsWith('/media')) {
+      captured.createBody = params;
+      return makeJsonResponse(200, { id: 'reel_container_42' });
+    }
+    if (url.includes('/reel_container_42')) {
+      return makeJsonResponse(200, { status_code: 'FINISHED', status: 'Finished' });
+    }
+    if (url.endsWith('/media_publish')) {
+      captured.publishCalls += 1;
+      assert.equal(params.get('creation_id'), 'reel_container_42');
+      return makeJsonResponse(200, { id: 'ig_reel_media_888' });
+    }
+    if (url.includes('/ig_reel_media_888')) {
+      return makeJsonResponse(200, {
+        id: 'ig_reel_media_888',
+        permalink: 'https://www.instagram.com/reel/WBREEL888/',
+      });
+    }
+    return makeJsonResponse(404, {});
+  };
+
+  const result = await executeOneClickInstagramReelPublish({
+    postId: 'post-reel-1',
+    idempotencyKey: 'idem-reel-001',
+    listingKind: 'property',
+    listingCode: 'WB-REEL-1',
+    listingTitle: '2BHK Luxury Flat in Baner',
+    locality: 'Baner',
+    monthlyRent: 32000,
+    deposit: 64000,
+    propertyType: '2BHK',
+    videoUrl: 'https://cdn.withbrokers.in/reels/wb-reel-1.mp4',
+    reelConfig: {
+      templateId: 'royal_purple',
+      durationSec: 15,
+      fps: 30,
+      width: 1080,
+      height: 1920,
+      transitionSpeed: 'normal',
+      transitionStyle: 'crossfade',
+      musicTrackId: 'upbeat_modern',
+      musicVolume: 0.45,
+      muted: false,
+      openingHook: 'Verified 2BHK in Baner',
+      ctaText: 'DM WB-REEL-1 for visit',
+      selectedPhotos: ['https://images.example.com/1.jpg'],
+    },
+    caption: 'Tour this spacious 2BHK in Baner, Pune.',
+    hashtags: ['#WithBroker', '#BanerPune'],
+    expectedAccountHandle: '@with_brokers',
+    adminEmail: 'admin@withbrokers.in',
+    storage,
+    env: TEST_ENV,
+    containerPollDelayMs: 0,
+    fetchImpl,
+  });
+
+  assert.equal(result.mediaId, 'ig_reel_media_888');
+  assert.equal(result.permalink, 'https://www.instagram.com/reel/WBREEL888/');
+  assert.equal(result.post.postType, 'reel');
+  assert.ok(captured.createBody);
+  assert.equal(captured.createBody.get('media_type'), 'REELS');
+  assert.equal(captured.createBody.get('video_url'), 'https://cdn.withbrokers.in/reels/wb-reel-1.mp4');
+  assert.equal(captured.createBody.get('share_to_feed'), 'true');
+  assert.equal(captured.publishCalls, 1);
+  assert.equal(JSON.stringify(result).includes(TEST_ACCESS_TOKEN), false);
+
+  // HTTP route validation: rejects unauthorized 403 and insecure HTTP video URL 400
+  const unauthRes = makeMockRes();
+  await handleInstagramRequest(
+    'publish',
+    {
+      method: 'POST',
+      headers: {},
+      body: { postType: 'reel', idempotencyKey: 'idem-reel-unauth', listingCode: 'WB-REEL-1' },
+    },
+    unauthRes,
+    { verifyAdmin: async () => ({ ok: false as const, status: 403 as const, error: 'Admin only' }), storage, env: TEST_ENV }
+  );
+  assert.equal(unauthRes.statusCode, 403);
+
+  const badUrlRes = makeMockRes();
+  await handleInstagramRequest(
+    'publish',
+    {
+      method: 'POST',
+      headers: { authorization: 'Bearer valid' },
+      body: {
+        postType: 'reel',
+        idempotencyKey: 'idem-reel-badurl',
+        listingCode: 'WB-REEL-2',
+        videoUrl: 'http://insecure.example.com/reel.mp4',
+      },
+    },
+    badUrlRes,
+    { verifyAdmin: allowAuth, storage, env: TEST_ENV }
+  );
+  assert.equal(badUrlRes.statusCode, 400);
+  assert.equal((badUrlRes.jsonBody as { code: string }).code, 'INVALID_REEL_VIDEO_URL');
+
+  // Duplicate Reel publish for same listing returns 409
+  const dupRes = makeMockRes();
+  await handleInstagramRequest(
+    'publish',
+    {
+      method: 'POST',
+      headers: { authorization: 'Bearer valid' },
+      body: {
+        postType: 'reel',
+        idempotencyKey: 'idem-reel-dup',
+        listingCode: 'WB-REEL-1',
+        videoUrl: 'https://cdn.withbrokers.in/reels/wb-reel-1.mp4',
+      },
+    },
+    dupRes,
+    { verifyAdmin: allowAuth, storage, env: TEST_ENV, fetchImpl }
+  );
+  assert.equal(dupRes.statusCode, 409);
+});
+
+test('Reel draft save-and-restore preserves exact config metadata without video bytes', async () => {
+  const storage = createMemoryInstagramStorage();
+  const allowAuth = async () => ({ ok: true as const, uid: 'admin-1', email: 'admin@withbrokers.in' });
+
+  const saveRes = makeMockRes();
+  await handleInstagramRequest(
+    'posts',
+    {
+      method: 'POST',
+      headers: { authorization: 'Bearer valid' },
+      body: {
+        id: 'draft-reel-restore-1',
+        postType: 'reel',
+        listingKind: 'roommate',
+        listingCode: 'WB-RM-55',
+        listingTitle: 'Shared Master Room in Wakad',
+        locality: 'Wakad',
+        monthlyRent: 14500,
+        caption: 'Looking for a friendly flatmate in Wakad.',
+        hashtags: ['#WithBroker', '#FlatmatesPune'],
+        reelConfig: {
+          templateId: 'roommate_flatmate',
+          durationSec: 20,
+          transitionSpeed: 'fast',
+          transitionStyle: 'slide',
+          musicTrackId: 'warm_pulse',
+          musicVolume: 0.6,
+          muted: false,
+          openingHook: 'Flatmate wanted in Wakad!',
+          ctaText: 'DM WB-RM-55',
+          selectedPhotos: ['https://images.example.com/r1.jpg', 'https://images.example.com/r2.jpg'],
+        },
+      },
+    },
+    saveRes,
+    { verifyAdmin: allowAuth, storage, env: TEST_ENV }
+  );
+  assert.equal(saveRes.statusCode, 200);
+  const saved = (saveRes.jsonBody as { post: any }).post;
+  assert.equal(saved.postType, 'reel');
+  assert.equal(saved.reelConfig.templateId, 'roommate_flatmate');
+  assert.equal(saved.reelConfig.durationSec, 20);
+  assert.equal(saved.reelConfig.musicTrackId, 'warm_pulse');
+  assert.deepEqual(saved.reelConfig.selectedPhotos, [
+    'https://images.example.com/r1.jpg',
+    'https://images.example.com/r2.jpg',
+  ]);
+});
+
+test('migration 006_instagram_reels.sql is additive, idempotent, and safe to execute', () => {
+  const migrationPath = path.resolve(process.cwd(), 'migrations', '006_instagram_reels.sql');
+  assert.ok(fs.existsSync(migrationPath), 'Expected migrations/006_instagram_reels.sql to exist');
+  const sql = fs.readFileSync(migrationPath, 'utf8');
+  assert.match(sql, /ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+reel_config\s+JSONB\s+NULL/i);
+  assert.match(sql, /CHECK\s*\(\s*post_type\s+IN\s*\(\s*'single'\s*,\s*'carousel'\s*,\s*'reel'\s*\)\s*\)/i);
+  assert.equal(/\b(TRUNCATE|DELETE|DROP\s+TABLE|DROP\s+COLUMN|BYTEA)\b/i.test(sql), false);
+});
+
 

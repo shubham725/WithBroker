@@ -47,6 +47,7 @@ import {
   applyClientDocumentMetadata,
   parseAppRoute,
 } from './utils/seoMetadata';
+import { captureInstagramVisitIfAttributed } from './utils/instagramAttributionClient';
 
 const AdminDashboard = lazy(() =>
   import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
@@ -186,6 +187,7 @@ function WithBrokerAppContent() {
   // Normalize unknown 404 paths gracefully back to "/" on initial load, or scroll to roommates
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    captureInstagramVisitIfAttributed();
     if (initialRoute.isUnknownRoute) {
       window.history.replaceState(null, '', '/');
     } else if (initialRoute.scrollToRoommates) {

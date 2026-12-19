@@ -731,6 +731,21 @@ async function startServer() {
   app.post('/api/instagram/publish', async (req, res) => {
     await handleInstagramRequest('publish', req, res);
   });
+  app.all('/api/instagram/reel-upload', async (req, res) => {
+    await handleInstagramRequest('reel-upload', req, res);
+  });
+  app.all('/api/instagram/schedule', async (req, res) => {
+    await handleInstagramRequest('schedule', req, res);
+  });
+  app.post('/api/instagram/scheduler-run', async (req, res) => {
+    await handleInstagramRequest('scheduler-run', req, res);
+  });
+  app.all('/api/instagram/analytics', async (req, res) => {
+    await handleInstagramRequest('analytics', req, res);
+  });
+  app.post('/api/instagram/attribution', async (req, res) => {
+    await handleInstagramRequest('attribution', req, res);
+  });
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found.' });

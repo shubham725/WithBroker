@@ -44,6 +44,10 @@ import {
   isPropertyRentedOut,
   sanitizePropertyCopyText,
 } from '../utils/propertyLogic';
+import {
+  decorateWhatsAppUrlWithAttribution,
+  trackInstagramWhatsAppClick,
+} from '../utils/instagramAttributionClient';
 import { PuneListingsMap } from './PuneListingsMap';
 import { SafeImage } from './SafeImage';
 import { SafeVideo } from './SafeVideo';
@@ -116,8 +120,12 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
   const cleanDescription = sanitizePropertyCopyText(property.fullDescription, property);
   const cleanAdditionalNotes = sanitizePropertyCopyText(property.additionalNotes || '', property);
 
-  const pageUrl = getPublicPropertyShareUrl(property.propertyCode || property.id);
-  const whatsAppUrl = buildWhatsAppInquiryUrl(property, pageUrl);
+  const listingRefCode = property.propertyCode || property.id;
+  const pageUrl = getPublicPropertyShareUrl(listingRefCode);
+  const whatsAppUrl = decorateWhatsAppUrlWithAttribution(
+    buildWhatsAppInquiryUrl(property, pageUrl),
+    listingRefCode
+  );
   const whatsAppShareText = buildWhatsAppPropertyShareText(property, pageUrl);
   const whatsAppShareUrl = buildWhatsAppSharePostUrl(whatsAppShareText);
   const matchedSeoArea = findBestSeoAreaForProperty(property);
@@ -531,6 +539,7 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
                     href={whatsAppUrl}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={() => trackInstagramWhatsAppClick(listingRefCode)}
                     className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#16A34A] px-4 py-2.5 text-sm font-semibold text-white shadow-[0_10px_22px_-12px_rgba(22,163,74,0.65)] transition-colors duration-150 hover:bg-[#15803D]"
                   >
                     <WhatsAppIcon className="h-4 w-4 text-white" />
@@ -752,6 +761,7 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
             href={whatsAppUrl}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={() => trackInstagramWhatsAppClick(listingRefCode)}
             className="inline-flex min-h-[44px] flex-1 max-w-[230px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-[#16A34A] px-4 py-2.5 text-sm font-semibold text-white shadow-[0_8px_18px_-10px_rgba(22,163,74,0.65)] transition-colors hover:bg-[#15803D]"
           >
             <WhatsAppIcon className="h-4 w-4 text-white" />

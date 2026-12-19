@@ -16,13 +16,16 @@ import {
 import {
   buildCombinedInstagramCaption,
   buildPublicPosterUrl,
+  checkInstagramReelContainerStatus,
   executeOneClickInstagramCarouselPublish,
   executeOneClickInstagramPublish,
   fetchExternalImageSafely,
+  finalizeInstagramReelPublish,
   InstagramPublishError,
   MAX_CAPTION_CHARS,
   MAX_HASHTAGS_COUNT,
   resolvePublicMediaOrigin,
+  startInstagramReelPublish,
   validatePosterJpegBuffer,
 } from './instagramPublishing.ts';
 import {
@@ -30,6 +33,11 @@ import {
   MIN_CAROUSEL_SLIDES,
   sanitizeCarouselConfig,
 } from '../utils/instagramCarousel.ts';
+import {
+  sanitizeReelConfig,
+  validatePublicReelVideoUrl,
+} from '../utils/instagramReels.ts';
+import { decryptSecretToken } from './instagramOAuth.ts';
 import {
   deriveLegacyPosterTheme,
   InstagramStorageConfigError,
@@ -40,6 +48,46 @@ import {
   type StoredInstagramPost,
 } from './instagramStorage.ts';
 
+import {
+  buildR2PublicHttpsUrl,
+  buildR2PublicStatus,
+  buildSafeReelObjectKey,
+  cleanupExpiredR2Reels,
+  countMonthlyR2Uploads,
+  deleteR2Object,
+  getR2Config,
+  isR2ObjectProtectedByPost,
+  listR2BucketUsage,
+  signR2PresignedPutUrl,
+  validateR2ObjectKeyOwnership,
+  verifyUploadedR2Object,
+} from './r2Storage.ts';
+import { verifyCronSecret } from './crmServer.ts';
+import {
+  buildSchedulerHealthSummary,
+  isSchedulerEnabled,
+  runScheduledInstagramPublisher,
+  type LiveListingResolver,
+} from './instagramScheduler.ts';
+import {
+  canSchedulePostType,
+  normalizeScheduleNote,
+  validateScheduledTimestamp,
+  type ScheduleListingSnapshot,
+} from '../utils/instagramScheduling.ts';
+import {
+  ANALYTICS_RETENTION_POLICY,
+  INSIGHTS_PERMISSIONS,
+  META_INSIGHTS_METRIC_CATALOG,
+  hasInstagramInsightsPermission,
+} from '../utils/instagramAnalytics.ts';
+import {
+  hashAttributionSession,
+  resolveAnalyticsStorageAdapter,
+  syncInstagramAnalytics,
+  type AnalyticsStorageAdapter,
+} from './instagramAnalytics.ts';
+
 export type InstagramAction =
   | 'connect'
   | 'callback'
@@ -48,13 +96,47 @@ export type InstagramAction =
   | 'poster'
   | 'source-image'
   | 'posts'
-  | 'publish';
+  | 'publish'
+  | 'reel-upload'
+  | 'schedule'
+  | 'scheduler-run'
+  | 'analytics'
+  | 'attribution';
 
 export interface InstagramHandlerDeps {
   verifyAdmin?: typeof verifySoleAdminFirebaseToken;
   storage?: InstagramStorageAdapter;
+  analyticsStorage?: AnalyticsStorageAdapter;
   fetchImpl?: FetchLike;
   env?: Record<string, string | undefined>;
+  resolveLiveListing?: LiveListingResolver;
+}
+
+const ATTR_RATE_LIMIT_WINDOW_MS = 60_000;
+const ATTR_RATE_LIMIT_MAX = 60;
+const ATTR_EPHEMERAL_SALT = crypto.randomBytes(16).toString('hex');
+const attributionHits = new Map<string, number[]>();
+
+function isAttributionRateLimited(rawHint: string): boolean {
+  const bucket = crypto
+    .createHash('sha256')
+    .update(`${ATTR_EPHEMERAL_SALT}:${rawHint}`)
+    .digest('hex')
+    .slice(0, 16);
+  const now = Date.now();
+  const recent = (attributionHits.get(bucket) ?? []).filter((ts) => now - ts < ATTR_RATE_LIMIT_WINDOW_MS);
+  if (recent.length >= ATTR_RATE_LIMIT_MAX) {
+    attributionHits.set(bucket, recent);
+    return true;
+  }
+  recent.push(now);
+  attributionHits.set(bucket, recent);
+  if (attributionHits.size > 2000) {
+    for (const [k, vals] of attributionHits.entries()) {
+      if (vals.every((ts) => now - ts >= ATTR_RATE_LIMIT_WINDOW_MS)) attributionHits.delete(k);
+    }
+  }
+  return false;
 }
 
 function readHeader(req: any, name: string): string | undefined {
@@ -133,8 +215,14 @@ function mapStoredPostToApiPost(post: StoredInstagramPost) {
     posterTheme: post.posterTheme,
     posterAspect: post.posterAspect,
     posterDesign: post.posterDesign ?? null,
-    postType: post.postType === 'carousel' ? 'carousel' : 'single',
+    postType:
+      post.postType === 'carousel'
+        ? 'carousel'
+        : post.postType === 'reel'
+          ? 'reel'
+          : 'single',
     carouselConfig: post.carouselConfig ?? null,
+    reelConfig: post.reelConfig ?? null,
     posterId: post.posterId,
     posterUrl: post.posterUrl,
     igContainerId: post.igContainerId,
@@ -149,6 +237,14 @@ function mapStoredPostToApiPost(post: StoredInstagramPost) {
     status: post.status,
     scheduledFor: post.scheduledFor,
     publishedAt: post.publishedAt,
+    scheduleAttemptCount: post.scheduleAttemptCount ?? 0,
+    scheduleMaxAttempts: post.scheduleMaxAttempts ?? 3,
+    nextRetryAt: post.nextRetryAt ?? null,
+    cancelledAt: post.cancelledAt ?? null,
+    pausedReason: post.pausedReason ?? null,
+    listingSnapshot: post.listingSnapshot ?? null,
+    scheduledTimezone: post.scheduledTimezone || 'Asia/Kolkata',
+    scheduleNote: post.scheduleNote ?? null,
     createdAt: post.createdAt,
     updatedAt: post.updatedAt,
     createdBy: post.createdBy,
@@ -311,6 +407,64 @@ export async function handleInstagramRequest(
     env,
   });
 
+  // 0. POST /api/instagram/scheduler-run — Secured background cron runner
+  //    Authenticated strictly via server-only INSTAGRAM_SCHEDULER_SECRET / CRM_CRON_SECRET
+  //    or sole-admin Firebase token. Disabled by default unless INSTAGRAM_SCHEDULER_ENABLED=true.
+  if (action === 'scheduler-run') {
+    if (method !== 'POST') {
+      res.status(405).json({ error: 'Method not allowed.' });
+      return;
+    }
+
+    const authHeader = readHeader(req, 'authorization');
+    const cronSecret = env.INSTAGRAM_SCHEDULER_SECRET || env.CRM_CRON_SECRET;
+    const cronAuthorized = verifyCronSecret(authHeader, cronSecret);
+    let triggerSource: 'cron' | 'github_actions' | 'manual_admin' = 'cron';
+    let adminEmail = String(env.ADMIN_EMAIL || 'scheduler@withbrokers.in');
+
+    if (cronAuthorized) {
+      const ghHeader = readHeader(req, 'x-scheduler-source');
+      if (ghHeader && ghHeader.toLowerCase() === 'github_actions') {
+        triggerSource = 'github_actions';
+      }
+    } else {
+      const adminCheck = await verifyAdmin(authHeader);
+      if (adminCheck.ok === false) {
+        res.status(401).json({
+          ok: false,
+          code: 'UNAUTHORIZED_SCHEDULER',
+          error: 'Valid scheduler cron secret or sole-admin authorization is required.',
+        });
+        return;
+      }
+      triggerSource = 'manual_admin';
+      adminEmail = adminCheck.email;
+    }
+
+    try {
+      const storage = deps.storage ?? (await resolveVerifiedInstagramStorageAdapter(env));
+      const result = await runScheduledInstagramPublisher({
+        storage,
+        env,
+        config,
+        fetchImpl: deps.fetchImpl,
+        triggerSource,
+        resolveLiveListing: deps.resolveLiveListing,
+        adminEmail,
+      });
+      res.status(200).json(result);
+      return;
+    } catch (err) {
+      const safeError = sanitizeMetaError(err, [config.appSecret, cronSecret].filter(Boolean));
+      res.status(500).json({
+        ok: false,
+        code: 'SCHEDULER_RUN_FAILED',
+        error: safeError,
+      });
+      return;
+    }
+  }
+
   // 1. OAuth Callback (Meta browser redirect; verified by single-use state + cookie nonce)
   if (action === 'callback') {
     if (method !== 'GET') {
@@ -407,6 +561,134 @@ export async function handleInstagramRequest(
       console.error('[Instagram Poster GET] Error:', safeError);
       res.status(500).json({ error: 'Failed to load poster image.' });
       return;
+    }
+  }
+
+  // 1c. Public privacy-safe attribution beacon (website_visit | whatsapp_click).
+  //     Strictly requires valid utm_source=instagram + utm_campaign. NEVER stores raw IP addresses.
+  if (action === 'attribution') {
+    if (method !== 'POST') {
+      res.status(405).json({ error: 'Method not allowed.' });
+      return;
+    }
+
+    const body = readJsonBody(req);
+    const eventType = String(body.eventType || '').trim();
+    if (eventType !== 'website_visit' && eventType !== 'whatsapp_click') {
+      res.status(400).json({ ok: false, error: 'Invalid attribution event type.' });
+      return;
+    }
+
+    const rawSource = String(body.utmSource || '').trim().toLowerCase();
+    const utmSource = rawSource === 'ig' ? 'instagram' : rawSource;
+    const utmCampaign = String(body.utmCampaign || '').trim().slice(0, 80);
+    const sessionId = String(body.sessionId || '').trim().slice(0, 128);
+
+    if (utmSource !== 'instagram' || !utmCampaign || !/^[a-zA-Z0-9._-]{1,80}$/.test(utmCampaign)) {
+      res.status(200).json({ ok: true, recorded: false, reason: 'missing_campaign' });
+      return;
+    }
+    if (!sessionId || !/^[a-zA-Z0-9_-]{8,128}$/.test(sessionId)) {
+      res.status(400).json({ ok: false, error: 'Invalid attribution session identifier.' });
+      return;
+    }
+
+    const rateHint =
+      readHeader(req, 'x-forwarded-for')?.split(',')[0]?.trim() ||
+      String(req?.socket?.remoteAddress || 'anon');
+    if (isAttributionRateLimited(`${rateHint}:${sessionId.slice(0, 12)}`)) {
+      res.status(429).json({ ok: false, error: 'Too many attribution events.' });
+      return;
+    }
+
+    const cleanMedium =
+      typeof body.utmMedium === 'string' && body.utmMedium.trim()
+        ? body.utmMedium.trim().replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 40)
+        : null;
+    const cleanContent =
+      typeof body.utmContent === 'string' && body.utmContent.trim()
+        ? body.utmContent.trim().replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64)
+        : null;
+    const cleanListingCode =
+      typeof body.listingCode === 'string' && body.listingCode.trim()
+        ? body.listingCode.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)
+        : null;
+    const cleanMediaId =
+      typeof body.igMediaId === 'string' && /^\d{8,32}$/.test(body.igMediaId.trim())
+        ? body.igMediaId.trim()
+        : null;
+    const cleanLandingPath =
+      typeof body.landingPath === 'string' && body.landingPath.startsWith('/')
+        ? body.landingPath.split('?')[0].slice(0, 200)
+        : null;
+
+    const nowMs = Date.now();
+    const sessionHash = hashAttributionSession(sessionId, nowMs);
+    const dedupeKey = `${sessionHash}:${eventType}:${utmCampaign}:${cleanListingCode || 'site'}`;
+
+    try {
+      const analyticsStorage = deps.analyticsStorage ?? resolveAnalyticsStorageAdapter(env);
+      const saved = await analyticsStorage.recordAttributionEvent({
+        id: `igattr_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+        eventType,
+        sessionHash,
+        dedupeKey,
+        utmSource: 'instagram',
+        utmMedium: cleanMedium,
+        utmCampaign,
+        utmContent: cleanContent,
+        listingCode: cleanListingCode,
+        igMediaId: cleanMediaId,
+        landingPath: cleanLandingPath,
+        createdAt: new Date(nowMs).toISOString(),
+      });
+      res.status(200).json({ ok: true, recorded: saved.inserted });
+      return;
+    } catch (err) {
+      const safeError = sanitizeMetaError(err, [config.appSecret]);
+      console.error('[Instagram Attribution POST] Error:', safeError);
+      res.status(500).json({ ok: false, error: 'Failed to record attribution event.' });
+      return;
+    }
+  }
+
+  // 1d. Optional cron-triggered analytics sync (disabled by default until approved)
+  if (action === 'analytics' && method === 'POST') {
+    const preBody = readJsonBody(req);
+    const op = typeof preBody.action === 'string' ? preBody.action.trim().toLowerCase() : 'sync';
+    const authHeader = readHeader(req, 'authorization');
+    const cronSecret = env.INSTAGRAM_SCHEDULER_SECRET || env.CRM_CRON_SECRET;
+    const cronAuthorized = op === 'sync' && verifyCronSecret(authHeader, cronSecret);
+    if (cronAuthorized) {
+      const autoSyncEnabled =
+        String(env.INSTAGRAM_ANALYTICS_SYNC_ENABLED || '').trim().toLowerCase() === 'true';
+      if (!autoSyncEnabled) {
+        res.status(200).json({
+          ok: false,
+          status: 'disabled',
+          error:
+            'Automatic analytics sync is disabled by default. Set INSTAGRAM_ANALYTICS_SYNC_ENABLED=true only after approval.',
+        });
+        return;
+      }
+      try {
+        const igStorage = deps.storage ?? (await resolveVerifiedInstagramStorageAdapter(env));
+        const analyticsStorage = deps.analyticsStorage ?? resolveAnalyticsStorageAdapter(env);
+        const result = await syncInstagramAnalytics({
+          igStorage,
+          analyticsStorage,
+          env,
+          config,
+          fetchImpl: deps.fetchImpl,
+          triggerSource: 'cron',
+        });
+        res.status(200).json(result);
+        return;
+      } catch (err) {
+        const safeError = sanitizeMetaError(err, [config.appSecret, cronSecret].filter(Boolean));
+        res.status(500).json({ ok: false, error: safeError });
+        return;
+      }
     }
   }
 
@@ -744,9 +1026,15 @@ export async function handleInstagramRequest(
         const posterTheme = deriveLegacyPosterTheme(posterDesign?.templateId, body.posterTheme);
         const posterAspect = body.posterAspect === '1:1' ? '1:1' : '4:5';
         const listingKind = body.listingKind === 'roommate' ? 'roommate' : 'property';
-        const postType = body.postType === 'carousel' ? 'carousel' : 'single';
+        const postType =
+          body.postType === 'carousel'
+            ? 'carousel'
+            : body.postType === 'reel'
+              ? 'reel'
+              : 'single';
         const carouselConfig =
           postType === 'carousel' ? sanitizeCarouselConfig(body.carouselConfig) : null;
+        const reelConfig = postType === 'reel' ? sanitizeReelConfig(body.reelConfig) : null;
 
         const saved = await storage.upsertPost({
           id: requestedId,
@@ -768,6 +1056,7 @@ export async function handleInstagramRequest(
           posterDesign,
           postType,
           carouselConfig,
+          reelConfig,
           sourceImageUrl: typeof body.imageUrl === 'string' ? body.imageUrl.trim().slice(0, 1000) : '',
           caption,
           hashtags,
@@ -835,7 +1124,14 @@ export async function handleInstagramRequest(
       return;
     }
     const body = readJsonBody(req);
-    const postType = body.postType === 'carousel' ? 'carousel' : 'single';
+    const postType =
+      body.postType === 'carousel'
+        ? 'carousel'
+        : body.postType === 'reel'
+          ? 'reel'
+          : 'single';
+    const reelPhase =
+      body.reelPhase === 'status' || body.reelPhase === 'finalize' ? body.reelPhase : 'start';
     const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
     const posterId = typeof body.posterId === 'string' ? body.posterId.trim() : '';
     const rawPosterIds = Array.isArray(body.posterIds)
@@ -843,6 +1139,83 @@ export async function handleInstagramRequest(
       : [];
     const listingCode = typeof body.listingCode === 'string' ? body.listingCode.trim() : '';
     const listingTitle = typeof body.listingTitle === 'string' ? body.listingTitle.trim() : '';
+
+    // Non-blocking Reel status check & finalize phases avoid Vercel 60s timeout
+    if (postType === 'reel' && (reelPhase === 'status' || reelPhase === 'finalize')) {
+      const targetPostId = typeof body.postId === 'string' ? body.postId.trim() : '';
+      const targetContainerId = typeof body.containerId === 'string' ? body.containerId.trim() : '';
+      if (!targetContainerId) {
+        res.status(400).json({ ok: false, code: 'MISSING_CONTAINER_ID', error: 'Reel container ID is required.', retrySafe: false });
+        return;
+      }
+      try {
+        const storage = deps.storage ?? (await resolveVerifiedInstagramStorageAdapter(env));
+        if (reelPhase === 'status') {
+          const conn = await storage.getConnection();
+          if (!conn || conn.connectionStatus !== 'Connected') {
+            res.status(400).json({ ok: false, code: 'INSTAGRAM_NOT_CONNECTED', error: 'Instagram account is disconnected.', retrySafe: false });
+            return;
+          }
+          const accessToken = decryptSecretToken(conn.encryptedAccessToken, env);
+          const status = await checkInstagramReelContainerStatus({
+            containerId: targetContainerId,
+            accessToken,
+            graphVersion: config.graphVersion,
+            fetchImpl: deps.fetchImpl,
+          });
+          res.status(200).json({ ok: true, postType: 'reel', phase: 'status', containerId: targetContainerId, ...status });
+          return;
+        }
+        if (!targetPostId) {
+          res.status(400).json({ ok: false, code: 'MISSING_POST_ID', error: 'Reel post ID is required to finalize publishing.', retrySafe: false });
+          return;
+        }
+        const finalized = await finalizeInstagramReelPublish({
+          postId: targetPostId,
+          containerId: targetContainerId,
+          storage,
+          config,
+          fetchImpl: deps.fetchImpl,
+          env,
+        });
+        // Best-effort automatic cleanup of previously published expired Reels (> retention window).
+        // The just-published Reel is strictly preserved by isReelVideoEligibleForCleanup.
+        let autoCleanupDeleted = 0;
+        const r2Cfg = getR2Config(env);
+        if (r2Cfg.configured) {
+          try {
+            const cleanup = await cleanupExpiredR2Reels({
+              config: r2Cfg,
+              storage,
+              ownerEmail: authCheck.email,
+              fetchImpl: deps.fetchImpl,
+            });
+            autoCleanupDeleted = cleanup.deletedCount;
+          } catch {
+            // Non-fatal: never fail an already-confirmed Instagram publication
+          }
+        }
+        res.status(200).json({
+          ok: true,
+          postType: 'reel',
+          phase: 'finalize',
+          post: mapStoredPostToApiPost(finalized.post),
+          mediaId: finalized.mediaId,
+          containerId: finalized.containerId,
+          permalink: finalized.permalink,
+          autoCleanupDeleted,
+        });
+        return;
+      } catch (err) {
+        const safeError = sanitizeMetaError(err, [config.appSecret]);
+        if (err instanceof InstagramPublishError) {
+          res.status(err.httpStatus).json({ ok: false, code: err.code, error: safeError, retrySafe: err.retrySafe, details: err.details });
+          return;
+        }
+        res.status(500).json({ ok: false, code: 'REEL_FINALIZE_FAILED', error: safeError, retrySafe: false });
+        return;
+      }
+    }
 
     if (!idempotencyKey || idempotencyKey.length < 8 || idempotencyKey.length > 120) {
       res.status(400).json({
@@ -861,6 +1234,16 @@ export async function handleInstagramRequest(
         res.status(400).json({
           code: 'INVALID_CAROUSEL_POSTER_IDS',
           error: `Provide between ${MIN_CAROUSEL_SLIDES} and ${MAX_CAROUSEL_SLIDES} valid uploaded JPEG slide IDs to publish a carousel.`,
+          retrySafe: true,
+        });
+        return;
+      }
+    } else if (postType === 'reel') {
+      const videoCheck = validatePublicReelVideoUrl(body.videoUrl);
+      if (!videoCheck.valid || !videoCheck.url) {
+        res.status(400).json({
+          code: 'INVALID_REEL_VIDEO_URL',
+          error: videoCheck.reason || 'A public HTTPS MP4 video URL is required to publish a Reel.',
           retrySafe: true,
         });
         return;
@@ -916,6 +1299,43 @@ export async function handleInstagramRequest(
         fetchImpl: deps.fetchImpl,
         env,
       };
+
+      if (postType === 'reel') {
+        const started = await startInstagramReelPublish({
+          postId: commonInput.postId,
+          idempotencyKey: commonInput.idempotencyKey,
+          listingKind: commonInput.listingKind,
+          listingCode: commonInput.listingCode,
+          listingTitle: commonInput.listingTitle,
+          locality: commonInput.locality,
+          monthlyRent: commonInput.monthlyRent,
+          deposit: commonInput.deposit,
+          propertyType: commonInput.propertyType,
+          videoUrl: String(body.videoUrl || ''),
+          coverUrl: typeof body.coverUrl === 'string' ? body.coverUrl.trim() : null,
+          reelConfig: sanitizeReelConfig(body.reelConfig),
+          sourceImageUrl: commonInput.sourceImageUrl,
+          caption: commonInput.caption,
+          hashtags: commonInput.hashtags,
+          expectedAccountHandle: commonInput.expectedAccountHandle,
+          allowDuplicateListing: commonInput.allowDuplicateListing,
+          adminEmail: commonInput.adminEmail,
+          storage,
+          config,
+          fetchImpl: deps.fetchImpl,
+          env,
+        });
+        res.status(200).json({
+          ok: true,
+          postType: 'reel',
+          phase: 'start',
+          post: mapStoredPostToApiPost(started.post),
+          containerId: started.containerId,
+          statusCode: started.statusCode,
+          quota: started.quota,
+        });
+        return;
+      }
 
       if (postType === 'carousel') {
         const result = await executeOneClickInstagramCarouselPublish({
@@ -988,6 +1408,568 @@ export async function handleInstagramRequest(
         error: safeError,
         retrySafe: false,
       });
+      return;
+    }
+  }
+
+  // 9. GET / POST /api/instagram/reel-upload — Direct-to-R2 presigned upload, verification, and safe cleanup
+  if (action === 'reel-upload') {
+    const r2Config = getR2Config(env);
+    const r2Secrets = [config.appSecret, r2Config.secretAccessKey, r2Config.accessKeyId].filter(Boolean);
+
+    try {
+      const storage = deps.storage ?? (await resolveVerifiedInstagramStorageAdapter(env));
+
+      if (method === 'GET') {
+        const status = await buildR2PublicStatus({
+          config: r2Config,
+          storage,
+          fetchImpl: deps.fetchImpl,
+        });
+        res.status(200).json({ ok: true, ...status });
+        return;
+      }
+
+      if (method !== 'POST') {
+        res.status(405).json({ error: 'Method not allowed.' });
+        return;
+      }
+
+      if (!r2Config.configured) {
+        res.status(503).json({
+          ok: false,
+          code: 'R2_NOT_CONFIGURED',
+          error: `Cloudflare R2 is not configured (${r2Config.missingVars.join(', ')}). Use MP4 download or paste a public HTTPS URL instead.`,
+          missingVars: r2Config.missingVars,
+        });
+        return;
+      }
+
+      const body = readJsonBody(req);
+      const op = typeof body.action === 'string' ? body.action.trim().toLowerCase() : 'presign';
+
+      if (op === 'presign') {
+        const contentType =
+          typeof body.contentType === 'string' ? body.contentType.split(';')[0].trim().toLowerCase() : '';
+        const fileSizeBytes = Number(body.fileSizeBytes);
+        const listingCode = typeof body.listingCode === 'string' ? body.listingCode.trim() : '';
+
+        if (contentType !== 'video/mp4') {
+          res.status(400).json({
+            ok: false,
+            code: 'INVALID_CONTENT_TYPE',
+            error: 'Only MP4 (video/mp4) Reel videos can be uploaded to Cloudflare R2.',
+          });
+          return;
+        }
+        if (!Number.isFinite(fileSizeBytes) || fileSizeBytes < 1024) {
+          res.status(400).json({
+            ok: false,
+            code: 'INVALID_FILE_SIZE',
+            error: 'Invalid MP4 file size.',
+          });
+          return;
+        }
+        if (fileSizeBytes > r2Config.maxFileBytes) {
+          res.status(413).json({
+            ok: false,
+            code: 'FILE_TOO_LARGE',
+            error: `MP4 file (${(fileSizeBytes / (1024 * 1024)).toFixed(1)} MB) exceeds the ${(r2Config.maxFileBytes / (1024 * 1024)).toFixed(0)} MB safety limit.`,
+          });
+          return;
+        }
+        if (!listingCode) {
+          res.status(400).json({
+            ok: false,
+            code: 'MISSING_LISTING_CODE',
+            error: 'Select a valid property listing before uploading a Reel.',
+          });
+          return;
+        }
+
+        // Enforce monthly upload count limit & live bucket storage ceiling
+        const existingPosts = await storage.listPosts();
+        const monthlyCount = countMonthlyR2Uploads(existingPosts);
+        if (monthlyCount >= r2Config.maxMonthlyUploads) {
+          res.status(429).json({
+            ok: false,
+            code: 'MONTHLY_UPLOAD_CAP_REACHED',
+            error: `Monthly R2 Reel upload cap reached (${monthlyCount}/${r2Config.maxMonthlyUploads}) to prevent overages.`,
+          });
+          return;
+        }
+
+        // Best-effort automatic cleanup of expired Reels before checking the live storage cap
+        try {
+          await cleanupExpiredR2Reels({
+            config: r2Config,
+            storage,
+            ownerEmail: authCheck.email,
+            fetchImpl: deps.fetchImpl,
+          });
+        } catch {
+          // Non-fatal; storage cap check below still enforces safety limit
+        }
+
+        const usage = await listR2BucketUsage({ config: r2Config, fetchImpl: deps.fetchImpl });
+        if (usage.totalBytes + fileSizeBytes > r2Config.maxStorageBytes) {
+          res.status(507).json({
+            ok: false,
+            code: 'STORAGE_CAP_REACHED',
+            error: `Uploading this video would exceed the ${(r2Config.maxStorageBytes / (1024 * 1024)).toFixed(0)} MB temporary R2 storage cap. Clean up expired Reels first.`,
+          });
+          return;
+        }
+
+        const objectKey = buildSafeReelObjectKey({
+          prefix: r2Config.keyPrefix,
+          ownerEmail: authCheck.email,
+          listingCode,
+        });
+        const presigned = signR2PresignedPutUrl({
+          config: r2Config,
+          objectKey,
+          contentType: 'video/mp4',
+        });
+        const publicVideoUrl = buildR2PublicHttpsUrl(r2Config, objectKey);
+
+        res.status(200).json({
+          ok: true,
+          objectKey,
+          uploadUrl: presigned.uploadUrl,
+          publicVideoUrl,
+          expiresAt: presigned.expiresAt,
+          requiredHeaders: presigned.requiredHeaders,
+          maxFileBytes: r2Config.maxFileBytes,
+          retentionHours: r2Config.retentionHours,
+        });
+        return;
+      }
+
+      if (op === 'verify') {
+        const ownership = validateR2ObjectKeyOwnership({
+          objectKey: body.objectKey,
+          prefix: r2Config.keyPrefix,
+          ownerEmail: authCheck.email,
+        });
+        if (!ownership.valid || !ownership.key) {
+          res.status(403).json({
+            ok: false,
+            code: 'INVALID_OBJECT_OWNERSHIP',
+            error: ownership.reason || 'Object key ownership check failed.',
+          });
+          return;
+        }
+
+        const check = await verifyUploadedR2Object({
+          config: r2Config,
+          objectKey: ownership.key,
+          expectedMaxBytes: r2Config.maxFileBytes,
+          fetchImpl: deps.fetchImpl,
+        });
+        if (!check.ok) {
+          res.status(400).json({
+            ok: false,
+            code: 'UPLOAD_VERIFICATION_FAILED',
+            error: check.reason || 'Uploaded MP4 failed integrity verification.',
+            deletedInvalid: Boolean(check.deletedInvalid),
+          });
+          return;
+        }
+
+        const publicVideoUrl = buildR2PublicHttpsUrl(r2Config, ownership.key);
+        res.status(200).json({
+          ok: true,
+          objectKey: ownership.key,
+          publicVideoUrl,
+          sizeBytes: check.sizeBytes,
+          contentType: check.contentType,
+          uploadedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
+      if (op === 'delete') {
+        const ownership = validateR2ObjectKeyOwnership({
+          objectKey: body.objectKey,
+          prefix: r2Config.keyPrefix,
+          ownerEmail: authCheck.email,
+        });
+        if (!ownership.valid || !ownership.key) {
+          res.status(403).json({
+            ok: false,
+            code: 'INVALID_OBJECT_OWNERSHIP',
+            error: ownership.reason || 'Object key ownership check failed.',
+          });
+          return;
+        }
+
+        const posts = await storage.listPosts();
+        const protection = isR2ObjectProtectedByPost(
+          posts,
+          ownership.key,
+          Date.now(),
+          r2Config.retentionHours
+        );
+        if (protection.protected) {
+          res.status(409).json({
+            ok: false,
+            code: 'VIDEO_PROTECTED',
+            error: protection.reason || 'Video is still required for an active or uncertain publish operation.',
+          });
+          return;
+        }
+
+        const del = await deleteR2Object({
+          config: r2Config,
+          objectKey: ownership.key,
+          fetchImpl: deps.fetchImpl,
+        });
+        if (!del.ok) {
+          res.status(502).json({
+            ok: false,
+            code: 'R2_DELETE_FAILED',
+            error: `Cloudflare R2 deletion failed (HTTP ${del.status}).`,
+          });
+          return;
+        }
+
+        res.status(200).json({ ok: true, deletedKey: ownership.key });
+        return;
+      }
+
+      if (op === 'cleanup') {
+        const summary = await cleanupExpiredR2Reels({
+          config: r2Config,
+          storage,
+          ownerEmail: authCheck.email,
+          fetchImpl: deps.fetchImpl,
+        });
+        res.status(200).json({ ok: true, ...summary });
+        return;
+      }
+
+      res.status(400).json({
+        ok: false,
+        code: 'UNKNOWN_REEL_UPLOAD_ACTION',
+        error: 'Unsupported reel-upload action. Use presign, verify, delete, or cleanup.',
+      });
+      return;
+    } catch (err) {
+      const safeError = sanitizeMetaError(err, r2Secrets);
+      if (err instanceof InstagramStorageConfigError) {
+        res.status(503).json({ ok: false, code: err.code, error: safeError });
+        return;
+      }
+      console.error('[Instagram R2 Upload API] Error:', safeError);
+      res.status(500).json({ ok: false, code: 'R2_OPERATION_FAILED', error: safeError });
+      return;
+    }
+  }
+
+  // 10. GET / POST /api/instagram/schedule — Admin-only Content Calendar, Health Dashboard & Scheduling CRUD
+  if (action === 'schedule') {
+    try {
+      const storage = deps.storage ?? (await resolveVerifiedInstagramStorageAdapter(env));
+
+      if (method === 'GET') {
+        const [health, posts] = await Promise.all([
+          buildSchedulerHealthSummary({ storage, env }),
+          storage.listPosts(),
+        ]);
+        res.status(200).json({
+          ok: true,
+          health,
+          scheduledPosts: posts.map(mapStoredPostToApiPost),
+        });
+        return;
+      }
+
+      if (method !== 'POST') {
+        res.status(405).json({ error: 'Method not allowed.' });
+        return;
+      }
+
+      const body = readJsonBody(req);
+      const op = typeof body.action === 'string' ? body.action.trim().toLowerCase() : 'schedule';
+      const r2Config = getR2Config(env);
+
+      if (op === 'ack-alert') {
+        const alertId = typeof body.alertId === 'string' ? body.alertId.trim() : '';
+        if (!alertId) {
+          res.status(400).json({ ok: false, error: 'Missing alertId.' });
+          return;
+        }
+        const updated = await storage.acknowledgeSchedulerAlert(alertId, authCheck.email);
+        if (!updated) {
+          res.status(404).json({ ok: false, error: 'Alert not found.' });
+          return;
+        }
+        res.status(200).json({ ok: true, alert: updated });
+        return;
+      }
+
+      if (op === 'cancel') {
+        const postId = typeof body.postId === 'string' ? body.postId.trim() : '';
+        const existing = await storage.getPost(postId);
+        if (!existing) {
+          res.status(404).json({ ok: false, error: 'Scheduled post not found.' });
+          return;
+        }
+        if (existing.status === 'published' || existing.status === 'publishing' || existing.status === 'processing') {
+          res.status(409).json({
+            ok: false,
+            code: 'POST_NOT_CANCELLABLE',
+            error: `Cannot cancel a post that is already ${existing.status}.`,
+          });
+          return;
+        }
+        const updated = await storage.updatePost(postId, {
+          status: 'cancelled',
+          cancelledAt: new Date().toISOString(),
+          scheduleLockedAt: null,
+          scheduleLockedBy: null,
+          scheduleLeaseExpiresAt: null,
+          nextRetryAt: null,
+          pausedReason: normalizeScheduleNote(body.reason) || 'Cancelled by admin.',
+        });
+        res.status(200).json({
+          ok: true,
+          post: updated ? mapStoredPostToApiPost(updated) : null,
+        });
+        return;
+      }
+
+      if (op === 'reschedule' || op === 'schedule') {
+        const postId = typeof body.postId === 'string' ? body.postId.trim() : '';
+        const scheduledForUtcIso =
+          typeof body.scheduledFor === 'string' ? body.scheduledFor.trim() : '';
+        const timeCheck = validateScheduledTimestamp({ scheduledForUtcIso });
+        if (!timeCheck.valid) {
+          res.status(400).json({
+            ok: false,
+            code: 'INVALID_SCHEDULE_TIME',
+            error: timeCheck.reason || 'Invalid schedule timestamp.',
+          });
+          return;
+        }
+
+        const existing = postId ? await storage.getPost(postId) : null;
+        if (!existing) {
+          res.status(404).json({
+            ok: false,
+            code: 'POST_NOT_FOUND',
+            error: 'Save your approved draft first before scheduling it.',
+          });
+          return;
+        }
+
+        if (existing.status === 'published' || existing.status === 'publishing' || existing.status === 'processing') {
+          res.status(409).json({
+            ok: false,
+            code: 'POST_NOT_SCHEDULABLE',
+            error: `Cannot schedule a post that is already ${existing.status}.`,
+          });
+          return;
+        }
+
+        const postType = existing.postType || 'single';
+        const typeCheck = canSchedulePostType({
+          postType,
+          r2Configured: r2Config.configured,
+          publicVideoUrl: existing.reelConfig?.publicVideoUrl || null,
+        });
+        if (!typeCheck.allowed) {
+          res.status(400).json({
+            ok: false,
+            code: 'REEL_HOSTING_REQUIRED',
+            error: typeCheck.reason,
+          });
+          return;
+        }
+
+        // Verify approved media is attached so we never schedule an empty/broken post
+        if (postType === 'single' && !existing.posterId) {
+          res.status(400).json({
+            ok: false,
+            code: 'POSTER_REQUIRED',
+            error: 'Upload/save the approved poster JPEG before scheduling this single-image post.',
+          });
+          return;
+        }
+        if (postType === 'carousel') {
+          const slides = existing.carouselConfig?.slides || [];
+          const posterIds = (existing.carouselConfig?.posterIds || []).filter((id): id is string =>
+            Boolean(id)
+          );
+          if (posterIds.length < MIN_CAROUSEL_SLIDES || (slides.length > 0 && posterIds.length !== slides.length)) {
+            res.status(400).json({
+              ok: false,
+              code: 'CAROUSEL_SLIDES_REQUIRED',
+              error: `Save all ${slides.length || MIN_CAROUSEL_SLIDES} approved carousel slides before scheduling.`,
+            });
+            return;
+          }
+        }
+
+        const snapshot: ScheduleListingSnapshot = {
+          listingKind: existing.listingKind,
+          listingCode: existing.listingCode,
+          listingTitle: existing.listingTitle,
+          locality: existing.locality,
+          monthlyRent: existing.monthlyRent,
+          deposit: existing.deposit,
+          propertyType: existing.propertyType,
+          availabilityStatus:
+            typeof body.availabilityStatus === 'string' && body.availabilityStatus.trim()
+              ? body.availabilityStatus.trim()
+              : 'Available',
+          capturedAt: new Date().toISOString(),
+        };
+
+        const updated = await storage.updatePost(existing.id, {
+          status: 'scheduled',
+          scheduledFor: scheduledForUtcIso,
+          scheduledTimezone: 'Asia/Kolkata',
+          scheduleNote: normalizeScheduleNote(body.scheduleNote) ?? existing.scheduleNote ?? null,
+          listingSnapshot: existing.listingSnapshot && op === 'reschedule' ? existing.listingSnapshot : snapshot,
+          cancelledAt: null,
+          pausedReason: null,
+          failureCode: null,
+          failureReason: null,
+          nextRetryAt: null,
+          scheduleLockedAt: null,
+          scheduleLockedBy: null,
+          scheduleLeaseExpiresAt: null,
+          scheduleAttemptCount: 0,
+        });
+
+        res.status(200).json({
+          ok: true,
+          schedulerEnabled: isSchedulerEnabled(env),
+          post: updated ? mapStoredPostToApiPost(updated) : null,
+        });
+        return;
+      }
+
+      res.status(400).json({
+        ok: false,
+        code: 'UNKNOWN_SCHEDULE_ACTION',
+        error: 'Unsupported schedule action. Use schedule, reschedule, cancel, or ack-alert.',
+      });
+      return;
+    } catch (err) {
+      const safeError = sanitizeMetaError(err, [config.appSecret]);
+      if (err instanceof InstagramStorageConfigError) {
+        res.status(503).json({ ok: false, code: err.code, error: safeError });
+        return;
+      }
+      console.error('[Instagram Schedule API] Error:', safeError);
+      res.status(500).json({ ok: false, code: 'SCHEDULE_OPERATION_FAILED', error: safeError });
+      return;
+    }
+  }
+
+  // 11. GET / POST /api/instagram/analytics — Sole-admin Meta Insights & Attribution Dashboard API
+  if (action === 'analytics') {
+    try {
+      const igStorage = deps.storage ?? (await resolveVerifiedInstagramStorageAdapter(env));
+      const analyticsStorage = deps.analyticsStorage ?? resolveAnalyticsStorageAdapter(env);
+      const autoSyncEnabled =
+        String(env.INSTAGRAM_ANALYTICS_SYNC_ENABLED || '').trim().toLowerCase() === 'true';
+
+      if (method === 'GET') {
+        const [connection, snapshots, mediaMetrics, attributionEvents, syncRuns] = await Promise.all([
+          igStorage.getConnection(),
+          analyticsStorage.listAccountSnapshots(365),
+          analyticsStorage.listMediaMetrics(200),
+          analyticsStorage.listAttributionEvents(1000),
+          analyticsStorage.listSyncRuns(20),
+        ]);
+        const connected = Boolean(connection && connection.connectionStatus === 'Connected');
+        const hasPerm = connected
+          ? hasInstagramInsightsPermission(connection?.grantedPermissions || [])
+          : false;
+        const lastCompleted = syncRuns.find(
+          (r) => r.status === 'completed' || r.status === 'partial'
+        );
+
+        res.status(200).json({
+          ok: true,
+          storageMode: analyticsStorage.mode,
+          autoSyncEnabled,
+          lastSyncedAt: lastCompleted?.finishedAt || snapshots[0]?.syncedAt || null,
+          account: {
+            connected,
+            username: connection?.username || null,
+            followersCount: connection?.followersCount ?? null,
+            mediaCount: connection?.mediaCount ?? null,
+            apiVersion: config.graphVersion,
+          },
+          permission: {
+            hasInsightsPermission: hasPerm,
+            requiredPermissions: INSIGHTS_PERMISSIONS,
+            reconnectionRequired: !connected || !hasPerm,
+            metaAppId: config.appId,
+            metaConfigId: config.configId,
+            standardAccessNote:
+              'Standard Access supports reading insights strictly for the connected owner account (@with_brokers) with app roles — no new Meta App or paid review required.',
+          },
+          metricCatalog: META_INSIGHTS_METRIC_CATALOG,
+          retentionPolicy: ANALYTICS_RETENTION_POLICY,
+          snapshots,
+          mediaMetrics,
+          attributionEvents,
+          syncRuns,
+        });
+        return;
+      }
+
+      if (method === 'POST') {
+        const body = readJsonBody(req);
+        const op = typeof body.action === 'string' ? body.action.trim().toLowerCase() : 'sync';
+
+        if (op === 'cleanup-retention') {
+          const cleanup = await analyticsStorage.cleanupExpiredData();
+          res.status(200).json({
+            ok: true,
+            cleanup,
+            retentionPolicy: ANALYTICS_RETENTION_POLICY,
+          });
+          return;
+        }
+
+        if (op === 'sync') {
+          const result = await syncInstagramAnalytics({
+            igStorage,
+            analyticsStorage,
+            env,
+            config,
+            fetchImpl: deps.fetchImpl,
+            triggerSource: 'manual_admin',
+          });
+          res.status(200).json(result);
+          return;
+        }
+
+        res.status(400).json({
+          ok: false,
+          code: 'UNKNOWN_ANALYTICS_ACTION',
+          error: 'Unsupported analytics action. Use sync or cleanup-retention.',
+        });
+        return;
+      }
+
+      res.status(405).json({ error: 'Method not allowed.' });
+      return;
+    } catch (err) {
+      const safeError = sanitizeMetaError(err, [config.appSecret]);
+      if (err instanceof InstagramStorageConfigError) {
+        res.status(503).json({ ok: false, code: err.code, error: safeError });
+        return;
+      }
+      console.error('[Instagram Analytics API] Error:', safeError);
+      res.status(500).json({ ok: false, code: 'ANALYTICS_API_ERROR', error: safeError });
       return;
     }
   }

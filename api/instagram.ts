@@ -21,6 +21,11 @@ const ALLOWED_ACTIONS = new Set<InstagramAction>([
   'source-image',
   'posts',
   'publish',
+  'reel-upload',
+  'schedule',
+  'scheduler-run',
+  'analytics',
+  'attribution',
 ]);
 
 function resolveInstagramAction(req: VercelRequest): InstagramAction | null {

@@ -6,8 +6,13 @@ import { Pool } from 'pg';
 import {
   sanitizeCarouselConfig,
   type CarouselConfig,
-  type InstagramPostType,
 } from '../utils/instagramCarousel.ts';
+import {
+  sanitizeReelConfig,
+  type InstagramExtendedPostType,
+  type ReelConfig,
+} from '../utils/instagramReels.ts';
+import type { ScheduleListingSnapshot } from '../utils/instagramScheduling.ts';
 
 export type InstagramStorageBackendMode = 'firestore' | 'postgres' | 'memory' | 'unconfigured';
 
@@ -46,7 +51,51 @@ export interface StoredInstagramConnection {
   lastError: string | null;
 }
 
-export type InstagramPostDbStatus = 'draft' | 'publishing' | 'published' | 'failed' | 'scheduled';
+export type InstagramPostDbStatus =
+  | 'draft'
+  | 'publishing'
+  | 'processing'
+  | 'published'
+  | 'failed'
+  | 'scheduled'
+  | 'cancelled';
+
+export interface SchedulerRunDetailItem {
+  postId: string;
+  listingCode: string;
+  postType: InstagramExtendedPostType;
+  outcome: 'published' | 'paused' | 'retry_scheduled' | 'failed' | 'skipped';
+  reason?: string | null;
+  igMediaId?: string | null;
+}
+
+export interface SchedulerRunRecord {
+  id: string;
+  triggerSource: 'cron' | 'github_actions' | 'manual_admin' | 'test';
+  startedAt: string;
+  finishedAt: string | null;
+  status: 'running' | 'completed' | 'disabled' | 'partial' | 'failed';
+  dueCount: number;
+  claimedCount: number;
+  publishedCount: number;
+  pausedCount: number;
+  failedCount: number;
+  skippedCount: number;
+  errorSummary: string | null;
+  details: SchedulerRunDetailItem[];
+}
+
+export interface SchedulerAlertRecord {
+  id: string;
+  postId: string | null;
+  listingCode: string | null;
+  severity: 'info' | 'warning' | 'error';
+  code: string;
+  message: string;
+  createdAt: string;
+  acknowledgedAt: string | null;
+  acknowledgedBy: string | null;
+}
 
 export interface StoredInstagramPoster {
   id: string;
@@ -219,13 +268,38 @@ function cloneCarouselConfig(
   };
 }
 
+function cloneReelConfig(config: ReelConfig | null | undefined): ReelConfig | null {
+  if (!config) return null;
+  const sanitized = sanitizeReelConfig(config);
+  if (!sanitized) return null;
+  return {
+    ...sanitized,
+    selectedPhotos: [...sanitized.selectedPhotos],
+  };
+}
+
+function normalizePostType(raw: unknown): InstagramExtendedPostType {
+  if (raw === 'carousel') return 'carousel';
+  if (raw === 'reel') return 'reel';
+  return 'single';
+}
+
+function cloneListingSnapshot(
+  snapshot: ScheduleListingSnapshot | null | undefined
+): ScheduleListingSnapshot | null {
+  if (!snapshot) return null;
+  return { ...snapshot };
+}
+
 function cloneStoredPost(post: StoredInstagramPost): StoredInstagramPost {
   return {
     ...post,
     hashtags: [...post.hashtags],
     posterDesign: clonePosterDesign(post.posterDesign),
-    postType: post.postType === 'carousel' ? 'carousel' : 'single',
+    postType: normalizePostType(post.postType),
     carouselConfig: cloneCarouselConfig(post.carouselConfig),
+    reelConfig: cloneReelConfig(post.reelConfig),
+    listingSnapshot: cloneListingSnapshot(post.listingSnapshot),
   };
 }
 
@@ -247,8 +321,9 @@ export interface StoredInstagramPost {
   posterSubheadline: string;
   posterBadgeText: string;
   posterDesign?: StoredPosterDesign | null;
-  postType?: InstagramPostType;
+  postType?: InstagramExtendedPostType;
   carouselConfig?: CarouselConfig | null;
+  reelConfig?: ReelConfig | null;
   sourceImageUrl: string;
   caption: string;
   hashtags: string[];
@@ -264,6 +339,17 @@ export interface StoredInstagramPost {
   retrySafe: boolean;
   scheduledFor: string | null;
   publishedAt: string | null;
+  scheduleLockedAt?: string | null;
+  scheduleLockedBy?: string | null;
+  scheduleLeaseExpiresAt?: string | null;
+  scheduleAttemptCount?: number;
+  scheduleMaxAttempts?: number;
+  nextRetryAt?: string | null;
+  cancelledAt?: string | null;
+  pausedReason?: string | null;
+  listingSnapshot?: ScheduleListingSnapshot | null;
+  scheduledTimezone?: string;
+  scheduleNote?: string | null;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -297,6 +383,18 @@ export interface InstagramStorageAdapter {
   }): Promise<ClaimPostPublishResult>;
   updatePost(id: string, patch: Partial<StoredInstagramPost>): Promise<StoredInstagramPost | null>;
   deletePost(id: string): Promise<{ deleted: boolean; reason?: 'not_found' | 'protected_status' }>;
+  claimDueScheduledPosts(options: {
+    nowIso: string;
+    leaseMs: number;
+    workerId: string;
+    limit: number;
+  }): Promise<StoredInstagramPost[]>;
+  recordSchedulerRun(run: SchedulerRunRecord): Promise<SchedulerRunRecord>;
+  listSchedulerRuns(limit?: number): Promise<SchedulerRunRecord[]>;
+  addSchedulerAlert(alert: SchedulerAlertRecord): Promise<SchedulerAlertRecord>;
+  listSchedulerAlerts(limit?: number): Promise<SchedulerAlertRecord[]>;
+  acknowledgeSchedulerAlert(id: string, adminEmail: string): Promise<SchedulerAlertRecord | null>;
+  pruneSchedulerLogs(retentionDays?: number): Promise<{ runsDeleted: number; alertsDeleted: number }>;
 }
 
 export class InstagramStorageConfigError extends Error {
@@ -320,6 +418,8 @@ interface MemoryInstagramStore {
   connection: StoredInstagramConnection | null;
   posters: Map<string, StoredInstagramPoster>;
   posts: Map<string, StoredInstagramPost>;
+  schedulerRuns: SchedulerRunRecord[];
+  schedulerAlerts: SchedulerAlertRecord[];
 }
 
 declare global {
@@ -329,6 +429,8 @@ declare global {
   var _wbInstagramPgPublishingSchemaReady: Promise<void> | undefined;
   var _wbInstagramPgPosterDesignReady: Promise<boolean> | undefined;
   var _wbInstagramPgCarouselReady: Promise<boolean> | undefined;
+  var _wbInstagramPgReelReady: Promise<boolean> | undefined;
+  var _wbInstagramPgSchedulingReady: Promise<boolean> | undefined;
 }
 
 export function isProductionEnvironment(
@@ -344,6 +446,8 @@ function getMemoryStore(): MemoryInstagramStore {
       connection: null,
       posters: new Map<string, StoredInstagramPoster>(),
       posts: new Map<string, StoredInstagramPost>(),
+      schedulerRuns: [],
+      schedulerAlerts: [],
     };
   }
   return globalThis._wbInstagramMemoryStore;
@@ -355,6 +459,8 @@ export function createMemoryInstagramStorage(initial?: Partial<MemoryInstagramSt
     connection: initial?.connection ?? null,
     posters: initial?.posters ?? new Map<string, StoredInstagramPoster>(),
     posts: initial?.posts ?? new Map<string, StoredInstagramPost>(),
+    schedulerRuns: initial?.schedulerRuns ?? [],
+    schedulerAlerts: initial?.schedulerAlerts ?? [],
   };
 
   return {
@@ -495,16 +601,20 @@ export function createMemoryInstagramStorage(initial?: Partial<MemoryInstagramSt
             : clonePosterDesign(existing.posterDesign),
         postType:
           patch.postType !== undefined
-            ? patch.postType === 'carousel'
-              ? 'carousel'
-              : 'single'
-            : existing.postType === 'carousel'
-              ? 'carousel'
-              : 'single',
+            ? normalizePostType(patch.postType)
+            : normalizePostType(existing.postType),
         carouselConfig:
           patch.carouselConfig !== undefined
             ? cloneCarouselConfig(patch.carouselConfig)
             : cloneCarouselConfig(existing.carouselConfig),
+        reelConfig:
+          patch.reelConfig !== undefined
+            ? cloneReelConfig(patch.reelConfig)
+            : cloneReelConfig(existing.reelConfig),
+        listingSnapshot:
+          patch.listingSnapshot !== undefined
+            ? cloneListingSnapshot(patch.listingSnapshot)
+            : cloneListingSnapshot(existing.listingSnapshot),
         updatedAt: new Date().toISOString(),
       };
       store.posts.set(id, updated);
@@ -513,11 +623,121 @@ export function createMemoryInstagramStorage(initial?: Partial<MemoryInstagramSt
     async deletePost(id) {
       const existing = store.posts.get(id);
       if (!existing) return { deleted: false, reason: 'not_found' };
-      if (existing.status === 'published' || existing.status === 'publishing') {
+      if (
+        existing.status === 'published' ||
+        existing.status === 'publishing' ||
+        existing.status === 'processing'
+      ) {
         return { deleted: false, reason: 'protected_status' };
       }
       store.posts.delete(id);
       return { deleted: true };
+    },
+    async claimDueScheduledPosts({ nowIso, leaseMs, workerId, limit }) {
+      const nowMs = Date.parse(nowIso);
+      const leaseExpiresIso = new Date(nowMs + Math.max(60_000, leaseMs)).toISOString();
+      const maxCount = Math.max(1, Math.min(20, limit));
+      const candidates = Array.from(store.posts.values())
+        .filter((p) => {
+          if (p.status === 'scheduled' && p.scheduledFor) {
+            const dueIso = p.nextRetryAt || p.scheduledFor;
+            const dueMs = Date.parse(dueIso);
+            if (!Number.isFinite(dueMs) || dueMs > nowMs) return false;
+            if (p.scheduleLeaseExpiresAt && Date.parse(p.scheduleLeaseExpiresAt) > nowMs) {
+              return false;
+            }
+            return true;
+          }
+          // Reclaim stale 'processing' lease ONLY when no IG container was created (safe before Meta handoff)
+          if (
+            p.status === 'processing' &&
+            !p.igContainerId &&
+            !p.igMediaId &&
+            p.scheduleLeaseExpiresAt &&
+            Date.parse(p.scheduleLeaseExpiresAt) <= nowMs &&
+            (p.scheduleAttemptCount ?? 0) < (p.scheduleMaxAttempts ?? 3)
+          ) {
+            return true;
+          }
+          return false;
+        })
+        .sort((a, b) => Date.parse(a.scheduledFor || '') - Date.parse(b.scheduledFor || ''))
+        .slice(0, maxCount);
+
+      const claimed: StoredInstagramPost[] = [];
+      for (const candidate of candidates) {
+        const next: StoredInstagramPost = {
+          ...candidate,
+          status: 'processing',
+          scheduleLockedAt: nowIso,
+          scheduleLockedBy: workerId,
+          scheduleLeaseExpiresAt: leaseExpiresIso,
+          scheduleAttemptCount: (candidate.scheduleAttemptCount ?? 0) + 1,
+          updatedAt: nowIso,
+        };
+        store.posts.set(candidate.id, next);
+        claimed.push(cloneStoredPost(next));
+      }
+      return claimed;
+    },
+    async recordSchedulerRun(run) {
+      const idx = store.schedulerRuns.findIndex((r) => r.id === run.id);
+      const copy: SchedulerRunRecord = {
+        ...run,
+        details: run.details.map((d) => ({ ...d })),
+      };
+      if (idx >= 0) {
+        store.schedulerRuns[idx] = copy;
+      } else {
+        store.schedulerRuns.unshift(copy);
+        if (store.schedulerRuns.length > 100) {
+          store.schedulerRuns.length = 100;
+        }
+      }
+      return { ...copy, details: copy.details.map((d) => ({ ...d })) };
+    },
+    async listSchedulerRuns(limit = 20) {
+      return store.schedulerRuns
+        .slice(0, Math.max(1, Math.min(100, limit)))
+        .map((r) => ({ ...r, details: r.details.map((d) => ({ ...d })) }));
+    },
+    async addSchedulerAlert(alert) {
+      const copy: SchedulerAlertRecord = { ...alert };
+      store.schedulerAlerts.unshift(copy);
+      if (store.schedulerAlerts.length > 100) {
+        store.schedulerAlerts.length = 100;
+      }
+      return { ...copy };
+    },
+    async listSchedulerAlerts(limit = 30) {
+      return store.schedulerAlerts
+        .slice(0, Math.max(1, Math.min(100, limit)))
+        .map((a) => ({ ...a }));
+    },
+    async acknowledgeSchedulerAlert(id, adminEmail) {
+      const found = store.schedulerAlerts.find((a) => a.id === id);
+      if (!found) return null;
+      found.acknowledgedAt = new Date().toISOString();
+      found.acknowledgedBy = adminEmail;
+      return { ...found };
+    },
+    async pruneSchedulerLogs(retentionDays = 90) {
+      const safeDays = Math.max(7, Math.min(365, Math.floor(retentionDays)));
+      const cutoffMs = Date.now() - safeDays * 24 * 60 * 60 * 1000;
+      const beforeRuns = store.schedulerRuns.length;
+      store.schedulerRuns = store.schedulerRuns.filter((r) => {
+        const ts = Date.parse(r.startedAt || '');
+        return !Number.isFinite(ts) || ts >= cutoffMs;
+      });
+      const beforeAlerts = store.schedulerAlerts.length;
+      store.schedulerAlerts = store.schedulerAlerts.filter((a) => {
+        const ts = Date.parse(a.createdAt || '');
+        return !Number.isFinite(ts) || ts >= cutoffMs;
+      });
+      return {
+        runsDeleted: beforeRuns - store.schedulerRuns.length,
+        alertsDeleted: beforeAlerts - store.schedulerAlerts.length,
+      };
     },
   };
 }
@@ -669,6 +889,33 @@ function createFirestoreInstagramStorage(db: Firestore): InstagramStorageAdapter
     async deletePost() {
       return { deleted: false, reason: 'not_found' };
     },
+    async claimDueScheduledPosts() {
+      throw new InstagramStorageConfigError(
+        'Instagram scheduling requires Neon PostgreSQL (DATABASE_URL).'
+      );
+    },
+    async recordSchedulerRun() {
+      throw new InstagramStorageConfigError(
+        'Instagram scheduling requires Neon PostgreSQL (DATABASE_URL).'
+      );
+    },
+    async listSchedulerRuns() {
+      return [];
+    },
+    async addSchedulerAlert() {
+      throw new InstagramStorageConfigError(
+        'Instagram scheduling requires Neon PostgreSQL (DATABASE_URL).'
+      );
+    },
+    async listSchedulerAlerts() {
+      return [];
+    },
+    async acknowledgeSchedulerAlert() {
+      return null;
+    },
+    async pruneSchedulerLogs() {
+      return { runsDeleted: 0, alertsDeleted: 0 };
+    },
   };
 }
 
@@ -788,8 +1035,9 @@ async function ensurePostgresPublishingTables(pool: Pool): Promise<void> {
             poster_subheadline TEXT NOT NULL DEFAULT '',
             poster_badge_text TEXT NOT NULL DEFAULT '',
             poster_design JSONB NULL,
-            post_type TEXT NOT NULL DEFAULT 'single' CHECK (post_type IN ('single', 'carousel')),
+            post_type TEXT NOT NULL DEFAULT 'single' CHECK (post_type IN ('single', 'carousel', 'reel')),
             carousel_config JSONB NULL,
+            reel_config JSONB NULL,
             source_image_url TEXT NOT NULL DEFAULT '',
             caption TEXT NOT NULL,
             hashtags JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -889,6 +1137,123 @@ async function ensureCarouselColumns(pool: Pool): Promise<boolean> {
   return globalThis._wbInstagramPgCarouselReady;
 }
 
+async function ensureReelColumn(pool: Pool): Promise<boolean> {
+  if (!globalThis._wbInstagramPgReelReady) {
+    globalThis._wbInstagramPgReelReady = (async () => {
+      try {
+        const colCheck = await pool.query<{ exists: boolean }>(
+          `
+          SELECT EXISTS (
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'crm_instagram_posts'
+              AND column_name = 'reel_config'
+          ) AS exists
+          `
+        );
+        if (colCheck.rows[0]?.exists) {
+          return true;
+        }
+        await pool.query(
+          `ALTER TABLE crm_instagram_posts ADD COLUMN IF NOT EXISTS reel_config JSONB NULL;`
+        );
+        return true;
+      } catch {
+        console.warn(
+          '[Instagram Storage] reel_config column is not yet present and could not be auto-added. Run migrations/006_instagram_reels.sql in Neon SQL Editor.'
+        );
+        return false;
+      }
+    })();
+  }
+  return globalThis._wbInstagramPgReelReady;
+}
+
+async function ensureSchedulingSchema(pool: Pool): Promise<boolean> {
+  if (!globalThis._wbInstagramPgSchedulingReady) {
+    globalThis._wbInstagramPgSchedulingReady = (async () => {
+      try {
+        const colCheck = await pool.query<{ exists: boolean }>(
+          `
+          SELECT EXISTS (
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'crm_instagram_posts'
+              AND column_name = 'schedule_lease_expires_at'
+          ) AS exists
+          `
+        );
+        const runsCheck = await pool.query<{ exists: boolean }>(
+          `
+          SELECT EXISTS (
+            SELECT 1
+            FROM information_schema.tables
+            WHERE table_schema = 'public'
+              AND table_name = 'crm_instagram_scheduler_runs'
+          ) AS exists
+          `
+        );
+        if (colCheck.rows[0]?.exists && runsCheck.rows[0]?.exists) {
+          return true;
+        }
+        await pool.query(`
+          ALTER TABLE crm_instagram_posts
+            ADD COLUMN IF NOT EXISTS schedule_locked_at TIMESTAMPTZ NULL,
+            ADD COLUMN IF NOT EXISTS schedule_locked_by TEXT NULL,
+            ADD COLUMN IF NOT EXISTS schedule_lease_expires_at TIMESTAMPTZ NULL,
+            ADD COLUMN IF NOT EXISTS schedule_attempt_count INTEGER NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS schedule_max_attempts INTEGER NOT NULL DEFAULT 3,
+            ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMPTZ NULL,
+            ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ NULL,
+            ADD COLUMN IF NOT EXISTS paused_reason TEXT NULL,
+            ADD COLUMN IF NOT EXISTS listing_snapshot JSONB NULL,
+            ADD COLUMN IF NOT EXISTS scheduled_timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata',
+            ADD COLUMN IF NOT EXISTS schedule_note TEXT NULL;
+        `);
+        await pool.query(`
+          CREATE TABLE IF NOT EXISTS crm_instagram_scheduler_runs (
+            id TEXT PRIMARY KEY,
+            trigger_source TEXT NOT NULL,
+            started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            finished_at TIMESTAMPTZ NULL,
+            status TEXT NOT NULL,
+            due_count INTEGER NOT NULL DEFAULT 0,
+            claimed_count INTEGER NOT NULL DEFAULT 0,
+            published_count INTEGER NOT NULL DEFAULT 0,
+            paused_count INTEGER NOT NULL DEFAULT 0,
+            failed_count INTEGER NOT NULL DEFAULT 0,
+            skipped_count INTEGER NOT NULL DEFAULT 0,
+            error_summary TEXT NULL,
+            details JSONB NOT NULL DEFAULT '[]'::jsonb
+          );
+        `);
+        await pool.query(`
+          CREATE TABLE IF NOT EXISTS crm_instagram_scheduler_alerts (
+            id TEXT PRIMARY KEY,
+            post_id TEXT NULL REFERENCES crm_instagram_posts(id) ON DELETE SET NULL,
+            listing_code TEXT NULL,
+            severity TEXT NOT NULL,
+            code TEXT NOT NULL,
+            message TEXT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            acknowledged_at TIMESTAMPTZ NULL,
+            acknowledged_by TEXT NULL
+          );
+        `);
+        return true;
+      } catch {
+        console.warn(
+          '[Instagram Storage] Scheduling columns/tables are not yet present and could not be auto-added. Run migrations/007_instagram_scheduling.sql in Neon SQL Editor.'
+        );
+        return false;
+      }
+    })();
+  }
+  return globalThis._wbInstagramPgSchedulingReady;
+}
+
 interface PgPostRow {
   id: string;
   idempotency_key: string;
@@ -907,8 +1272,9 @@ interface PgPostRow {
   poster_subheadline: string;
   poster_badge_text: string;
   poster_design?: StoredPosterDesign | null;
-  post_type?: InstagramPostType | null;
+  post_type?: InstagramExtendedPostType | null;
   carousel_config?: CarouselConfig | null;
+  reel_config?: ReelConfig | null;
   source_image_url: string;
   caption: string;
   hashtags: string[];
@@ -924,6 +1290,17 @@ interface PgPostRow {
   retry_safe: boolean;
   scheduled_for: string | Date | null;
   published_at: string | Date | null;
+  schedule_locked_at?: string | Date | null;
+  schedule_locked_by?: string | null;
+  schedule_lease_expires_at?: string | Date | null;
+  schedule_attempt_count?: number | null;
+  schedule_max_attempts?: number | null;
+  next_retry_at?: string | Date | null;
+  cancelled_at?: string | Date | null;
+  paused_reason?: string | null;
+  listing_snapshot?: ScheduleListingSnapshot | null;
+  scheduled_timezone?: string | null;
+  schedule_note?: string | null;
   created_by: string;
   created_at: string | Date;
   updated_at: string | Date;
@@ -955,8 +1332,9 @@ function mapPgPostRow(row: PgPostRow): StoredInstagramPost {
     posterSubheadline: row.poster_subheadline || '',
     posterBadgeText: row.poster_badge_text || '',
     posterDesign: sanitizeStoredPosterDesign(row.poster_design),
-    postType: row.post_type === 'carousel' ? 'carousel' : 'single',
+    postType: normalizePostType(row.post_type),
     carouselConfig: sanitizeCarouselConfig(row.carousel_config),
+    reelConfig: sanitizeReelConfig(row.reel_config),
     sourceImageUrl: row.source_image_url || '',
     caption: row.caption,
     hashtags: Array.isArray(row.hashtags) ? row.hashtags.filter((h) => typeof h === 'string') : [],
@@ -972,13 +1350,34 @@ function mapPgPostRow(row: PgPostRow): StoredInstagramPost {
     retrySafe: Boolean(row.retry_safe),
     scheduledFor: toIsoStringOrNull(row.scheduled_for),
     publishedAt: toIsoStringOrNull(row.published_at),
+    scheduleLockedAt: toIsoStringOrNull(row.schedule_locked_at),
+    scheduleLockedBy: row.schedule_locked_by ?? null,
+    scheduleLeaseExpiresAt: toIsoStringOrNull(row.schedule_lease_expires_at),
+    scheduleAttemptCount:
+      typeof row.schedule_attempt_count === 'number' ? row.schedule_attempt_count : 0,
+    scheduleMaxAttempts:
+      typeof row.schedule_max_attempts === 'number' ? row.schedule_max_attempts : 3,
+    nextRetryAt: toIsoStringOrNull(row.next_retry_at),
+    cancelledAt: toIsoStringOrNull(row.cancelled_at),
+    pausedReason: row.paused_reason ?? null,
+    listingSnapshot:
+      row.listing_snapshot && typeof row.listing_snapshot === 'object'
+        ? row.listing_snapshot
+        : null,
+    scheduledTimezone: row.scheduled_timezone || 'Asia/Kolkata',
+    scheduleNote: row.schedule_note ?? null,
     createdBy: row.created_by,
     createdAt: toIsoStringOrNull(row.created_at) || new Date().toISOString(),
     updatedAt: toIsoStringOrNull(row.updated_at) || new Date().toISOString(),
   };
 }
 
-function getPostColumns(options: { hasDesignCol: boolean; hasCarouselCols: boolean }): string {
+function getPostColumns(options: {
+  hasDesignCol: boolean;
+  hasCarouselCols: boolean;
+  hasReelCol?: boolean;
+  hasScheduleCols?: boolean;
+}): string {
   const cols = [
     'id',
     'idempotency_key',
@@ -999,6 +1398,7 @@ function getPostColumns(options: { hasDesignCol: boolean; hasCarouselCols: boole
   ];
   if (options.hasDesignCol) cols.push('poster_design');
   if (options.hasCarouselCols) cols.push('post_type', 'carousel_config');
+  if (options.hasReelCol) cols.push('reel_config');
   cols.push(
     'source_image_url',
     'caption',
@@ -1015,10 +1415,23 @@ function getPostColumns(options: { hasDesignCol: boolean; hasCarouselCols: boole
     'retry_safe',
     'scheduled_for',
     'published_at',
-    'created_by',
-    'created_at',
-    'updated_at'
   );
+  if (options.hasScheduleCols) {
+    cols.push(
+      'schedule_locked_at',
+      'schedule_locked_by',
+      'schedule_lease_expires_at',
+      'schedule_attempt_count',
+      'schedule_max_attempts',
+      'next_retry_at',
+      'cancelled_at',
+      'paused_reason',
+      'listing_snapshot',
+      'scheduled_timezone',
+      'schedule_note'
+    );
+  }
+  cols.push('created_by', 'created_at', 'updated_at');
   return cols.join(', ');
 }
 
@@ -1214,52 +1627,62 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
     },
     async listPosts() {
       await ensurePostgresPublishingTables(pool);
-      const [hasDesignCol, hasCarouselCols] = await Promise.all([
+      const [hasDesignCol, hasCarouselCols, hasReelCol, hasScheduleCols] = await Promise.all([
         ensurePosterDesignColumn(pool),
         ensureCarouselColumns(pool),
+        ensureReelColumn(pool),
+        ensureSchedulingSchema(pool),
       ]);
       const result = await pool.query<PgPostRow>(
-        `SELECT ${getPostColumns({ hasDesignCol, hasCarouselCols })} FROM crm_instagram_posts ORDER BY updated_at DESC LIMIT 200`
+        `SELECT ${getPostColumns({ hasDesignCol, hasCarouselCols, hasReelCol, hasScheduleCols })} FROM crm_instagram_posts ORDER BY updated_at DESC LIMIT 200`
       );
       return result.rows.map(mapPgPostRow);
     },
     async getPost(id) {
       await ensurePostgresPublishingTables(pool);
-      const [hasDesignCol, hasCarouselCols] = await Promise.all([
+      const [hasDesignCol, hasCarouselCols, hasReelCol, hasScheduleCols] = await Promise.all([
         ensurePosterDesignColumn(pool),
         ensureCarouselColumns(pool),
+        ensureReelColumn(pool),
+        ensureSchedulingSchema(pool),
       ]);
       const result = await pool.query<PgPostRow>(
-        `SELECT ${getPostColumns({ hasDesignCol, hasCarouselCols })} FROM crm_instagram_posts WHERE id = $1 LIMIT 1`,
+        `SELECT ${getPostColumns({ hasDesignCol, hasCarouselCols, hasReelCol, hasScheduleCols })} FROM crm_instagram_posts WHERE id = $1 LIMIT 1`,
         [id]
       );
       return result.rows[0] ? mapPgPostRow(result.rows[0]) : null;
     },
     async getPostByIdempotencyKey(key) {
       await ensurePostgresPublishingTables(pool);
-      const [hasDesignCol, hasCarouselCols] = await Promise.all([
+      const [hasDesignCol, hasCarouselCols, hasReelCol, hasScheduleCols] = await Promise.all([
         ensurePosterDesignColumn(pool),
         ensureCarouselColumns(pool),
+        ensureReelColumn(pool),
+        ensureSchedulingSchema(pool),
       ]);
       const result = await pool.query<PgPostRow>(
-        `SELECT ${getPostColumns({ hasDesignCol, hasCarouselCols })} FROM crm_instagram_posts WHERE idempotency_key = $1 LIMIT 1`,
+        `SELECT ${getPostColumns({ hasDesignCol, hasCarouselCols, hasReelCol, hasScheduleCols })} FROM crm_instagram_posts WHERE idempotency_key = $1 LIMIT 1`,
         [key]
       );
       return result.rows[0] ? mapPgPostRow(result.rows[0]) : null;
     },
     async upsertPost(post) {
       await ensurePostgresPublishingTables(pool);
-      const [hasDesignCol, hasCarouselCols] = await Promise.all([
+      const [hasDesignCol, hasCarouselCols, hasReelCol, hasScheduleCols] = await Promise.all([
         ensurePosterDesignColumn(pool),
         ensureCarouselColumns(pool),
+        ensureReelColumn(pool),
+        ensureSchedulingSchema(pool),
       ]);
-      const cols = getPostColumns({ hasDesignCol, hasCarouselCols });
+      const cols = getPostColumns({ hasDesignCol, hasCarouselCols, hasReelCol, hasScheduleCols });
       const cleanDesign = sanitizeStoredPosterDesign(post.posterDesign);
       const designParamJson = cleanDesign ? JSON.stringify(cleanDesign) : null;
-      const postType: InstagramPostType = post.postType === 'carousel' ? 'carousel' : 'single';
+      const postType: InstagramExtendedPostType = normalizePostType(post.postType);
       const cleanCarousel =
         postType === 'carousel' ? sanitizeCarouselConfig(post.carouselConfig) : null;
       const carouselParamJson = cleanCarousel ? JSON.stringify(cleanCarousel) : null;
+      const cleanReel = postType === 'reel' ? sanitizeReelConfig(post.reelConfig) : null;
+      const reelParamJson = cleanReel ? JSON.stringify(cleanReel) : null;
 
       const values: unknown[] = [
         post.id,
@@ -1317,6 +1740,27 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
         extraUpdate +=
           'post_type = EXCLUDED.post_type, carousel_config = EXCLUDED.carousel_config,';
       }
+      if (hasReelCol) {
+        values.push(reelParamJson);
+        const reelIdx = values.length;
+        extraCols += ', reel_config';
+        extraPlaceholders += `, $${reelIdx}::jsonb`;
+        extraUpdate += 'reel_config = EXCLUDED.reel_config,';
+      }
+      if (hasScheduleCols) {
+        values.push(post.listingSnapshot ? JSON.stringify(post.listingSnapshot) : null);
+        const snapIdx = values.length;
+        values.push(post.scheduledTimezone || 'Asia/Kolkata');
+        const tzIdx = values.length;
+        values.push(post.scheduleNote ?? null);
+        const noteIdx = values.length;
+        values.push(post.scheduleMaxAttempts ?? 3);
+        const maxAttIdx = values.length;
+        extraCols += ', listing_snapshot, scheduled_timezone, schedule_note, schedule_max_attempts';
+        extraPlaceholders += `, $${snapIdx}::jsonb, $${tzIdx}, $${noteIdx}, $${maxAttIdx}`;
+        extraUpdate +=
+          'listing_snapshot = EXCLUDED.listing_snapshot, scheduled_timezone = EXCLUDED.scheduled_timezone, schedule_note = EXCLUDED.schedule_note, schedule_max_attempts = EXCLUDED.schedule_max_attempts,';
+      }
 
       const result = await pool.query<PgPostRow>(
         `
@@ -1371,17 +1815,20 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
     },
     async claimPostForPublishing({ post, allowDuplicateListing = false }) {
       await ensurePostgresPublishingTables(pool);
-      const [hasDesignCol, hasCarouselCols] = await Promise.all([
+      const [hasDesignCol, hasCarouselCols, hasReelCol] = await Promise.all([
         ensurePosterDesignColumn(pool),
         ensureCarouselColumns(pool),
+        ensureReelColumn(pool),
       ]);
-      const cols = getPostColumns({ hasDesignCol, hasCarouselCols });
+      const cols = getPostColumns({ hasDesignCol, hasCarouselCols, hasReelCol });
       const cleanDesign = sanitizeStoredPosterDesign(post.posterDesign);
       const designParamJson = cleanDesign ? JSON.stringify(cleanDesign) : null;
-      const postType: InstagramPostType = post.postType === 'carousel' ? 'carousel' : 'single';
+      const postType: InstagramExtendedPostType = normalizePostType(post.postType);
       const cleanCarousel =
         postType === 'carousel' ? sanitizeCarouselConfig(post.carouselConfig) : null;
       const carouselParamJson = cleanCarousel ? JSON.stringify(cleanCarousel) : null;
+      const cleanReel = postType === 'reel' ? sanitizeReelConfig(post.reelConfig) : null;
+      const reelParamJson = cleanReel ? JSON.stringify(cleanReel) : null;
 
       const client = await pool.connect();
       try {
@@ -1494,6 +1941,13 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
           extraUpdate +=
             'post_type = EXCLUDED.post_type, carousel_config = EXCLUDED.carousel_config,';
         }
+        if (hasReelCol) {
+          values.push(reelParamJson);
+          const reelIdx = values.length;
+          extraCols += ', reel_config';
+          extraPlaceholders += `, $${reelIdx}::jsonb`;
+          extraUpdate += 'reel_config = EXCLUDED.reel_config,';
+        }
 
         const upserted = await client.query<PgPostRow>(
           `
@@ -1567,9 +2021,11 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
     },
     async updatePost(id, patch) {
       await ensurePostgresPublishingTables(pool);
-      const [hasDesignCol, hasCarouselCols] = await Promise.all([
+      const [hasDesignCol, hasCarouselCols, hasReelCol, hasScheduleCols] = await Promise.all([
         ensurePosterDesignColumn(pool),
         ensureCarouselColumns(pool),
+        ensureReelColumn(pool),
+        ensureSchedulingSchema(pool),
       ]);
       const sets: string[] = [];
       const vals: unknown[] = [];
@@ -1586,11 +2042,15 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
         push('poster_design', cleanDesign ? JSON.stringify(cleanDesign) : null, '::jsonb');
       }
       if (patch.postType !== undefined && hasCarouselCols) {
-        push('post_type', patch.postType === 'carousel' ? 'carousel' : 'single');
+        push('post_type', normalizePostType(patch.postType));
       }
       if (patch.carouselConfig !== undefined && hasCarouselCols) {
         const cleanCarousel = sanitizeCarouselConfig(patch.carouselConfig);
         push('carousel_config', cleanCarousel ? JSON.stringify(cleanCarousel) : null, '::jsonb');
+      }
+      if (patch.reelConfig !== undefined && hasReelCol) {
+        const cleanReel = sanitizeReelConfig(patch.reelConfig);
+        push('reel_config', cleanReel ? JSON.stringify(cleanReel) : null, '::jsonb');
       }
       if (patch.instagramAccountId !== undefined) push('instagram_account_id', patch.instagramAccountId);
       if (patch.instagramUsername !== undefined) push('instagram_username', patch.instagramUsername);
@@ -1600,10 +2060,34 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
       if (patch.failureCode !== undefined) push('failure_code', patch.failureCode);
       if (patch.failureReason !== undefined) push('failure_reason', patch.failureReason);
       if (patch.retrySafe !== undefined) push('retry_safe', patch.retrySafe);
+      if (patch.scheduledFor !== undefined) push('scheduled_for', patch.scheduledFor);
       if (patch.publishedAt !== undefined) push('published_at', patch.publishedAt);
       if (patch.caption !== undefined) push('caption', patch.caption);
       if (patch.hashtags !== undefined) push('hashtags', JSON.stringify(patch.hashtags), '::jsonb');
       if (patch.fullCaption !== undefined) push('full_caption', patch.fullCaption);
+      if (hasScheduleCols) {
+        if (patch.scheduleLockedAt !== undefined) push('schedule_locked_at', patch.scheduleLockedAt);
+        if (patch.scheduleLockedBy !== undefined) push('schedule_locked_by', patch.scheduleLockedBy);
+        if (patch.scheduleLeaseExpiresAt !== undefined)
+          push('schedule_lease_expires_at', patch.scheduleLeaseExpiresAt);
+        if (patch.scheduleAttemptCount !== undefined)
+          push('schedule_attempt_count', patch.scheduleAttemptCount);
+        if (patch.scheduleMaxAttempts !== undefined)
+          push('schedule_max_attempts', patch.scheduleMaxAttempts);
+        if (patch.nextRetryAt !== undefined) push('next_retry_at', patch.nextRetryAt);
+        if (patch.cancelledAt !== undefined) push('cancelled_at', patch.cancelledAt);
+        if (patch.pausedReason !== undefined) push('paused_reason', patch.pausedReason);
+        if (patch.listingSnapshot !== undefined) {
+          push(
+            'listing_snapshot',
+            patch.listingSnapshot ? JSON.stringify(patch.listingSnapshot) : null,
+            '::jsonb'
+          );
+        }
+        if (patch.scheduledTimezone !== undefined)
+          push('scheduled_timezone', patch.scheduledTimezone);
+        if (patch.scheduleNote !== undefined) push('schedule_note', patch.scheduleNote);
+      }
 
       if (sets.length === 0) {
         return this.getPost(id);
@@ -1611,7 +2095,7 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
       sets.push('updated_at = NOW()');
       vals.push(id);
       const result = await pool.query<PgPostRow>(
-        `UPDATE crm_instagram_posts SET ${sets.join(', ')} WHERE id = $${vals.length} RETURNING ${getPostColumns({ hasDesignCol, hasCarouselCols })}`,
+        `UPDATE crm_instagram_posts SET ${sets.join(', ')} WHERE id = $${vals.length} RETURNING ${getPostColumns({ hasDesignCol, hasCarouselCols, hasReelCol, hasScheduleCols })}`,
         vals
       );
       return result.rows[0] ? mapPgPostRow(result.rows[0]) : null;
@@ -1625,11 +2109,329 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
       if (!existing.rows[0]) {
         return { deleted: false, reason: 'not_found' };
       }
-      if (existing.rows[0].status === 'published' || existing.rows[0].status === 'publishing') {
+      if (
+        existing.rows[0].status === 'published' ||
+        existing.rows[0].status === 'publishing' ||
+        existing.rows[0].status === 'processing'
+      ) {
         return { deleted: false, reason: 'protected_status' };
       }
       await pool.query(`DELETE FROM crm_instagram_posts WHERE id = $1`, [id]);
       return { deleted: true };
+    },
+    async claimDueScheduledPosts({ nowIso, leaseMs, workerId, limit }) {
+      await ensurePostgresPublishingTables(pool);
+      const [hasDesignCol, hasCarouselCols, hasReelCol, hasScheduleCols] = await Promise.all([
+        ensurePosterDesignColumn(pool),
+        ensureCarouselColumns(pool),
+        ensureReelColumn(pool),
+        ensureSchedulingSchema(pool),
+      ]);
+      if (!hasScheduleCols) {
+        throw new InstagramStorageConfigError(
+          'Scheduling columns are missing. Run migrations/007_instagram_scheduling.sql in Neon PostgreSQL.'
+        );
+      }
+      const cols = getPostColumns({ hasDesignCol, hasCarouselCols, hasReelCol, hasScheduleCols });
+      const leaseExpiresIso = new Date(Date.parse(nowIso) + Math.max(60_000, leaseMs)).toISOString();
+      const maxCount = Math.max(1, Math.min(20, limit));
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const due = await client.query<{ id: string }>(
+          `
+          SELECT id
+          FROM crm_instagram_posts
+          WHERE (
+            status = 'scheduled'
+            AND scheduled_for IS NOT NULL
+            AND COALESCE(next_retry_at, scheduled_for) <= $1::timestamptz
+            AND (schedule_lease_expires_at IS NULL OR schedule_lease_expires_at <= $1::timestamptz)
+          ) OR (
+            status = 'processing'
+            AND ig_container_id IS NULL
+            AND ig_media_id IS NULL
+            AND schedule_lease_expires_at IS NOT NULL
+            AND schedule_lease_expires_at <= $1::timestamptz
+            AND schedule_attempt_count < schedule_max_attempts
+          )
+          ORDER BY scheduled_for ASC
+          LIMIT $2
+          FOR UPDATE SKIP LOCKED
+          `,
+          [nowIso, maxCount]
+        );
+        if (due.rows.length === 0) {
+          await client.query('COMMIT');
+          return [];
+        }
+        const ids = due.rows.map((r) => r.id);
+        const claimed = await client.query<PgPostRow>(
+          `
+          UPDATE crm_instagram_posts
+          SET status = 'processing',
+              schedule_locked_at = $2::timestamptz,
+              schedule_locked_by = $3,
+              schedule_lease_expires_at = $4::timestamptz,
+              schedule_attempt_count = schedule_attempt_count + 1,
+              updated_at = NOW()
+          WHERE id = ANY($1::text[])
+          RETURNING ${cols}
+          `,
+          [ids, nowIso, workerId, leaseExpiresIso]
+        );
+        await client.query('COMMIT');
+        return claimed.rows.map(mapPgPostRow);
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
+    async recordSchedulerRun(run) {
+      await ensurePostgresPublishingTables(pool);
+      const ok = await ensureSchedulingSchema(pool);
+      if (!ok) return run;
+      const result = await pool.query<{
+        id: string;
+        trigger_source: SchedulerRunRecord['triggerSource'];
+        started_at: string | Date;
+        finished_at: string | Date | null;
+        status: SchedulerRunRecord['status'];
+        due_count: number;
+        claimed_count: number;
+        published_count: number;
+        paused_count: number;
+        failed_count: number;
+        skipped_count: number;
+        error_summary: string | null;
+        details: SchedulerRunDetailItem[];
+      }>(
+        `
+        INSERT INTO crm_instagram_scheduler_runs (
+          id, trigger_source, started_at, finished_at, status,
+          due_count, claimed_count, published_count, paused_count,
+          failed_count, skipped_count, error_summary, details
+        ) VALUES (
+          $1, $2, $3::timestamptz, $4::timestamptz, $5,
+          $6, $7, $8, $9,
+          $10, $11, $12, $13::jsonb
+        )
+        ON CONFLICT (id) DO UPDATE SET
+          finished_at = EXCLUDED.finished_at,
+          status = EXCLUDED.status,
+          due_count = EXCLUDED.due_count,
+          claimed_count = EXCLUDED.claimed_count,
+          published_count = EXCLUDED.published_count,
+          paused_count = EXCLUDED.paused_count,
+          failed_count = EXCLUDED.failed_count,
+          skipped_count = EXCLUDED.skipped_count,
+          error_summary = EXCLUDED.error_summary,
+          details = EXCLUDED.details
+        RETURNING *
+        `,
+        [
+          run.id,
+          run.triggerSource,
+          run.startedAt,
+          run.finishedAt,
+          run.status,
+          run.dueCount,
+          run.claimedCount,
+          run.publishedCount,
+          run.pausedCount,
+          run.failedCount,
+          run.skippedCount,
+          run.errorSummary,
+          JSON.stringify(run.details || []),
+        ]
+      );
+      const row = result.rows[0];
+      return {
+        id: row.id,
+        triggerSource: row.trigger_source,
+        startedAt: toIsoStringOrNull(row.started_at) || run.startedAt,
+        finishedAt: toIsoStringOrNull(row.finished_at),
+        status: row.status,
+        dueCount: Number(row.due_count || 0),
+        claimedCount: Number(row.claimed_count || 0),
+        publishedCount: Number(row.published_count || 0),
+        pausedCount: Number(row.paused_count || 0),
+        failedCount: Number(row.failed_count || 0),
+        skippedCount: Number(row.skipped_count || 0),
+        errorSummary: row.error_summary ?? null,
+        details: Array.isArray(row.details) ? row.details : [],
+      };
+    },
+    async listSchedulerRuns(limit = 20) {
+      await ensurePostgresPublishingTables(pool);
+      const ok = await ensureSchedulingSchema(pool);
+      if (!ok) return [];
+      const result = await pool.query<{
+        id: string;
+        trigger_source: SchedulerRunRecord['triggerSource'];
+        started_at: string | Date;
+        finished_at: string | Date | null;
+        status: SchedulerRunRecord['status'];
+        due_count: number;
+        claimed_count: number;
+        published_count: number;
+        paused_count: number;
+        failed_count: number;
+        skipped_count: number;
+        error_summary: string | null;
+        details: SchedulerRunDetailItem[];
+      }>(
+        `SELECT * FROM crm_instagram_scheduler_runs ORDER BY started_at DESC LIMIT $1`,
+        [Math.max(1, Math.min(100, limit))]
+      );
+      return result.rows.map((row) => ({
+        id: row.id,
+        triggerSource: row.trigger_source,
+        startedAt: toIsoStringOrNull(row.started_at) || new Date().toISOString(),
+        finishedAt: toIsoStringOrNull(row.finished_at),
+        status: row.status,
+        dueCount: Number(row.due_count || 0),
+        claimedCount: Number(row.claimed_count || 0),
+        publishedCount: Number(row.published_count || 0),
+        pausedCount: Number(row.paused_count || 0),
+        failedCount: Number(row.failed_count || 0),
+        skippedCount: Number(row.skipped_count || 0),
+        errorSummary: row.error_summary ?? null,
+        details: Array.isArray(row.details) ? row.details : [],
+      }));
+    },
+    async addSchedulerAlert(alert) {
+      await ensurePostgresPublishingTables(pool);
+      const ok = await ensureSchedulingSchema(pool);
+      if (!ok) return alert;
+      const result = await pool.query<{
+        id: string;
+        post_id: string | null;
+        listing_code: string | null;
+        severity: SchedulerAlertRecord['severity'];
+        code: string;
+        message: string;
+        created_at: string | Date;
+        acknowledged_at: string | Date | null;
+        acknowledged_by: string | null;
+      }>(
+        `
+        INSERT INTO crm_instagram_scheduler_alerts (
+          id, post_id, listing_code, severity, code, message, created_at, acknowledged_at, acknowledged_by
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz, $8::timestamptz, $9)
+        RETURNING *
+        `,
+        [
+          alert.id,
+          alert.postId,
+          alert.listingCode,
+          alert.severity,
+          alert.code,
+          alert.message,
+          alert.createdAt,
+          alert.acknowledgedAt,
+          alert.acknowledgedBy,
+        ]
+      );
+      const row = result.rows[0];
+      return {
+        id: row.id,
+        postId: row.post_id ?? null,
+        listingCode: row.listing_code ?? null,
+        severity: row.severity,
+        code: row.code,
+        message: row.message,
+        createdAt: toIsoStringOrNull(row.created_at) || alert.createdAt,
+        acknowledgedAt: toIsoStringOrNull(row.acknowledged_at),
+        acknowledgedBy: row.acknowledged_by ?? null,
+      };
+    },
+    async listSchedulerAlerts(limit = 30) {
+      await ensurePostgresPublishingTables(pool);
+      const ok = await ensureSchedulingSchema(pool);
+      if (!ok) return [];
+      const result = await pool.query<{
+        id: string;
+        post_id: string | null;
+        listing_code: string | null;
+        severity: SchedulerAlertRecord['severity'];
+        code: string;
+        message: string;
+        created_at: string | Date;
+        acknowledged_at: string | Date | null;
+        acknowledged_by: string | null;
+      }>(
+        `SELECT * FROM crm_instagram_scheduler_alerts ORDER BY created_at DESC LIMIT $1`,
+        [Math.max(1, Math.min(100, limit))]
+      );
+      return result.rows.map((row) => ({
+        id: row.id,
+        postId: row.post_id ?? null,
+        listingCode: row.listing_code ?? null,
+        severity: row.severity,
+        code: row.code,
+        message: row.message,
+        createdAt: toIsoStringOrNull(row.created_at) || new Date().toISOString(),
+        acknowledgedAt: toIsoStringOrNull(row.acknowledged_at),
+        acknowledgedBy: row.acknowledged_by ?? null,
+      }));
+    },
+    async acknowledgeSchedulerAlert(id, adminEmail) {
+      await ensurePostgresPublishingTables(pool);
+      const ok = await ensureSchedulingSchema(pool);
+      if (!ok) return null;
+      const result = await pool.query<{
+        id: string;
+        post_id: string | null;
+        listing_code: string | null;
+        severity: SchedulerAlertRecord['severity'];
+        code: string;
+        message: string;
+        created_at: string | Date;
+        acknowledged_at: string | Date | null;
+        acknowledged_by: string | null;
+      }>(
+        `
+        UPDATE crm_instagram_scheduler_alerts
+        SET acknowledged_at = NOW(), acknowledged_by = $2
+        WHERE id = $1
+        RETURNING *
+        `,
+        [id, adminEmail]
+      );
+      const row = result.rows[0];
+      if (!row) return null;
+      return {
+        id: row.id,
+        postId: row.post_id ?? null,
+        listingCode: row.listing_code ?? null,
+        severity: row.severity,
+        code: row.code,
+        message: row.message,
+        createdAt: toIsoStringOrNull(row.created_at) || new Date().toISOString(),
+        acknowledgedAt: toIsoStringOrNull(row.acknowledged_at),
+        acknowledgedBy: row.acknowledged_by ?? null,
+      };
+    },
+    async pruneSchedulerLogs(retentionDays = 90) {
+      await ensurePostgresPublishingTables(pool);
+      const ok = await ensureSchedulingSchema(pool);
+      if (!ok) return { runsDeleted: 0, alertsDeleted: 0 };
+      const safeDays = Math.max(7, Math.min(365, Math.floor(retentionDays)));
+      const runsRes = await pool.query(
+        `DELETE FROM crm_instagram_scheduler_runs WHERE started_at < NOW() - ($1::int * INTERVAL '1 day')`,
+        [safeDays]
+      );
+      const alertsRes = await pool.query(
+        `DELETE FROM crm_instagram_scheduler_alerts WHERE created_at < NOW() - ($1::int * INTERVAL '1 day')`,
+        [safeDays]
+      );
+      return {
+        runsDeleted: runsRes.rowCount ?? 0,
+        alertsDeleted: alertsRes.rowCount ?? 0,
+      };
     },
   };
 }

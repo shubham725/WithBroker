@@ -1270,6 +1270,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 properties={properties}
                 roommates={adminRoommates}
                 adminEmail={adminEmail}
+                crmLeads={crmData.leads}
+                crmDeals={crmData.deals}
                 onNotify={showToast}
               />
             )}

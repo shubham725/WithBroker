@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  BarChart3,
   Bookmark,
   Building2,
   CalendarClock,
@@ -16,6 +17,7 @@ import {
   Edit3,
   ExternalLink,
   FileText,
+  Film,
   GripVertical,
   Hash,
   Heart,
@@ -41,6 +43,7 @@ import {
 } from 'lucide-react';
 import { WITHBROKER_LOGO_URL } from '../../data/properties';
 import { auth } from '../../lib/firebase';
+import type { CrmDeal, CrmLead } from '../../types/crm';
 import type { AdminPropertyRecord } from '../../types/property';
 import type { RoommateListingRecord } from '../../types/roommate';
 import {
@@ -104,11 +107,22 @@ import {
 } from '../../utils/instagramPosterSpec';
 import { formatINR } from '../../utils/propertyLogic';
 import { SafeImage } from '../SafeImage';
+const CrmInstagramReelsStudio = React.lazy(() =>
+  import('./CrmInstagramReelsStudio').then((m) => ({ default: m.CrmInstagramReelsStudio }))
+);
+const CrmInstagramCalendar = React.lazy(() =>
+  import('./CrmInstagramCalendar').then((m) => ({ default: m.CrmInstagramCalendar }))
+);
+const CrmInstagramAnalytics = React.lazy(() =>
+  import('./CrmInstagramAnalytics').then((m) => ({ default: m.CrmInstagramAnalytics }))
+);
 
 interface CrmInstagramMarketingProps {
   properties: AdminPropertyRecord[];
   roommates: RoommateListingRecord[];
   adminEmail: string;
+  crmLeads?: CrmLead[];
+  crmDeals?: CrmDeal[];
   onNotify?: (message: string) => void;
   getIdToken?: () => Promise<string | null>;
 }
@@ -229,6 +243,8 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
   properties,
   roommates,
   adminEmail,
+  crmLeads,
+  crmDeals,
   onNotify,
   getIdToken,
 }) => {
@@ -283,6 +299,8 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
 
   // Publishing mode & Carousel Builder state
   const [postType, setPostType] = useState<InstagramPostType>('single');
+  const [studioMode, setStudioMode] = useState<'single' | 'carousel' | 'reel' | 'calendar' | 'analytics'>('single');
+  const [pendingReelDraft, setPendingReelDraft] = useState<InstagramPostRecord | null>(null);
   const [carouselSlides, setCarouselSlides] = useState<CarouselSlideItem[]>([]);
   const [includeContactSlide, setIncludeContactSlide] = useState<boolean>(true);
   const [activeSlideIndex, setActiveSlideIndex] = useState<number>(0);
@@ -724,6 +742,7 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
   );
 
   const handleSwitchPostType = (nextType: InstagramPostType) => {
+    setStudioMode(nextType);
     setPostType(nextType);
     setFormError(null);
     if (nextType === 'carousel' && selectedListing && carouselSlides.length === 0) {
@@ -1301,9 +1320,16 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
   };
 
   const handleLoadPostIntoComposer = (post: InstagramPostRecord) => {
+    if (post.postType === 'reel') {
+      setPendingReelDraft(post);
+      setStudioMode('reel');
+      composerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
     const restored = resolveRestoredPosterDesign(post);
     const restoredType: InstagramPostType = post.postType === 'carousel' ? 'carousel' : 'single';
     setEditingPostId(post.id);
+    setStudioMode(restoredType);
     setPostType(restoredType);
 
     const matching = eligibleListings.find(
@@ -1978,16 +2004,16 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
           <div
             role="tablist"
             aria-label="Instagram publishing mode"
-            className="inline-flex items-center gap-1 rounded-xl bg-[#F4EEFE] p-1 self-start"
+            className="inline-flex flex-wrap items-center gap-1 rounded-xl bg-[#F4EEFE] p-1 self-start"
           >
             <button
               type="button"
               role="tab"
               data-testid="ig-mode-single"
-              aria-selected={postType === 'single'}
+              aria-selected={studioMode === 'single'}
               onClick={() => handleSwitchPostType('single')}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                postType === 'single'
+                studioMode === 'single'
                   ? 'bg-white text-[#6B1CD4] shadow-2xs'
                   : 'text-[#645E78] hover:text-[#18122B]'
               }`}
@@ -1999,10 +2025,10 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
               type="button"
               role="tab"
               data-testid="ig-mode-carousel"
-              aria-selected={postType === 'carousel'}
+              aria-selected={studioMode === 'carousel'}
               onClick={() => handleSwitchPostType('carousel')}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                postType === 'carousel'
+                studioMode === 'carousel'
                   ? 'bg-white text-[#6B1CD4] shadow-2xs'
                   : 'text-[#645E78] hover:text-[#18122B]'
               }`}
@@ -2010,14 +2036,146 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
               <Layers className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Carousel Post</span>
             </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="ig-mode-reel"
+              aria-selected={studioMode === 'reel'}
+              onClick={() => {
+                setStudioMode('reel');
+                setFormError(null);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                studioMode === 'reel'
+                  ? 'bg-white text-[#6B1CD4] shadow-2xs'
+                  : 'text-[#645E78] hover:text-[#18122B]'
+              }`}
+            >
+              <Film className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Reels</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="ig-mode-calendar"
+              aria-selected={studioMode === 'calendar'}
+              onClick={() => {
+                setStudioMode('calendar');
+                setFormError(null);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                studioMode === 'calendar'
+                  ? 'bg-white text-[#6B1CD4] shadow-2xs'
+                  : 'text-[#645E78] hover:text-[#18122B]'
+              }`}
+            >
+              <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Calendar</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="ig-mode-analytics"
+              aria-selected={studioMode === 'analytics'}
+              onClick={() => {
+                setStudioMode('analytics');
+                setFormError(null);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                studioMode === 'analytics'
+                  ? 'bg-white text-[#6B1CD4] shadow-2xs'
+                  : 'text-[#645E78] hover:text-[#18122B]'
+              }`}
+            >
+              <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Analytics</span>
+            </button>
           </div>
           <p className="text-[11px] text-[#645E78]">
-            {postType === 'carousel'
-              ? `Multi-photo organic carousel (${MIN_CAROUSEL_SLIDES}–${MAX_CAROUSEL_SLIDES} slides) · Original property photos, no AI edits`
-              : 'Single organic feed poster (1080×1350 or 1080×1080 JPEG)'}
+            {studioMode === 'analytics'
+              ? 'Real Meta Graph API v22.0 insights, campaign UTM builder & deduplicated CRM lead funnel'
+              : studioMode === 'calendar'
+                ? 'Content calendar (IST), scheduler health dashboard & weekly draft plans · Live automation off by default'
+                : studioMode === 'reel'
+                  ? 'Automatic vertical 9:16 property Reel (1080×1920, 30 FPS, MP4) · Free local rendering'
+                  : studioMode === 'carousel'
+                    ? `Multi-photo organic carousel (${MIN_CAROUSEL_SLIDES}–${MAX_CAROUSEL_SLIDES} slides) · Original property photos, no AI edits`
+                    : 'Single organic feed poster (1080×1350 or 1080×1080 JPEG)'}
           </p>
         </div>
 
+        {studioMode === 'analytics' ? (
+          <React.Suspense
+            fallback={
+              <div className="flex items-center justify-center rounded-2xl border border-[#ECE8F6] bg-white p-10 text-sm text-[#645E78]">
+                <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#6D28D9]" />
+                Loading Analytics dashboard…
+              </div>
+            }
+          >
+            <CrmInstagramAnalytics
+              resolveAdminToken={resolveAdminToken}
+              eligibleListings={eligibleListings}
+              crmLeads={crmLeads}
+              crmDeals={crmDeals}
+              onNotify={onNotify}
+            />
+          </React.Suspense>
+        ) : studioMode === 'calendar' ? (
+          <React.Suspense
+            fallback={
+              <div className="flex items-center justify-center rounded-2xl border border-[#ECE8F6] bg-white p-10 text-sm text-[#645E78]">
+                <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#6D28D9]" />
+                Loading Content Calendar…
+              </div>
+            }
+          >
+            <CrmInstagramCalendar
+              posts={posts}
+              eligibleListings={eligibleListings}
+              resolveAdminToken={resolveAdminToken}
+              onPostsChanged={() => void fetchInstagramPosts()}
+              onEditPost={(post) => {
+                handleLoadPostIntoComposer(post);
+              }}
+              onCreateDraftFromPlan={(suggestion) => {
+                const found = eligibleListings.find(
+                  (l) => l.code.toUpperCase() === suggestion.listingCode.toUpperCase()
+                );
+                if (found) {
+                  setSelectedListingId(found.id);
+                  setStudioMode(suggestion.recommendedPostType);
+                  setPostType(suggestion.recommendedPostType);
+                  onNotify?.(
+                    `Loaded ${suggestion.listingCode} as a draft in ${suggestion.recommendedPostType} studio.`
+                  );
+                } else {
+                  onNotify?.(`Could not find ${suggestion.listingCode} in current active listings.`);
+                }
+              }}
+              onNotify={onNotify}
+            />
+          </React.Suspense>
+        ) : studioMode === 'reel' ? (
+          <React.Suspense
+            fallback={
+              <div className="flex items-center justify-center rounded-2xl border border-[#ECE8F6] bg-white p-10 text-sm text-[#645E78]">
+                <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#6D28D9]" />
+                Loading Reels Studio…
+              </div>
+            }
+          >
+            <CrmInstagramReelsStudio
+              eligibleListings={eligibleListings}
+              connection={connection}
+              resolveAdminToken={resolveAdminToken}
+              initialDraft={pendingReelDraft}
+              onDraftConsumed={() => setPendingReelDraft(null)}
+              onPostsChanged={() => void fetchInstagramPosts()}
+              onNotify={onNotify}
+            />
+          </React.Suspense>
+        ) : (
         <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
         {/* Left Column: Listing Picker & Editors */}
         <div className="space-y-5 xl:col-span-7">
@@ -3237,6 +3395,7 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
           </div>
         </div>
         </div>
+        )}
       </section>
 
       {/* 4. Persistent Publishing History: Published, Drafts, Failed, In Progress & Legacy Scheduled */}
@@ -3391,6 +3550,14 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
                               post.carouselConfig?.slides?.length ||
                               0}
                             )
+                          </span>
+                        </span>
+                      )}
+                      {post.postType === 'reel' && (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
+                          <Film className="h-2.5 w-2.5" aria-hidden="true" />
+                          <span>
+                            Reel ({post.reelConfig?.durationSec || 15}s)
                           </span>
                         </span>
                       )}

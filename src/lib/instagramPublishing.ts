@@ -26,6 +26,11 @@ import {
   sanitizeCarouselConfig,
   type CarouselConfig,
 } from '../utils/instagramCarousel.ts';
+import {
+  sanitizeReelConfig,
+  validatePublicReelVideoUrl,
+  type ReelConfig,
+} from '../utils/instagramReels.ts';
 
 export const PRODUCTION_PUBLIC_MEDIA_ORIGIN = 'https://www.withbrokers.in';
 export const MAX_POSTER_JPEG_BYTES = 2_621_440; // 2.5 MB (well under Meta 8 MB & Vercel 4.5 MB limits)
@@ -1613,3 +1618,543 @@ export async function executeOneClickInstagramCarouselPublish(
     throw new InstagramPublishError(code, 500, safeMsg, { retrySafe });
   }
 }
+
+/* ============================================================================
+ * Official Meta Graph API — Organic Instagram REELS Publishing
+ * Uses validated public HTTPS video_url (zero video blobs stored in Neon/Vercel)
+ * Supports non-blocking 3-phase flow (start -> status -> finalize) for Vercel 60s limit
+ * ============================================================================ */
+
+export interface CreateReelContainerParams {
+  igUserId: string;
+  videoUrl: string;
+  caption: string;
+  coverUrl?: string | null;
+  shareToFeed?: boolean;
+  accessToken: string;
+  graphVersion: string;
+  fetchImpl?: FetchLike;
+}
+
+export async function createInstagramReelContainer(
+  params: CreateReelContainerParams
+): Promise<{ containerId: string }> {
+  const urlCheck = validatePublicReelVideoUrl(params.videoUrl);
+  if (!urlCheck.valid || !urlCheck.url) {
+    throw new InstagramPublishError(
+      'INVALID_REEL_VIDEO_URL',
+      400,
+      urlCheck.reason || 'A public HTTPS MP4 video URL is required for Instagram Reels.',
+      { retrySafe: true }
+    );
+  }
+
+  const version = sanitizeGraphVersion(params.graphVersion);
+  const endpoint = `https://graph.facebook.com/${version}/${encodeURIComponent(params.igUserId)}/media`;
+  const form = new URLSearchParams({
+    media_type: 'REELS',
+    video_url: urlCheck.url,
+    caption: params.caption,
+    share_to_feed: params.shareToFeed === false ? 'false' : 'true',
+    access_token: params.accessToken,
+  });
+
+  if (params.coverUrl) {
+    const coverCheck = validatePublicReelVideoUrl(params.coverUrl);
+    if (coverCheck.valid && coverCheck.url) {
+      form.set('cover_url', coverCheck.url);
+    }
+  }
+
+  const fetcher = params.fetchImpl ?? fetch;
+  const { status, data } = await fetchJsonWithTimeout(fetcher, endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form.toString(),
+  });
+  const parsed = data as { id?: string; error?: { message?: string; code?: number } } | null;
+
+  if (status < 200 || status >= 300 || !parsed?.id) {
+    const safeMsg = sanitizeMetaError(
+      parsed?.error?.message || `Meta rejected REELS container creation (HTTP ${status}).`,
+      [params.accessToken]
+    );
+    throw new InstagramPublishError('REEL_CONTAINER_FAILED', status >= 400 ? status : 400, safeMsg, {
+      retrySafe: true,
+    });
+  }
+
+  return { containerId: String(parsed.id) };
+}
+
+export async function checkInstagramReelContainerStatus(params: {
+  containerId: string;
+  accessToken: string;
+  graphVersion: string;
+  fetchImpl?: FetchLike;
+}): Promise<{ statusCode: string; statusMessage: string }> {
+  const version = sanitizeGraphVersion(params.graphVersion);
+  const endpoint = `https://graph.facebook.com/${version}/${encodeURIComponent(
+    params.containerId
+  )}?fields=status_code,status&access_token=${encodeURIComponent(params.accessToken)}`;
+  const fetcher = params.fetchImpl ?? fetch;
+  const { status, data } = await fetchJsonWithTimeout(fetcher, endpoint, { method: 'GET' });
+  const parsed = data as { status_code?: string; status?: string; error?: { message?: string } } | null;
+
+  if (status < 200 || status >= 300) {
+    const safeMsg = sanitizeMetaError(
+      parsed?.error?.message || `Failed to inspect Reel container status (HTTP ${status}).`,
+      [params.accessToken]
+    );
+    throw new InstagramPublishError('REEL_STATUS_CHECK_FAILED', 502, safeMsg, { retrySafe: true });
+  }
+
+  const statusCode = String(parsed?.status_code || 'IN_PROGRESS').toUpperCase();
+  const statusMessage = sanitizeMetaError(parsed?.status || statusCode, [params.accessToken]);
+  return { statusCode, statusMessage };
+}
+
+export interface StartReelPublishInput {
+  postId?: string;
+  idempotencyKey: string;
+  listingKind: 'property' | 'roommate';
+  listingCode: string;
+  listingTitle: string;
+  locality: string;
+  monthlyRent: number;
+  deposit: number | null;
+  propertyType: string;
+  videoUrl: string;
+  coverUrl?: string | null;
+  reelConfig?: ReelConfig | null;
+  sourceImageUrl?: string;
+  caption: string;
+  hashtags: string[];
+  expectedAccountHandle?: string | null;
+  allowDuplicateListing?: boolean;
+  adminEmail: string;
+  storage: InstagramStorageAdapter;
+  config?: MetaInstagramRuntimeConfig;
+  fetchImpl?: FetchLike;
+  env?: Record<string, string | undefined>;
+}
+
+export async function startInstagramReelPublish(input: StartReelPublishInput): Promise<{
+  post: StoredInstagramPost;
+  containerId: string;
+  statusCode: string;
+  quota: { usage: number; total: number } | null;
+}> {
+  const env = input.env ?? process.env;
+  const cfg = input.config ?? getMetaInstagramConfig(env);
+  const fetchImpl = input.fetchImpl ?? fetch;
+
+  const videoCheck = validatePublicReelVideoUrl(input.videoUrl);
+  if (!videoCheck.valid || !videoCheck.url) {
+    throw new InstagramPublishError(
+      'INVALID_REEL_VIDEO_URL',
+      400,
+      videoCheck.reason || 'Provide a valid public HTTPS MP4 URL for Meta Reels.',
+      { retrySafe: true }
+    );
+  }
+  const safeHostCheck = new URL(videoCheck.url).hostname;
+  if (net.isIP(safeHostCheck) !== 0 && isPrivateOrReservedIp(safeHostCheck)) {
+    throw new InstagramPublishError(
+      'INVALID_REEL_VIDEO_URL',
+      400,
+      'Video URL must resolve to a public IP address.',
+      { retrySafe: true }
+    );
+  }
+  if (!input.fetchImpl) {
+    const addrs = await dns.lookup(safeHostCheck, { all: true }).catch(() => []);
+    if (addrs.some((a) => isPrivateOrReservedIp(a.address))) {
+      throw new InstagramPublishError(
+        'INVALID_REEL_VIDEO_URL',
+        400,
+        'Video URL hostname resolves to a private/reserved network address.',
+        { retrySafe: true }
+      );
+    }
+  }
+
+  const cleanCaption = input.caption.trim();
+  const fullCaption = buildCombinedInstagramCaption(cleanCaption, input.hashtags);
+  if (fullCaption.length > MAX_CAPTION_CHARS) {
+    throw new InstagramPublishError(
+      'CAPTION_TOO_LONG',
+      400,
+      `Caption exceeds Instagram's ${MAX_CAPTION_CHARS}-character limit.`,
+      { retrySafe: true }
+    );
+  }
+
+  const connection = await input.storage.getConnection();
+  if (!connection || connection.connectionStatus !== 'Connected') {
+    throw new InstagramPublishError(
+      'INSTAGRAM_NOT_CONNECTED',
+      400,
+      'Connect the @with_brokers Instagram account before publishing a Reel.',
+      { retrySafe: true }
+    );
+  }
+
+  const allowedUser = (env.INSTAGRAM_ALLOWED_USERNAME || '').trim().replace(/^@/, '').toLowerCase();
+  const actualUser = connection.username.replace(/^@/, '').toLowerCase();
+  if (allowedUser && actualUser !== allowedUser) {
+    throw new InstagramPublishError(
+      'ACCOUNT_NOT_ALLOWED',
+      403,
+      `Connected account @${actualUser} is not allowed to publish (expected @${allowedUser}).`,
+      { retrySafe: true }
+    );
+  }
+
+  if (input.expectedAccountHandle) {
+    const expected = input.expectedAccountHandle.replace(/^@/, '').toLowerCase();
+    if (expected && actualUser !== expected) {
+      throw new InstagramPublishError(
+        'ACCOUNT_MISMATCH',
+        409,
+        `Connected account changed to @${actualUser}. Refresh status and confirm before publishing.`,
+        { retrySafe: true }
+      );
+    }
+  }
+
+  const accessToken = decryptSecretToken(connection.encryptedAccessToken, env);
+  const livePermissions = await inspectGrantedPermissions({
+    accessToken,
+    graphVersion: cfg.graphVersion,
+    fetchImpl,
+  });
+  if (
+    !livePermissions.granted.includes('instagram_basic') &&
+    !livePermissions.granted.includes('instagram_business_basic')
+  ) {
+    throw new InstagramPublishError(
+      'MISSING_BASIC_PERMISSION',
+      403,
+      'Required Instagram account permission (instagram_business_basic or instagram_basic) was not granted. Please approve permissions in Meta Login and try again.',
+      { retrySafe: true }
+    );
+  }
+  if (!hasInstagramPublishPermission(livePermissions.granted)) {
+    throw new InstagramPublishError(
+      'MISSING_PUBLISH_PERMISSION',
+      403,
+      'Missing instagram_content_publish permission. Reconnect Instagram after granting publishing access.',
+      { retrySafe: true }
+    );
+  }
+
+  const quota = await checkInstagramPublishingQuota({
+    igUserId: connection.instagramAccountId,
+    accessToken,
+    graphVersion: cfg.graphVersion,
+    fetchImpl,
+  });
+  if (quota && quota.total > 0 && quota.usage >= quota.total) {
+    throw new InstagramPublishError(
+      'QUOTA_EXCEEDED',
+      429,
+      `Instagram 24-hour publishing limit reached (${quota.usage}/${quota.total}). Try again later.`,
+      { retrySafe: true }
+    );
+  }
+
+  const postId = input.postId?.trim() || `ig-reel-${crypto.randomUUID()}`;
+  const nowIso = new Date().toISOString();
+  const baseReelConfig = sanitizeReelConfig({
+    ...(input.reelConfig || {}),
+    publicVideoUrl: videoCheck.url,
+    coverUrl: input.coverUrl ?? input.reelConfig?.coverUrl ?? null,
+  });
+
+  const claimDraft: StoredInstagramPost = {
+    id: postId,
+    idempotencyKey: input.idempotencyKey,
+    listingKind: input.listingKind,
+    listingCode: input.listingCode,
+    listingTitle: input.listingTitle,
+    locality: input.locality,
+    monthlyRent: input.monthlyRent,
+    deposit: input.deposit,
+    propertyType: input.propertyType,
+    posterId: null,
+    posterUrl: videoCheck.url,
+    posterTheme: 'purple',
+    posterAspect: '4:5',
+    posterHeadline: baseReelConfig?.openingHook || input.listingTitle,
+    posterSubheadline: input.locality,
+    posterBadgeText: 'REEL',
+    posterDesign: null,
+    postType: 'reel',
+    carouselConfig: null,
+    reelConfig: baseReelConfig,
+    sourceImageUrl: input.sourceImageUrl || '',
+    caption: cleanCaption,
+    hashtags: input.hashtags,
+    fullCaption,
+    status: 'publishing',
+    instagramAccountId: connection.instagramAccountId,
+    instagramUsername: `@${actualUser}`,
+    igContainerId: null,
+    igMediaId: null,
+    permalink: null,
+    failureCode: null,
+    failureReason: null,
+    retrySafe: false,
+    scheduledFor: null,
+    publishedAt: null,
+    createdBy: input.adminEmail,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  const claim = await input.storage.claimPostForPublishing({
+    post: claimDraft,
+    allowDuplicateListing: input.allowDuplicateListing,
+  });
+  if (claim.claimed === false) {
+    throw new InstagramPublishError(
+      claim.reason.toUpperCase(),
+      409,
+      `Cannot publish Reel (${claim.reason.replace(/_/g, ' ')}).`,
+      { retrySafe: false, details: { existingPost: claim.existing } }
+    );
+  }
+
+  try {
+    const created = await createInstagramReelContainer({
+      igUserId: connection.instagramAccountId,
+      videoUrl: videoCheck.url,
+      caption: fullCaption,
+      coverUrl: baseReelConfig?.coverUrl ?? null,
+      shareToFeed: true,
+      accessToken,
+      graphVersion: cfg.graphVersion,
+      fetchImpl,
+    });
+
+    const updated =
+      (await input.storage.updatePost(postId, {
+        igContainerId: created.containerId,
+        reelConfig: baseReelConfig,
+      })) || claim.record;
+
+    return {
+      post: updated,
+      containerId: created.containerId,
+      statusCode: 'IN_PROGRESS',
+      quota: quota ? { usage: quota.usage, total: quota.total } : null,
+    };
+  } catch (err) {
+    const safeMsg = sanitizeMetaError(err, [accessToken, cfg.appSecret]);
+    const code = err instanceof InstagramPublishError ? err.code : 'REEL_CONTAINER_FAILED';
+    await input.storage.updatePost(postId, {
+      status: 'failed',
+      failureCode: code,
+      failureReason: safeMsg,
+      retrySafe: true,
+    });
+    if (err instanceof InstagramPublishError) throw err;
+    throw new InstagramPublishError(code, 502, safeMsg, { retrySafe: true });
+  }
+}
+
+export async function finalizeInstagramReelPublish(params: {
+  postId: string;
+  containerId: string;
+  storage: InstagramStorageAdapter;
+  config?: MetaInstagramRuntimeConfig;
+  fetchImpl?: FetchLike;
+  env?: Record<string, string | undefined>;
+}): Promise<{
+  post: StoredInstagramPost;
+  mediaId: string;
+  containerId: string;
+  permalink: string | null;
+}> {
+  const env = params.env ?? process.env;
+  const cfg = params.config ?? getMetaInstagramConfig(env);
+  const fetchImpl = params.fetchImpl ?? fetch;
+
+  const existing = await params.storage.getPost(params.postId);
+  if (!existing) {
+    throw new InstagramPublishError('POST_NOT_FOUND', 404, 'Reel draft/publishing record not found.', {
+      retrySafe: false,
+    });
+  }
+  if (existing.status === 'published' && existing.igMediaId) {
+    return {
+      post: existing,
+      mediaId: existing.igMediaId,
+      containerId: existing.igContainerId || params.containerId,
+      permalink: existing.permalink,
+    };
+  }
+
+  const connection = await params.storage.getConnection();
+  if (!connection || connection.connectionStatus !== 'Connected') {
+    throw new InstagramPublishError('INSTAGRAM_NOT_CONNECTED', 400, 'Instagram account is disconnected.', {
+      retrySafe: false,
+    });
+  }
+
+  const accessToken = decryptSecretToken(connection.encryptedAccessToken, env);
+
+  // Confirm Meta container is FINISHED before calling media_publish
+  const statusInfo = await checkInstagramReelContainerStatus({
+    containerId: params.containerId,
+    accessToken,
+    graphVersion: cfg.graphVersion,
+    fetchImpl,
+  });
+  if (statusInfo.statusCode === 'ERROR' || statusInfo.statusCode === 'EXPIRED') {
+    await params.storage.updatePost(existing.id, {
+      status: 'failed',
+      failureCode: `REEL_CONTAINER_${statusInfo.statusCode}`,
+      failureReason: `Meta video processing failed: ${statusInfo.statusMessage}`,
+      retrySafe: true,
+    });
+    throw new InstagramPublishError(
+      `REEL_CONTAINER_${statusInfo.statusCode}`,
+      400,
+      `Meta video processing failed: ${statusInfo.statusMessage}`,
+      { retrySafe: true }
+    );
+  }
+  if (statusInfo.statusCode !== 'FINISHED') {
+    throw new InstagramPublishError(
+      'REEL_NOT_READY',
+      409,
+      `Meta is still processing the Reel (${statusInfo.statusCode}). Please check again shortly.`,
+      { retrySafe: true, details: { statusCode: statusInfo.statusCode } }
+    );
+  }
+
+  try {
+    const published = await publishInstagramMediaContainer({
+      igUserId: connection.instagramAccountId,
+      containerId: params.containerId,
+      accessToken,
+      graphVersion: cfg.graphVersion,
+      fetchImpl,
+    });
+
+    const publishedAt = new Date().toISOString();
+    let finalRecord =
+      (await params.storage.updatePost(existing.id, {
+        status: 'published',
+        igContainerId: params.containerId,
+        igMediaId: published.mediaId,
+        publishedAt,
+        failureCode: null,
+        failureReason: null,
+        retrySafe: false,
+      })) || existing;
+
+    const permalinkInfo = await fetchInstagramMediaPermalink({
+      mediaId: published.mediaId,
+      accessToken,
+      graphVersion: cfg.graphVersion,
+      fetchImpl,
+    });
+    if (permalinkInfo.permalink) {
+      finalRecord =
+        (await params.storage.updatePost(existing.id, {
+          permalink: permalinkInfo.permalink,
+        })) || finalRecord;
+    }
+
+    await params.storage
+      .saveConnection({
+        ...connection,
+        mediaCount:
+          typeof connection.mediaCount === 'number'
+            ? connection.mediaCount + 1
+            : connection.mediaCount,
+        lastVerifiedAt: publishedAt,
+        updatedAt: publishedAt,
+      })
+      .catch(() => undefined);
+
+    return {
+      post: finalRecord,
+      mediaId: published.mediaId,
+      containerId: params.containerId,
+      permalink: permalinkInfo.permalink,
+    };
+  } catch (err) {
+    const safeMsg = sanitizeMetaError(err, [accessToken, cfg.appSecret]);
+    await params.storage.updatePost(existing.id, {
+      status: 'failed',
+      igContainerId: params.containerId,
+      failureCode: 'REEL_PUBLISH_OUTCOME_UNCERTAIN',
+      failureReason: safeMsg,
+      retrySafe: false,
+    });
+    if (err instanceof InstagramPublishError) throw err;
+    throw new InstagramPublishError('REEL_PUBLISH_OUTCOME_UNCERTAIN', 502, safeMsg, {
+      retrySafe: false,
+    });
+  }
+}
+
+export async function executeOneClickInstagramReelPublish(
+  input: StartReelPublishInput & { maxContainerPolls?: number; containerPollDelayMs?: number }
+): Promise<{
+  post: StoredInstagramPost;
+  mediaId: string;
+  containerId: string;
+  permalink: string | null;
+  quota: { usage: number; total: number } | null;
+}> {
+  const started = await startInstagramReelPublish(input);
+  const env = input.env ?? process.env;
+  const cfg = input.config ?? getMetaInstagramConfig(env);
+  const connection = await input.storage.getConnection();
+  if (!connection) {
+    throw new InstagramPublishError('INSTAGRAM_NOT_CONNECTED', 400, 'Instagram account not connected.', {
+      retrySafe: false,
+    });
+  }
+  const accessToken = decryptSecretToken(connection.encryptedAccessToken, env);
+  try {
+    await waitForInstagramContainerReady({
+      containerId: started.containerId,
+      accessToken,
+      graphVersion: cfg.graphVersion,
+      fetchImpl: input.fetchImpl ?? fetch,
+      maxAttempts: input.maxContainerPolls ?? DEFAULT_MAX_CONTAINER_POLLS,
+      pollDelayMs: input.containerPollDelayMs ?? DEFAULT_CONTAINER_POLL_DELAY_MS,
+    });
+  } catch (err) {
+    const safeMsg = sanitizeMetaError(err, [accessToken, cfg.appSecret]);
+    await input.storage.updatePost(started.post.id, {
+      status: 'failed',
+      igContainerId: started.containerId,
+      failureCode: err instanceof InstagramPublishError ? err.code : 'REEL_PROCESSING_FAILED',
+      failureReason: safeMsg,
+      retrySafe: true,
+    });
+    throw err;
+  }
+
+  const finalized = await finalizeInstagramReelPublish({
+    postId: started.post.id,
+    containerId: started.containerId,
+    storage: input.storage,
+    config: cfg,
+    fetchImpl: input.fetchImpl,
+    env,
+  });
+
+  return {
+    ...finalized,
+    quota: started.quota ? { ...started.quota, usage: started.quota.usage + 1 } : null,
+  };
+}
+

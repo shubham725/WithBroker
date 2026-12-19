@@ -7,11 +7,19 @@ import {
 } from './propertyLogic';
 import { getPublicRoommateShareUrl } from './roommateLogic';
 import type { PosterDesignConfig } from './instagramPosterSpec';
-import type { CarouselConfig, InstagramPostType } from './instagramCarousel';
+import type { CarouselConfig } from './instagramCarousel';
+import type { InstagramExtendedPostType, ReelConfig } from './instagramReels';
 
 export type InstagramListingKind = 'property' | 'roommate';
 
-export type InstagramPostStatus = 'draft' | 'publishing' | 'scheduled' | 'published' | 'failed';
+export type InstagramPostStatus =
+  | 'draft'
+  | 'publishing'
+  | 'processing'
+  | 'scheduled'
+  | 'published'
+  | 'failed'
+  | 'cancelled';
 
 export type InstagramPosterTheme = 'purple' | 'midnight' | 'light';
 
@@ -56,8 +64,9 @@ export interface InstagramPostRecord {
   posterTheme: InstagramPosterTheme;
   posterAspect?: InstagramPosterAspect;
   posterDesign?: PosterDesignConfig | null;
-  postType?: InstagramPostType;
+  postType?: InstagramExtendedPostType;
   carouselConfig?: CarouselConfig | null;
+  reelConfig?: ReelConfig | null;
   posterId?: string | null;
   posterUrl?: string | null;
   igContainerId?: string | null;

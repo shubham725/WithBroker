@@ -152,6 +152,26 @@
       "destination": "/api/instagram?action=publish"
     },
     {
+      "source": "/api/instagram/reel-upload",
+      "destination": "/api/instagram?action=reel-upload"
+    },
+    {
+      "source": "/api/instagram/schedule",
+      "destination": "/api/instagram?action=schedule"
+    },
+    {
+      "source": "/api/instagram/scheduler-run",
+      "destination": "/api/instagram?action=scheduler-run"
+    },
+    {
+      "source": "/api/instagram/analytics",
+      "destination": "/api/instagram?action=analytics"
+    },
+    {
+      "source": "/api/instagram/attribution",
+      "destination": "/api/instagram?action=attribution"
+    },
+    {
       "source": "/property/:id",
       "destination": "/api/property?id=:id"
     },
