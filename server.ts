@@ -139,6 +139,7 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use('/api/admin/ai-property-chat', express.json({ limit: '12mb' }));
+  app.use('/api/instagram/poster', express.json({ limit: '4mb' }));
   app.use(
     express.json({
       limit: '2mb',
@@ -714,6 +715,21 @@ async function startServer() {
   });
   app.post('/api/instagram/disconnect', async (req, res) => {
     await handleInstagramRequest('disconnect', req, res);
+  });
+  app.get('/api/instagram/poster/:id', async (req, res) => {
+    await handleInstagramRequest('poster', req, res);
+  });
+  app.post('/api/instagram/poster', async (req, res) => {
+    await handleInstagramRequest('poster', req, res);
+  });
+  app.get('/api/instagram/source-image', async (req, res) => {
+    await handleInstagramRequest('source-image', req, res);
+  });
+  app.all('/api/instagram/posts', async (req, res) => {
+    await handleInstagramRequest('posts', req, res);
+  });
+  app.post('/api/instagram/publish', async (req, res) => {
+    await handleInstagramRequest('publish', req, res);
   });
 
   app.use('/api', (_req, res) => {

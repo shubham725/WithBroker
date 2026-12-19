@@ -72,6 +72,13 @@ export interface InstagramPublicStatusResponse {
   reason: string;
   error: string | null;
   autoPublishingEnabled: false;
+  schedulingEnabled: false;
+  publishPermissionGranted: boolean;
+  publishPermissionName: string | null;
+  canPublishNow: boolean;
+  publicMediaOrigin: string;
+  publicMediaReachable: boolean;
+  publishingDisabledReason: string | null;
 }
 
 export class InstagramOAuthError extends Error {
@@ -1033,8 +1040,14 @@ export function buildPublicInstagramStatus(options: {
   config: MetaInstagramRuntimeConfig;
   storageMode: InstagramStorageBackendMode;
   storageError?: string | null;
+  publicMediaOrigin?: string;
+  publicMediaReachable?: boolean;
+  allowedUsername?: string | null;
 }): InstagramPublicStatusResponse {
   const { connection, config, storageMode, storageError } = options;
+  const publicMediaOrigin = options.publicMediaOrigin || 'https://www.withbrokers.in';
+  const publicMediaReachable = options.publicMediaReachable ?? true;
+  const allowedUsernameClean = (options.allowedUsername || '').trim().replace(/^@/, '').toLowerCase();
   const persistentStorageConfigured = storageMode !== 'memory' && storageMode !== 'unconfigured';
   const effectiveOauthConfigured = config.oauthConfigured && storageMode !== 'unconfigured';
 
@@ -1050,8 +1063,37 @@ export function buildPublicInstagramStatus(options: {
         : connection.connectionStatus;
 
     const isConnected = effectiveStatus === 'Connected';
+    const connectedUsernameClean = (connection.username || '').trim().replace(/^@/, '').toLowerCase();
+    const accountMatchesAllowed =
+      !allowedUsernameClean || connectedUsernameClean === allowedUsernameClean;
+    const publishPermissionName =
+      UNIFIED_PUBLISH_PERMISSIONS.find((p) => (connection.grantedPermissions || []).includes(p)) ||
+      null;
+    const publishPermissionGranted = publishPermissionName !== null;
+    const publishingDisabledReason = !isConnected
+      ? 'Connect or reconnect your Instagram Business account first.'
+      : !accountMatchesAllowed
+        ? `Publishing is restricted to @${allowedUsernameClean}. Currently connected: @${connectedUsernameClean || 'unknown'}.`
+        : !publishPermissionGranted
+          ? 'Missing Meta publishing permission (instagram_content_publish or instagram_business_content_publish). Add it in Meta Developer Dashboard and click Reconnect Instagram.'
+          : storageMode === 'firestore'
+            ? 'Configure Neon PostgreSQL (DATABASE_URL) to store rendered posters and publishing history.'
+            : !publicMediaReachable
+              ? 'Meta cannot fetch poster images from localhost. Publish from https://www.withbrokers.in.'
+              : null;
+    const canPublishNow =
+      isConnected &&
+      accountMatchesAllowed &&
+      publishPermissionGranted &&
+      storageMode !== 'firestore' &&
+      publicMediaReachable;
+
     const reason = isConnected
-      ? `Connected to @${connection.username} via Meta Unified Login. Auto-publishing remains disabled until the publishing phase is enabled.`
+      ? !accountMatchesAllowed
+        ? `Connected to @${connection.username}, but publishing is restricted to @${allowedUsernameClean}.`
+        : publishPermissionGranted
+          ? `Connected to @${connection.username} with ${publishPermissionName}. One-click organic publishing is ready; scheduled/unattended publishing remains disabled.`
+          : `Connected to @${connection.username} via Meta Unified Login (read-only). Add instagram_content_publish in Meta Dashboard and reconnect to enable one-click publishing.`
       : connection.lastError ||
         (effectiveStatus === 'Expired'
           ? 'Your Instagram authorization has expired. Please reconnect your Instagram account.'
@@ -1086,6 +1128,13 @@ export function buildPublicInstagramStatus(options: {
       reason,
       error: connection.lastError,
       autoPublishingEnabled: false,
+      schedulingEnabled: false,
+      publishPermissionGranted,
+      publishPermissionName,
+      canPublishNow,
+      publicMediaOrigin,
+      publicMediaReachable,
+      publishingDisabledReason,
     };
   }
 
@@ -1133,5 +1182,12 @@ export function buildPublicInstagramStatus(options: {
     reason,
     error: storageError || null,
     autoPublishingEnabled: false,
+    schedulingEnabled: false,
+    publishPermissionGranted: false,
+    publishPermissionName: null,
+    canPublishNow: false,
+    publicMediaOrigin,
+    publicMediaReachable,
+    publishingDisabledReason: 'Connect an Instagram Business account first.',
   };
 }

@@ -41,6 +41,66 @@ export interface StoredInstagramConnection {
   lastError: string | null;
 }
 
+export type InstagramPostDbStatus = 'draft' | 'publishing' | 'published' | 'failed' | 'scheduled';
+
+export interface StoredInstagramPoster {
+  id: string;
+  listingCode: string;
+  contentType: 'image/jpeg';
+  bytes: Buffer;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  sha256: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface StoredInstagramPost {
+  id: string;
+  idempotencyKey: string;
+  listingKind: 'property' | 'roommate';
+  listingCode: string;
+  listingTitle: string;
+  locality: string;
+  monthlyRent: number;
+  deposit: number | null;
+  propertyType: string;
+  posterId: string | null;
+  posterUrl: string | null;
+  posterTheme: 'purple' | 'midnight' | 'light';
+  posterAspect: '4:5' | '1:1';
+  posterHeadline: string;
+  posterSubheadline: string;
+  posterBadgeText: string;
+  sourceImageUrl: string;
+  caption: string;
+  hashtags: string[];
+  fullCaption: string;
+  status: InstagramPostDbStatus;
+  instagramAccountId: string | null;
+  instagramUsername: string | null;
+  igContainerId: string | null;
+  igMediaId: string | null;
+  permalink: string | null;
+  failureCode: string | null;
+  failureReason: string | null;
+  retrySafe: boolean;
+  scheduledFor: string | null;
+  publishedAt: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ClaimPostPublishResult =
+  | { claimed: true; record: StoredInstagramPost }
+  | {
+      claimed: false;
+      reason: 'already_published' | 'already_publishing' | 'idempotency_conflict' | 'duplicate_listing';
+      existing: StoredInstagramPost;
+    };
+
 export interface InstagramStorageAdapter {
   readonly mode: InstagramStorageBackendMode;
   saveOAuthState(state: StoredInstagramOAuthState): Promise<void>;
@@ -48,6 +108,18 @@ export interface InstagramStorageAdapter {
   getConnection(): Promise<StoredInstagramConnection | null>;
   saveConnection(record: StoredInstagramConnection): Promise<void>;
   deleteConnection(): Promise<void>;
+  savePoster(poster: StoredInstagramPoster): Promise<void>;
+  getPoster(id: string): Promise<StoredInstagramPoster | null>;
+  listPosts(): Promise<StoredInstagramPost[]>;
+  getPost(id: string): Promise<StoredInstagramPost | null>;
+  getPostByIdempotencyKey(key: string): Promise<StoredInstagramPost | null>;
+  upsertPost(post: StoredInstagramPost): Promise<StoredInstagramPost>;
+  claimPostForPublishing(options: {
+    post: StoredInstagramPost;
+    allowDuplicateListing?: boolean;
+  }): Promise<ClaimPostPublishResult>;
+  updatePost(id: string, patch: Partial<StoredInstagramPost>): Promise<StoredInstagramPost | null>;
+  deletePost(id: string): Promise<{ deleted: boolean; reason?: 'not_found' | 'protected_status' }>;
 }
 
 export class InstagramStorageConfigError extends Error {
@@ -69,12 +141,15 @@ const MAX_MEMORY_STATES = 200;
 interface MemoryInstagramStore {
   states: Map<string, StoredInstagramOAuthState>;
   connection: StoredInstagramConnection | null;
+  posters: Map<string, StoredInstagramPoster>;
+  posts: Map<string, StoredInstagramPost>;
 }
 
 declare global {
   var _wbInstagramMemoryStore: MemoryInstagramStore | undefined;
   var _wbInstagramPgPool: Pool | undefined;
   var _wbInstagramPgSchemaReady: Promise<void> | undefined;
+  var _wbInstagramPgPublishingSchemaReady: Promise<void> | undefined;
 }
 
 export function isProductionEnvironment(
@@ -88,6 +163,8 @@ function getMemoryStore(): MemoryInstagramStore {
     globalThis._wbInstagramMemoryStore = {
       states: new Map<string, StoredInstagramOAuthState>(),
       connection: null,
+      posters: new Map<string, StoredInstagramPoster>(),
+      posts: new Map<string, StoredInstagramPost>(),
     };
   }
   return globalThis._wbInstagramMemoryStore;
@@ -97,6 +174,8 @@ export function createMemoryInstagramStorage(initial?: Partial<MemoryInstagramSt
   const store: MemoryInstagramStore = {
     states: initial?.states ?? new Map<string, StoredInstagramOAuthState>(),
     connection: initial?.connection ?? null,
+    posters: initial?.posters ?? new Map<string, StoredInstagramPoster>(),
+    posts: initial?.posts ?? new Map<string, StoredInstagramPost>(),
   };
 
   return {
@@ -137,6 +216,106 @@ export function createMemoryInstagramStorage(initial?: Partial<MemoryInstagramSt
     },
     async deleteConnection() {
       store.connection = null;
+    },
+    async savePoster(poster) {
+      store.posters.set(poster.id, { ...poster, bytes: Buffer.from(poster.bytes) });
+    },
+    async getPoster(id) {
+      const found = store.posters.get(id);
+      return found ? { ...found, bytes: Buffer.from(found.bytes) } : null;
+    },
+    async listPosts() {
+      return Array.from(store.posts.values())
+        .map((p) => ({ ...p, hashtags: [...p.hashtags] }))
+        .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+    },
+    async getPost(id) {
+      const found = store.posts.get(id);
+      return found ? { ...found, hashtags: [...found.hashtags] } : null;
+    },
+    async getPostByIdempotencyKey(key) {
+      for (const p of store.posts.values()) {
+        if (p.idempotencyKey === key) return { ...p, hashtags: [...p.hashtags] };
+      }
+      return null;
+    },
+    async upsertPost(post) {
+      const copy: StoredInstagramPost = { ...post, hashtags: [...post.hashtags] };
+      store.posts.set(copy.id, copy);
+      return { ...copy, hashtags: [...copy.hashtags] };
+    },
+    async claimPostForPublishing({ post, allowDuplicateListing = false }) {
+      const byId = store.posts.get(post.id);
+      if (byId) {
+        if (byId.status === 'published') {
+          return { claimed: false, reason: 'already_published', existing: { ...byId, hashtags: [...byId.hashtags] } };
+        }
+        if (byId.status === 'publishing') {
+          return { claimed: false, reason: 'already_publishing', existing: { ...byId, hashtags: [...byId.hashtags] } };
+        }
+      }
+      for (const existing of store.posts.values()) {
+        if (existing.id !== post.id && existing.idempotencyKey === post.idempotencyKey) {
+          return {
+            claimed: false,
+            reason:
+              existing.status === 'published'
+                ? 'already_published'
+                : existing.status === 'publishing'
+                  ? 'already_publishing'
+                  : 'idempotency_conflict',
+            existing: { ...existing, hashtags: [...existing.hashtags] },
+          };
+        }
+      }
+      if (!allowDuplicateListing) {
+        for (const existing of store.posts.values()) {
+          if (
+            existing.id !== post.id &&
+            existing.listingCode === post.listingCode &&
+            existing.listingKind === post.listingKind &&
+            (existing.status === 'published' || existing.status === 'publishing')
+          ) {
+            return {
+              claimed: false,
+              reason: existing.status === 'publishing' ? 'already_publishing' : 'duplicate_listing',
+              existing: { ...existing, hashtags: [...existing.hashtags] },
+            };
+          }
+        }
+      }
+      const claimedRecord: StoredInstagramPost = {
+        ...post,
+        hashtags: [...post.hashtags],
+        status: 'publishing',
+        failureCode: null,
+        failureReason: null,
+        retrySafe: false,
+        updatedAt: new Date().toISOString(),
+      };
+      store.posts.set(claimedRecord.id, claimedRecord);
+      return { claimed: true, record: { ...claimedRecord, hashtags: [...claimedRecord.hashtags] } };
+    },
+    async updatePost(id, patch) {
+      const existing = store.posts.get(id);
+      if (!existing) return null;
+      const updated: StoredInstagramPost = {
+        ...existing,
+        ...patch,
+        hashtags: patch.hashtags ? [...patch.hashtags] : [...existing.hashtags],
+        updatedAt: new Date().toISOString(),
+      };
+      store.posts.set(id, updated);
+      return { ...updated, hashtags: [...updated.hashtags] };
+    },
+    async deletePost(id) {
+      const existing = store.posts.get(id);
+      if (!existing) return { deleted: false, reason: 'not_found' };
+      if (existing.status === 'published' || existing.status === 'publishing') {
+        return { deleted: false, reason: 'protected_status' };
+      }
+      store.posts.delete(id);
+      return { deleted: true };
     },
   };
 }
@@ -252,6 +431,39 @@ function createFirestoreInstagramStorage(db: Firestore): InstagramStorageAdapter
         .doc(FIRESTORE_CONNECTION_DOC_ID)
         .delete();
     },
+    async savePoster() {
+      throw new InstagramStorageConfigError(
+        'Instagram poster storage requires Neon PostgreSQL (DATABASE_URL).'
+      );
+    },
+    async getPoster() {
+      return null;
+    },
+    async listPosts() {
+      return [];
+    },
+    async getPost() {
+      return null;
+    },
+    async getPostByIdempotencyKey() {
+      return null;
+    },
+    async upsertPost() {
+      throw new InstagramStorageConfigError(
+        'Instagram publishing history requires Neon PostgreSQL (DATABASE_URL).'
+      );
+    },
+    async claimPostForPublishing() {
+      throw new InstagramStorageConfigError(
+        'Instagram publishing requires Neon PostgreSQL (DATABASE_URL).'
+      );
+    },
+    async updatePost() {
+      return null;
+    },
+    async deletePost() {
+      return { deleted: false, reason: 'not_found' };
+    },
   };
 }
 
@@ -327,6 +539,173 @@ async function ensurePostgresInstagramTables(pool: Pool): Promise<void> {
   }
   return globalThis._wbInstagramPgSchemaReady;
 }
+
+async function ensurePostgresPublishingTables(pool: Pool): Promise<void> {
+  if (!globalThis._wbInstagramPgPublishingSchemaReady) {
+    globalThis._wbInstagramPgPublishingSchemaReady = (async () => {
+      try {
+        const regCheck = await pool.query<{ posters: string | null; posts: string | null }>(
+          `SELECT to_regclass('public.crm_instagram_posters') AS posters, to_regclass('public.crm_instagram_posts') AS posts`
+        );
+        if (regCheck.rows[0]?.posters && regCheck.rows[0]?.posts) {
+          return;
+        }
+        await pool.query(`
+          CREATE TABLE IF NOT EXISTS crm_instagram_posters (
+            id TEXT PRIMARY KEY,
+            listing_code TEXT NOT NULL,
+            content_type TEXT NOT NULL CHECK (content_type = 'image/jpeg'),
+            bytes BYTEA NOT NULL,
+            width INTEGER NOT NULL CHECK (width = 1080),
+            height INTEGER NOT NULL CHECK (height IN (1080, 1350)),
+            size_bytes INTEGER NOT NULL CHECK (size_bytes > 0 AND size_bytes <= 2621440),
+            sha256 TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          );
+        `);
+        await pool.query(`
+          CREATE TABLE IF NOT EXISTS crm_instagram_posts (
+            id TEXT PRIMARY KEY,
+            idempotency_key TEXT UNIQUE NOT NULL,
+            listing_kind TEXT NOT NULL CHECK (listing_kind IN ('property', 'roommate')),
+            listing_code TEXT NOT NULL,
+            listing_title TEXT NOT NULL,
+            locality TEXT NOT NULL DEFAULT '',
+            monthly_rent INTEGER NOT NULL DEFAULT 0,
+            deposit INTEGER NULL,
+            property_type TEXT NOT NULL DEFAULT '',
+            poster_id TEXT NULL REFERENCES crm_instagram_posters(id) ON DELETE SET NULL,
+            poster_url TEXT NULL,
+            poster_theme TEXT NOT NULL DEFAULT 'purple' CHECK (poster_theme IN ('purple', 'midnight', 'light')),
+            poster_aspect TEXT NOT NULL DEFAULT '4:5' CHECK (poster_aspect IN ('4:5', '1:1')),
+            poster_headline TEXT NOT NULL DEFAULT '',
+            poster_subheadline TEXT NOT NULL DEFAULT '',
+            poster_badge_text TEXT NOT NULL DEFAULT '',
+            source_image_url TEXT NOT NULL DEFAULT '',
+            caption TEXT NOT NULL,
+            hashtags JSONB NOT NULL DEFAULT '[]'::jsonb,
+            full_caption TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('draft', 'publishing', 'published', 'failed', 'scheduled')),
+            instagram_account_id TEXT NULL,
+            instagram_username TEXT NULL,
+            ig_container_id TEXT NULL,
+            ig_media_id TEXT NULL,
+            permalink TEXT NULL,
+            failure_code TEXT NULL,
+            failure_reason TEXT NULL,
+            retry_safe BOOLEAN NOT NULL DEFAULT FALSE,
+            scheduled_for TIMESTAMPTZ NULL,
+            published_at TIMESTAMPTZ NULL,
+            created_by TEXT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          );
+        `);
+      } catch (err) {
+        globalThis._wbInstagramPgPublishingSchemaReady = undefined;
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new InstagramStorageConfigError(
+          `PostgreSQL publishing tables are missing (${msg}). Execute migrations/003_instagram_organic_publishing.sql in Neon SQL Editor.`
+        );
+      }
+    })();
+  }
+  return globalThis._wbInstagramPgPublishingSchemaReady;
+}
+
+interface PgPostRow {
+  id: string;
+  idempotency_key: string;
+  listing_kind: 'property' | 'roommate';
+  listing_code: string;
+  listing_title: string;
+  locality: string;
+  monthly_rent: number;
+  deposit: number | null;
+  property_type: string;
+  poster_id: string | null;
+  poster_url: string | null;
+  poster_theme: 'purple' | 'midnight' | 'light';
+  poster_aspect: '4:5' | '1:1';
+  poster_headline: string;
+  poster_subheadline: string;
+  poster_badge_text: string;
+  source_image_url: string;
+  caption: string;
+  hashtags: string[];
+  full_caption: string;
+  status: InstagramPostDbStatus;
+  instagram_account_id: string | null;
+  instagram_username: string | null;
+  ig_container_id: string | null;
+  ig_media_id: string | null;
+  permalink: string | null;
+  failure_code: string | null;
+  failure_reason: string | null;
+  retry_safe: boolean;
+  scheduled_for: string | Date | null;
+  published_at: string | Date | null;
+  created_by: string;
+  created_at: string | Date;
+  updated_at: string | Date;
+}
+
+function toIsoStringOrNull(value: string | Date | null | undefined): string | null {
+  if (!value) return null;
+  if (value instanceof Date) return value.toISOString();
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? String(value) : parsed.toISOString();
+}
+
+function mapPgPostRow(row: PgPostRow): StoredInstagramPost {
+  return {
+    id: row.id,
+    idempotencyKey: row.idempotency_key,
+    listingKind: row.listing_kind,
+    listingCode: row.listing_code,
+    listingTitle: row.listing_title,
+    locality: row.locality || '',
+    monthlyRent: Number(row.monthly_rent || 0),
+    deposit: row.deposit !== null && row.deposit !== undefined ? Number(row.deposit) : null,
+    propertyType: row.property_type || '',
+    posterId: row.poster_id ?? null,
+    posterUrl: row.poster_url ?? null,
+    posterTheme: row.poster_theme || 'purple',
+    posterAspect: row.poster_aspect || '4:5',
+    posterHeadline: row.poster_headline || '',
+    posterSubheadline: row.poster_subheadline || '',
+    posterBadgeText: row.poster_badge_text || '',
+    sourceImageUrl: row.source_image_url || '',
+    caption: row.caption,
+    hashtags: Array.isArray(row.hashtags) ? row.hashtags.filter((h) => typeof h === 'string') : [],
+    fullCaption: row.full_caption,
+    status: row.status,
+    instagramAccountId: row.instagram_account_id ?? null,
+    instagramUsername: row.instagram_username ?? null,
+    igContainerId: row.ig_container_id ?? null,
+    igMediaId: row.ig_media_id ?? null,
+    permalink: row.permalink ?? null,
+    failureCode: row.failure_code ?? null,
+    failureReason: row.failure_reason ?? null,
+    retrySafe: Boolean(row.retry_safe),
+    scheduledFor: toIsoStringOrNull(row.scheduled_for),
+    publishedAt: toIsoStringOrNull(row.published_at),
+    createdBy: row.created_by,
+    createdAt: toIsoStringOrNull(row.created_at) || new Date().toISOString(),
+    updatedAt: toIsoStringOrNull(row.updated_at) || new Date().toISOString(),
+  };
+}
+
+const PG_POST_COLUMNS = `
+  id, idempotency_key, listing_kind, listing_code, listing_title, locality,
+  monthly_rent, deposit, property_type, poster_id, poster_url, poster_theme,
+  poster_aspect, poster_headline, poster_subheadline, poster_badge_text,
+  source_image_url, caption, hashtags, full_caption, status,
+  instagram_account_id, instagram_username, ig_container_id, ig_media_id,
+  permalink, failure_code, failure_reason, retry_safe, scheduled_for,
+  published_at, created_by, created_at, updated_at
+`;
 
 function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
   return {
@@ -420,6 +799,385 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
       await pool.query(`DELETE FROM crm_instagram_connections WHERE id = $1`, [
         POSTGRES_CONNECTION_KEY,
       ]);
+    },
+    async savePoster(poster) {
+      await ensurePostgresPublishingTables(pool);
+      await pool.query(
+        `
+        INSERT INTO crm_instagram_posters (
+          id, listing_code, content_type, bytes, width, height, size_bytes, sha256, created_by, created_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        ON CONFLICT (id) DO NOTHING
+        `,
+        [
+          poster.id,
+          poster.listingCode,
+          poster.contentType,
+          poster.bytes,
+          poster.width,
+          poster.height,
+          poster.sizeBytes,
+          poster.sha256,
+          poster.createdBy,
+          poster.createdAt,
+        ]
+      );
+    },
+    async getPoster(id) {
+      await ensurePostgresPublishingTables(pool);
+      const result = await pool.query<{
+        id: string;
+        listing_code: string;
+        content_type: 'image/jpeg';
+        bytes: Buffer;
+        width: number;
+        height: number;
+        size_bytes: number;
+        sha256: string;
+        created_by: string;
+        created_at: Date | string;
+      }>(
+        `
+        SELECT id, listing_code, content_type, bytes, width, height, size_bytes, sha256, created_by, created_at
+        FROM crm_instagram_posters
+        WHERE id = $1
+        LIMIT 1
+        `,
+        [id]
+      );
+      const row = result.rows[0];
+      if (!row) return null;
+      return {
+        id: row.id,
+        listingCode: row.listing_code,
+        contentType: row.content_type,
+        bytes: Buffer.isBuffer(row.bytes) ? row.bytes : Buffer.from(row.bytes),
+        width: Number(row.width),
+        height: Number(row.height),
+        sizeBytes: Number(row.size_bytes),
+        sha256: row.sha256,
+        createdBy: row.created_by,
+        createdAt: toIsoStringOrNull(row.created_at) || new Date().toISOString(),
+      };
+    },
+    async listPosts() {
+      await ensurePostgresPublishingTables(pool);
+      const result = await pool.query<PgPostRow>(
+        `SELECT ${PG_POST_COLUMNS} FROM crm_instagram_posts ORDER BY updated_at DESC LIMIT 200`
+      );
+      return result.rows.map(mapPgPostRow);
+    },
+    async getPost(id) {
+      await ensurePostgresPublishingTables(pool);
+      const result = await pool.query<PgPostRow>(
+        `SELECT ${PG_POST_COLUMNS} FROM crm_instagram_posts WHERE id = $1 LIMIT 1`,
+        [id]
+      );
+      return result.rows[0] ? mapPgPostRow(result.rows[0]) : null;
+    },
+    async getPostByIdempotencyKey(key) {
+      await ensurePostgresPublishingTables(pool);
+      const result = await pool.query<PgPostRow>(
+        `SELECT ${PG_POST_COLUMNS} FROM crm_instagram_posts WHERE idempotency_key = $1 LIMIT 1`,
+        [key]
+      );
+      return result.rows[0] ? mapPgPostRow(result.rows[0]) : null;
+    },
+    async upsertPost(post) {
+      await ensurePostgresPublishingTables(pool);
+      const result = await pool.query<PgPostRow>(
+        `
+        INSERT INTO crm_instagram_posts (
+          id, idempotency_key, listing_kind, listing_code, listing_title, locality,
+          monthly_rent, deposit, property_type, poster_id, poster_url, poster_theme,
+          poster_aspect, poster_headline, poster_subheadline, poster_badge_text,
+          source_image_url, caption, hashtags, full_caption, status,
+          instagram_account_id, instagram_username, ig_container_id, ig_media_id,
+          permalink, failure_code, failure_reason, retry_safe, scheduled_for,
+          published_at, created_by, created_at, updated_at
+        ) VALUES (
+          $1, $2, $3, $4, $5, $6,
+          $7, $8, $9, $10, $11, $12,
+          $13, $14, $15, $16,
+          $17, $18, $19::jsonb, $20, $21,
+          $22, $23, $24, $25,
+          $26, $27, $28, $29, $30,
+          $31, $32, $33, NOW()
+        )
+        ON CONFLICT (id) DO UPDATE SET
+          listing_kind = EXCLUDED.listing_kind,
+          listing_code = EXCLUDED.listing_code,
+          listing_title = EXCLUDED.listing_title,
+          locality = EXCLUDED.locality,
+          monthly_rent = EXCLUDED.monthly_rent,
+          deposit = EXCLUDED.deposit,
+          property_type = EXCLUDED.property_type,
+          poster_id = COALESCE(EXCLUDED.poster_id, crm_instagram_posts.poster_id),
+          poster_url = COALESCE(EXCLUDED.poster_url, crm_instagram_posts.poster_url),
+          poster_theme = EXCLUDED.poster_theme,
+          poster_aspect = EXCLUDED.poster_aspect,
+          poster_headline = EXCLUDED.poster_headline,
+          poster_subheadline = EXCLUDED.poster_subheadline,
+          poster_badge_text = EXCLUDED.poster_badge_text,
+          source_image_url = EXCLUDED.source_image_url,
+          caption = EXCLUDED.caption,
+          hashtags = EXCLUDED.hashtags,
+          full_caption = EXCLUDED.full_caption,
+          status = CASE
+            WHEN crm_instagram_posts.status IN ('published', 'publishing') THEN crm_instagram_posts.status
+            ELSE EXCLUDED.status
+          END,
+          scheduled_for = EXCLUDED.scheduled_for,
+          updated_at = NOW()
+        RETURNING ${PG_POST_COLUMNS}
+        `,
+        [
+          post.id,
+          post.idempotencyKey,
+          post.listingKind,
+          post.listingCode,
+          post.listingTitle,
+          post.locality,
+          post.monthlyRent,
+          post.deposit,
+          post.propertyType,
+          post.posterId,
+          post.posterUrl,
+          post.posterTheme,
+          post.posterAspect,
+          post.posterHeadline,
+          post.posterSubheadline,
+          post.posterBadgeText,
+          post.sourceImageUrl,
+          post.caption,
+          JSON.stringify(post.hashtags),
+          post.fullCaption,
+          post.status,
+          post.instagramAccountId,
+          post.instagramUsername,
+          post.igContainerId,
+          post.igMediaId,
+          post.permalink,
+          post.failureCode,
+          post.failureReason,
+          post.retrySafe,
+          post.scheduledFor,
+          post.publishedAt,
+          post.createdBy,
+          post.createdAt,
+        ]
+      );
+      return mapPgPostRow(result.rows[0]);
+    },
+    async claimPostForPublishing({ post, allowDuplicateListing = false }) {
+      await ensurePostgresPublishingTables(pool);
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+
+        const existingById = await client.query<PgPostRow>(
+          `SELECT ${PG_POST_COLUMNS} FROM crm_instagram_posts WHERE id = $1 FOR UPDATE`,
+          [post.id]
+        );
+        if (existingById.rows[0]) {
+          const row = mapPgPostRow(existingById.rows[0]);
+          if (row.status === 'published') {
+            await client.query('COMMIT');
+            return { claimed: false, reason: 'already_published', existing: row };
+          }
+          if (row.status === 'publishing') {
+            await client.query('COMMIT');
+            return { claimed: false, reason: 'already_publishing', existing: row };
+          }
+        }
+
+        const existingByKey = await client.query<PgPostRow>(
+          `SELECT ${PG_POST_COLUMNS} FROM crm_instagram_posts WHERE idempotency_key = $1 LIMIT 1`,
+          [post.idempotencyKey]
+        );
+        if (existingByKey.rows[0] && existingByKey.rows[0].id !== post.id) {
+          const row = mapPgPostRow(existingByKey.rows[0]);
+          await client.query('COMMIT');
+          return {
+            claimed: false,
+            reason:
+              row.status === 'published'
+                ? 'already_published'
+                : row.status === 'publishing'
+                  ? 'already_publishing'
+                  : 'idempotency_conflict',
+            existing: row,
+          };
+        }
+
+        if (!allowDuplicateListing) {
+          const dupListing = await client.query<PgPostRow>(
+            `
+            SELECT ${PG_POST_COLUMNS}
+            FROM crm_instagram_posts
+            WHERE listing_kind = $1
+              AND listing_code = $2
+              AND id <> $3
+              AND status IN ('published', 'publishing')
+            ORDER BY updated_at DESC
+            LIMIT 1
+            `,
+            [post.listingKind, post.listingCode, post.id]
+          );
+          if (dupListing.rows[0]) {
+            const row = mapPgPostRow(dupListing.rows[0]);
+            await client.query('COMMIT');
+            return {
+              claimed: false,
+              reason: row.status === 'publishing' ? 'already_publishing' : 'duplicate_listing',
+              existing: row,
+            };
+          }
+        }
+
+        const upserted = await client.query<PgPostRow>(
+          `
+          INSERT INTO crm_instagram_posts (
+            id, idempotency_key, listing_kind, listing_code, listing_title, locality,
+            monthly_rent, deposit, property_type, poster_id, poster_url, poster_theme,
+            poster_aspect, poster_headline, poster_subheadline, poster_badge_text,
+            source_image_url, caption, hashtags, full_caption, status,
+            instagram_account_id, instagram_username, ig_container_id, ig_media_id,
+            permalink, failure_code, failure_reason, retry_safe, scheduled_for,
+            published_at, created_by, created_at, updated_at
+          ) VALUES (
+            $1, $2, $3, $4, $5, $6,
+            $7, $8, $9, $10, $11, $12,
+            $13, $14, $15, $16,
+            $17, $18, $19::jsonb, $20, 'publishing',
+            $21, $22, NULL, NULL,
+            NULL, NULL, NULL, FALSE, NULL,
+            NULL, $23, $24, NOW()
+          )
+          ON CONFLICT (id) DO UPDATE SET
+            idempotency_key = EXCLUDED.idempotency_key,
+            poster_id = EXCLUDED.poster_id,
+            poster_url = EXCLUDED.poster_url,
+            poster_theme = EXCLUDED.poster_theme,
+            poster_aspect = EXCLUDED.poster_aspect,
+            poster_headline = EXCLUDED.poster_headline,
+            poster_subheadline = EXCLUDED.poster_subheadline,
+            poster_badge_text = EXCLUDED.poster_badge_text,
+            caption = EXCLUDED.caption,
+            hashtags = EXCLUDED.hashtags,
+            full_caption = EXCLUDED.full_caption,
+            status = 'publishing',
+            instagram_account_id = EXCLUDED.instagram_account_id,
+            instagram_username = EXCLUDED.instagram_username,
+            failure_code = NULL,
+            failure_reason = NULL,
+            retry_safe = FALSE,
+            updated_at = NOW()
+          WHERE crm_instagram_posts.status IN ('draft', 'failed', 'scheduled')
+          RETURNING ${PG_POST_COLUMNS}
+          `,
+          [
+            post.id,
+            post.idempotencyKey,
+            post.listingKind,
+            post.listingCode,
+            post.listingTitle,
+            post.locality,
+            post.monthlyRent,
+            post.deposit,
+            post.propertyType,
+            post.posterId,
+            post.posterUrl,
+            post.posterTheme,
+            post.posterAspect,
+            post.posterHeadline,
+            post.posterSubheadline,
+            post.posterBadgeText,
+            post.sourceImageUrl,
+            post.caption,
+            JSON.stringify(post.hashtags),
+            post.fullCaption,
+            post.instagramAccountId,
+            post.instagramUsername,
+            post.createdBy,
+            post.createdAt,
+          ]
+        );
+
+        await client.query('COMMIT');
+        if (!upserted.rows[0]) {
+          const latest = await pool.query<PgPostRow>(
+            `SELECT ${PG_POST_COLUMNS} FROM crm_instagram_posts WHERE id = $1 LIMIT 1`,
+            [post.id]
+          );
+          if (latest.rows[0]) {
+            const row = mapPgPostRow(latest.rows[0]);
+            return {
+              claimed: false,
+              reason: row.status === 'published' ? 'already_published' : 'already_publishing',
+              existing: row,
+            };
+          }
+          throw new InstagramStorageConfigError('Unable to claim post for publishing.');
+        }
+        return { claimed: true, record: mapPgPostRow(upserted.rows[0]) };
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
+    async updatePost(id, patch) {
+      await ensurePostgresPublishingTables(pool);
+      const sets: string[] = [];
+      const vals: unknown[] = [];
+      const push = (col: string, val: unknown, cast = '') => {
+        vals.push(val);
+        sets.push(`${col} = $${vals.length}${cast}`);
+      };
+
+      if (patch.status !== undefined) push('status', patch.status);
+      if (patch.posterId !== undefined) push('poster_id', patch.posterId);
+      if (patch.posterUrl !== undefined) push('poster_url', patch.posterUrl);
+      if (patch.instagramAccountId !== undefined) push('instagram_account_id', patch.instagramAccountId);
+      if (patch.instagramUsername !== undefined) push('instagram_username', patch.instagramUsername);
+      if (patch.igContainerId !== undefined) push('ig_container_id', patch.igContainerId);
+      if (patch.igMediaId !== undefined) push('ig_media_id', patch.igMediaId);
+      if (patch.permalink !== undefined) push('permalink', patch.permalink);
+      if (patch.failureCode !== undefined) push('failure_code', patch.failureCode);
+      if (patch.failureReason !== undefined) push('failure_reason', patch.failureReason);
+      if (patch.retrySafe !== undefined) push('retry_safe', patch.retrySafe);
+      if (patch.publishedAt !== undefined) push('published_at', patch.publishedAt);
+      if (patch.caption !== undefined) push('caption', patch.caption);
+      if (patch.hashtags !== undefined) push('hashtags', JSON.stringify(patch.hashtags), '::jsonb');
+      if (patch.fullCaption !== undefined) push('full_caption', patch.fullCaption);
+
+      if (sets.length === 0) {
+        return this.getPost(id);
+      }
+      sets.push('updated_at = NOW()');
+      vals.push(id);
+      const result = await pool.query<PgPostRow>(
+        `UPDATE crm_instagram_posts SET ${sets.join(', ')} WHERE id = $${vals.length} RETURNING ${PG_POST_COLUMNS}`,
+        vals
+      );
+      return result.rows[0] ? mapPgPostRow(result.rows[0]) : null;
+    },
+    async deletePost(id) {
+      await ensurePostgresPublishingTables(pool);
+      const existing = await pool.query<{ status: InstagramPostDbStatus }>(
+        `SELECT status FROM crm_instagram_posts WHERE id = $1 LIMIT 1`,
+        [id]
+      );
+      if (!existing.rows[0]) {
+        return { deleted: false, reason: 'not_found' };
+      }
+      if (existing.rows[0].status === 'published' || existing.rows[0].status === 'publishing') {
+        return { deleted: false, reason: 'protected_status' };
+      }
+      await pool.query(`DELETE FROM crm_instagram_posts WHERE id = $1`, [id]);
+      return { deleted: true };
     },
   };
 }

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { verifySoleAdminFirebaseToken } from './adminAiPropertyChat.ts';
 import {
   buildMetaUnifiedAuthorizeUrl,
@@ -13,13 +14,33 @@ import {
   type FetchLike,
 } from './instagramOAuth.ts';
 import {
+  buildCombinedInstagramCaption,
+  buildPublicPosterUrl,
+  executeOneClickInstagramPublish,
+  fetchExternalImageSafely,
+  InstagramPublishError,
+  MAX_CAPTION_CHARS,
+  MAX_HASHTAGS_COUNT,
+  resolvePublicMediaOrigin,
+  validatePosterJpegBuffer,
+} from './instagramPublishing.ts';
+import {
   InstagramStorageConfigError,
   parseCookies,
   resolveVerifiedInstagramStorageAdapter,
   type InstagramStorageAdapter,
+  type StoredInstagramPost,
 } from './instagramStorage.ts';
 
-export type InstagramAction = 'connect' | 'callback' | 'status' | 'disconnect';
+export type InstagramAction =
+  | 'connect'
+  | 'callback'
+  | 'status'
+  | 'disconnect'
+  | 'poster'
+  | 'source-image'
+  | 'posts'
+  | 'publish';
 
 export interface InstagramHandlerDeps {
   verifyAdmin?: typeof verifySoleAdminFirebaseToken;
@@ -50,6 +71,77 @@ function readQueryParam(req: any, key: string): string {
     }
   }
   return '';
+}
+
+function readJsonBody(req: any): Record<string, unknown> {
+  if (req?.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
+    return req.body as Record<string, unknown>;
+  }
+  if (typeof req?.body === 'string' && req.body.trim()) {
+    try {
+      const parsed = JSON.parse(req.body);
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function extractPosterId(req: any): string {
+  const fromParams = req?.params?.id;
+  if (typeof fromParams === 'string' && fromParams.trim()) {
+    return fromParams.replace(/\.jpg$/i, '').trim();
+  }
+  const fromQuery = readQueryParam(req, 'id');
+  if (fromQuery) {
+    return fromQuery.replace(/\.jpg$/i, '').trim();
+  }
+  const rawUrl = typeof req?.url === 'string' ? req.url : '';
+  const pathPart = rawUrl.split('?')[0] || '';
+  const match = /\/api\/instagram\/poster\/([^/]+?)(?:\.jpg)?\/?$/i.exec(pathPart);
+  return match?.[1] ? decodeURIComponent(match[1]).replace(/\.jpg$/i, '').trim() : '';
+}
+
+function isValidPosterId(id: string): boolean {
+  return /^[a-f0-9-]{16,64}$/i.test(id);
+}
+
+function mapStoredPostToApiPost(post: StoredInstagramPost) {
+  return {
+    id: post.id,
+    idempotencyKey: post.idempotencyKey,
+    listingKind: post.listingKind,
+    listingCode: post.listingCode,
+    listingTitle: post.listingTitle,
+    propertyType: post.propertyType,
+    locality: post.locality,
+    monthlyRent: post.monthlyRent,
+    deposit: post.deposit,
+    imageUrl: post.sourceImageUrl,
+    posterHeadline: post.posterHeadline,
+    posterSubheadline: post.posterSubheadline,
+    posterBadgeText: post.posterBadgeText,
+    posterTheme: post.posterTheme,
+    posterAspect: post.posterAspect,
+    posterId: post.posterId,
+    posterUrl: post.posterUrl,
+    igContainerId: post.igContainerId,
+    igMediaId: post.igMediaId,
+    permalink: post.permalink,
+    instagramUsername: post.instagramUsername,
+    failureCode: post.failureCode,
+    failureReason: post.failureReason,
+    retrySafe: post.retrySafe,
+    caption: post.caption,
+    hashtags: post.hashtags,
+    status: post.status,
+    scheduledFor: post.scheduledFor,
+    publishedAt: post.publishedAt,
+    createdAt: post.createdAt,
+    updatedAt: post.updatedAt,
+    createdBy: post.createdBy,
+  };
 }
 
 function escapeHtml(text: string): string {
@@ -271,6 +363,42 @@ export async function handleInstagramRequest(
     }
   }
 
+  // 1b. Public read-only JPEG poster fetch for Meta Content Publishing crawler
+  if (action === 'poster' && method === 'GET') {
+    const posterId = extractPosterId(req);
+    if (!isValidPosterId(posterId)) {
+      res.status(400).json({ error: 'Invalid poster identifier.' });
+      return;
+    }
+    try {
+      const storage = deps.storage ?? (await resolveVerifiedInstagramStorageAdapter(env));
+      const poster = await storage.getPoster(posterId);
+      if (!poster || !Buffer.isBuffer(poster.bytes) || poster.bytes.length < 3) {
+        res.status(404).json({ error: 'Poster image not found.' });
+        return;
+      }
+      if (poster.bytes[0] !== 0xff || poster.bytes[1] !== 0xd8 || poster.bytes[2] !== 0xff) {
+        res.status(500).json({ error: 'Stored poster data is corrupted.' });
+        return;
+      }
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Content-Length', String(poster.bytes.length));
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.status(200).send(poster.bytes);
+      return;
+    } catch (err) {
+      const safeError = sanitizeMetaError(err, [config.appSecret]);
+      if (err instanceof InstagramStorageConfigError) {
+        res.status(503).json({ code: err.code, error: safeError });
+        return;
+      }
+      console.error('[Instagram Poster GET] Error:', safeError);
+      res.status(500).json({ error: 'Failed to load poster image.' });
+      return;
+    }
+  }
+
   // All remaining management endpoints MUST pass sole-admin Firebase ID Token auth
   const authCheck = await verifyAdmin(readHeader(req, 'authorization'));
   if (authCheck.ok === false) {
@@ -297,23 +425,31 @@ export async function handleInstagramRequest(
           })
         : await storage.getConnection();
 
+      const mediaOrigin = resolvePublicMediaOrigin(env);
       res.status(200).json(
         buildPublicInstagramStatus({
           connection,
           config,
           storageMode: storage.mode,
+          publicMediaOrigin: mediaOrigin.origin,
+          publicMediaReachable: mediaOrigin.reachable,
+          allowedUsername: env.INSTAGRAM_ALLOWED_USERNAME,
         })
       );
       return;
     } catch (err) {
       const safeError = sanitizeMetaError(err, [config.appSecret]);
       if (err instanceof InstagramStorageConfigError) {
+        const mediaOrigin = resolvePublicMediaOrigin(env);
         res.status(200).json(
           buildPublicInstagramStatus({
             connection: null,
             config: { ...config, oauthConfigured: false },
             storageMode: 'unconfigured',
             storageError: safeError,
+            publicMediaOrigin: mediaOrigin.origin,
+            publicMediaReachable: mediaOrigin.reachable,
+            allowedUsername: env.INSTAGRAM_ALLOWED_USERNAME,
           })
         );
         return;
@@ -406,6 +542,7 @@ export async function handleInstagramRequest(
           connection: null,
           config,
           storageMode: storage.mode,
+          allowedUsername: env.INSTAGRAM_ALLOWED_USERNAME,
         }),
       });
       return;
@@ -420,6 +557,358 @@ export async function handleInstagramRequest(
       }
       console.error('[Instagram OAuth disconnect] Failed:', safeError);
       res.status(500).json({ error: safeError });
+      return;
+    }
+  }
+
+  // 5. POST /api/instagram/poster — Upload validated 1080×1350 or 1080×1080 JPEG to Neon
+  if (action === 'poster') {
+    if (method !== 'POST') {
+      res.status(405).json({ error: 'Method not allowed.' });
+      return;
+    }
+    const body = readJsonBody(req);
+    const rawBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
+    const listingCode = typeof body.listingCode === 'string' ? body.listingCode.trim().slice(0, 64) : '';
+    if (!rawBase64) {
+      res.status(400).json({ code: 'POSTER_EMPTY', error: 'Missing poster image data.' });
+      return;
+    }
+
+    const stripped = rawBase64.replace(/^data:image\/jpeg;base64,/i, '').replace(/\s+/g, '');
+    if (!stripped || /[^A-Za-z0-9+/=]/.test(stripped)) {
+      res.status(400).json({ code: 'POSTER_INVALID_FORMAT', error: 'Poster image must be valid base64-encoded JPEG data.' });
+      return;
+    }
+
+    try {
+      const buffer = Buffer.from(stripped, 'base64');
+      const meta = validatePosterJpegBuffer(buffer);
+      const storage = deps.storage ?? (await resolveVerifiedInstagramStorageAdapter(env));
+      const posterId = crypto.randomUUID();
+      await storage.savePoster({
+        id: posterId,
+        listingCode: listingCode || 'listing',
+        contentType: 'image/jpeg',
+        bytes: buffer,
+        width: meta.width,
+        height: meta.height,
+        sizeBytes: meta.sizeBytes,
+        sha256: meta.sha256,
+        createdBy: authCheck.email,
+        createdAt: new Date().toISOString(),
+      });
+      const mediaOrigin = resolvePublicMediaOrigin(env);
+      const posterUrl = buildPublicPosterUrl(posterId, mediaOrigin.origin);
+      res.status(200).json({
+        ok: true,
+        posterId,
+        posterUrl,
+        width: meta.width,
+        height: meta.height,
+        sizeBytes: meta.sizeBytes,
+        publicMediaReachable: mediaOrigin.reachable,
+      });
+      return;
+    } catch (err) {
+      const safeError = sanitizeMetaError(err, [config.appSecret]);
+      if (err instanceof InstagramPublishError) {
+        res.status(err.httpStatus).json({ code: err.code, error: safeError });
+        return;
+      }
+      if (err instanceof InstagramStorageConfigError) {
+        res.status(503).json({ code: err.code, error: safeError });
+        return;
+      }
+      console.error('[Instagram Poster POST] Failed:', safeError);
+      res.status(500).json({ error: safeError });
+      return;
+    }
+  }
+
+  // 6. GET /api/instagram/source-image?url=... — Admin-only SSRF-safe proxy for canvas poster rendering
+  if (action === 'source-image') {
+    if (method !== 'GET') {
+      res.status(405).json({ error: 'Method not allowed.' });
+      return;
+    }
+    const targetUrl = readQueryParam(req, 'url').trim();
+    if (!targetUrl) {
+      res.status(400).json({ error: 'Missing image url parameter.' });
+      return;
+    }
+    try {
+      const fetched = await fetchExternalImageSafely(targetUrl, deps.fetchImpl ?? fetch);
+      res.setHeader('Content-Type', fetched.mimeType);
+      res.setHeader('Content-Length', String(fetched.buffer.length));
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.status(200).send(fetched.buffer);
+      return;
+    } catch (err) {
+      const safeError = sanitizeMetaError(err, [config.appSecret]);
+      if (err instanceof InstagramPublishError) {
+        res.status(err.httpStatus).json({ code: err.code, error: safeError });
+        return;
+      }
+      console.error('[Instagram Source Image] Failed:', safeError);
+      res.status(502).json({ error: 'Unable to fetch source image.' });
+      return;
+    }
+  }
+
+  // 7. GET/POST/DELETE /api/instagram/posts — Persistent publishing history & drafts
+  if (action === 'posts') {
+    try {
+      const storage = deps.storage ?? (await resolveVerifiedInstagramStorageAdapter(env));
+
+      if (method === 'GET') {
+        const posts = await storage.listPosts();
+        res.status(200).json({
+          ok: true,
+          posts: posts.map(mapStoredPostToApiPost),
+        });
+        return;
+      }
+
+      if (method === 'POST') {
+        const body = readJsonBody(req);
+        const listingCode = typeof body.listingCode === 'string' ? body.listingCode.trim() : '';
+        const listingTitle = typeof body.listingTitle === 'string' ? body.listingTitle.trim() : '';
+        const caption = typeof body.caption === 'string' ? body.caption.trim() : '';
+        const hashtags = Array.isArray(body.hashtags)
+          ? body.hashtags.filter((t): t is string => typeof t === 'string').slice(0, MAX_HASHTAGS_COUNT)
+          : [];
+
+        if (!listingCode || caption.length < 5) {
+          res.status(400).json({
+            code: 'INVALID_DRAFT',
+            error: 'Listing code and caption (at least 5 characters) are required to save a draft.',
+          });
+          return;
+        }
+        const fullCaption = buildCombinedInstagramCaption(caption, hashtags);
+        if (fullCaption.length > MAX_CAPTION_CHARS) {
+          res.status(400).json({
+            code: 'CAPTION_TOO_LONG',
+            error: `Combined caption and hashtags exceed Instagram's ${MAX_CAPTION_CHARS}-character limit.`,
+          });
+          return;
+        }
+
+        const requestedId =
+          typeof body.id === 'string' && /^[a-zA-Z0-9_-]{8,80}$/.test(body.id.trim())
+            ? body.id.trim()
+            : crypto.randomUUID();
+        const existing = await storage.getPost(requestedId);
+        if (existing && (existing.status === 'published' || existing.status === 'publishing')) {
+          res.status(409).json({
+            code: 'POST_PROTECTED',
+            error: 'Published or in-progress posts cannot be overwritten as drafts.',
+          });
+          return;
+        }
+
+        const nowIso = new Date().toISOString();
+        const posterTheme =
+          body.posterTheme === 'midnight' || body.posterTheme === 'light' ? body.posterTheme : 'purple';
+        const posterAspect = body.posterAspect === '1:1' ? '1:1' : '4:5';
+        const listingKind = body.listingKind === 'roommate' ? 'roommate' : 'property';
+
+        const saved = await storage.upsertPost({
+          id: requestedId,
+          idempotencyKey: existing?.idempotencyKey || `draft-${crypto.randomUUID()}`,
+          listingKind,
+          listingCode: listingCode.slice(0, 64),
+          listingTitle: listingTitle.slice(0, 200) || listingCode,
+          locality: typeof body.locality === 'string' ? body.locality.trim().slice(0, 120) : '',
+          monthlyRent: typeof body.monthlyRent === 'number' && Number.isFinite(body.monthlyRent) ? body.monthlyRent : 0,
+          deposit: typeof body.deposit === 'number' && Number.isFinite(body.deposit) ? body.deposit : null,
+          propertyType: typeof body.propertyType === 'string' ? body.propertyType.trim().slice(0, 80) : '',
+          posterId: typeof body.posterId === 'string' && isValidPosterId(body.posterId.trim()) ? body.posterId.trim() : null,
+          posterUrl: typeof body.posterUrl === 'string' && body.posterUrl.startsWith('https://') ? body.posterUrl.trim().slice(0, 500) : null,
+          posterTheme,
+          posterAspect,
+          posterHeadline: typeof body.posterHeadline === 'string' ? body.posterHeadline.trim().slice(0, 160) : listingTitle.slice(0, 160),
+          posterSubheadline: typeof body.posterSubheadline === 'string' ? body.posterSubheadline.trim().slice(0, 200) : '',
+          posterBadgeText: typeof body.posterBadgeText === 'string' ? body.posterBadgeText.trim().slice(0, 60) : '',
+          sourceImageUrl: typeof body.imageUrl === 'string' ? body.imageUrl.trim().slice(0, 1000) : '',
+          caption,
+          hashtags,
+          fullCaption,
+          status: 'draft', // Never allow clients to forge published/publishing states
+          instagramAccountId: existing?.instagramAccountId ?? null,
+          instagramUsername: existing?.instagramUsername ?? null,
+          igContainerId: existing?.igContainerId ?? null,
+          igMediaId: existing?.igMediaId ?? null,
+          permalink: existing?.permalink ?? null,
+          failureCode: null,
+          failureReason: null,
+          retrySafe: true,
+          scheduledFor: null,
+          publishedAt: null,
+          createdBy: existing?.createdBy || authCheck.email,
+          createdAt: existing?.createdAt || nowIso,
+          updatedAt: nowIso,
+        });
+
+        res.status(200).json({ ok: true, post: mapStoredPostToApiPost(saved) });
+        return;
+      }
+
+      if (method === 'DELETE') {
+        const postId = readQueryParam(req, 'id').trim();
+        if (!postId) {
+          res.status(400).json({ error: 'Missing post id.' });
+          return;
+        }
+        const result = await storage.deletePost(postId);
+        if (!result.deleted) {
+          if (result.reason === 'protected_status') {
+            res.status(409).json({
+              code: 'POST_PROTECTED',
+              error: 'Published or currently publishing posts cannot be deleted from history.',
+            });
+            return;
+          }
+          res.status(404).json({ error: 'Post not found.' });
+          return;
+        }
+        res.status(200).json({ ok: true, deletedId: postId });
+        return;
+      }
+
+      res.status(405).json({ error: 'Method not allowed.' });
+      return;
+    } catch (err) {
+      const safeError = sanitizeMetaError(err, [config.appSecret]);
+      if (err instanceof InstagramStorageConfigError) {
+        res.status(503).json({ code: err.code, error: safeError });
+        return;
+      }
+      console.error('[Instagram Posts API] Error:', safeError);
+      res.status(500).json({ error: safeError });
+      return;
+    }
+  }
+
+  // 8. POST /api/instagram/publish — Manual, one-click organic Instagram publishing pipeline
+  if (action === 'publish') {
+    if (method !== 'POST') {
+      res.status(405).json({ error: 'Method not allowed.' });
+      return;
+    }
+    const body = readJsonBody(req);
+    const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
+    const posterId = typeof body.posterId === 'string' ? body.posterId.trim() : '';
+    const listingCode = typeof body.listingCode === 'string' ? body.listingCode.trim() : '';
+    const listingTitle = typeof body.listingTitle === 'string' ? body.listingTitle.trim() : '';
+
+    if (!idempotencyKey || idempotencyKey.length < 8 || idempotencyKey.length > 120) {
+      res.status(400).json({
+        code: 'INVALID_IDEMPOTENCY_KEY',
+        error: 'A valid idempotency key is required for safe publishing.',
+        retrySafe: true,
+      });
+      return;
+    }
+    if (!isValidPosterId(posterId)) {
+      res.status(400).json({
+        code: 'INVALID_POSTER_ID',
+        error: 'A valid uploaded JPEG poster ID is required.',
+        retrySafe: true,
+      });
+      return;
+    }
+    if (!listingCode) {
+      res.status(400).json({
+        code: 'INVALID_LISTING',
+        error: 'Select a valid property or roommate listing before publishing.',
+        retrySafe: true,
+      });
+      return;
+    }
+
+    try {
+      const storage = deps.storage ?? (await resolveVerifiedInstagramStorageAdapter(env));
+      const result = await executeOneClickInstagramPublish({
+        postId: typeof body.postId === 'string' && body.postId.trim() ? body.postId.trim() : undefined,
+        idempotencyKey,
+        listingKind: body.listingKind === 'roommate' ? 'roommate' : 'property',
+        listingCode: listingCode.slice(0, 64),
+        listingTitle: listingTitle.slice(0, 200) || listingCode,
+        locality: typeof body.locality === 'string' ? body.locality.trim().slice(0, 120) : '',
+        monthlyRent: typeof body.monthlyRent === 'number' && Number.isFinite(body.monthlyRent) ? body.monthlyRent : 0,
+        deposit: typeof body.deposit === 'number' && Number.isFinite(body.deposit) ? body.deposit : null,
+        propertyType: typeof body.propertyType === 'string' ? body.propertyType.trim().slice(0, 80) : '',
+        posterId,
+        posterTheme:
+          body.posterTheme === 'midnight' || body.posterTheme === 'light' ? body.posterTheme : 'purple',
+        posterAspect: body.posterAspect === '1:1' ? '1:1' : '4:5',
+        posterHeadline: typeof body.posterHeadline === 'string' ? body.posterHeadline.trim().slice(0, 160) : listingTitle.slice(0, 160),
+        posterSubheadline: typeof body.posterSubheadline === 'string' ? body.posterSubheadline.trim().slice(0, 200) : '',
+        posterBadgeText: typeof body.posterBadgeText === 'string' ? body.posterBadgeText.trim().slice(0, 60) : '',
+        sourceImageUrl: typeof body.imageUrl === 'string' ? body.imageUrl.trim().slice(0, 1000) : '',
+        caption: typeof body.caption === 'string' ? body.caption : '',
+        hashtags: Array.isArray(body.hashtags)
+          ? body.hashtags.filter((t): t is string => typeof t === 'string')
+          : [],
+        expectedAccountHandle:
+          typeof body.expectedAccountHandle === 'string' ? body.expectedAccountHandle.trim() : null,
+        allowDuplicateListing: body.allowDuplicateListing === true,
+        adminEmail: authCheck.email,
+        storage,
+        config,
+        fetchImpl: deps.fetchImpl,
+        env,
+      });
+
+      res.status(200).json({
+        ok: true,
+        post: mapStoredPostToApiPost(result.post),
+        mediaId: result.mediaId,
+        containerId: result.containerId,
+        permalink: result.permalink,
+        quota: result.quota,
+      });
+      return;
+    } catch (err) {
+      const safeError = sanitizeMetaError(err, [config.appSecret]);
+      if (err instanceof InstagramPublishError) {
+        res.status(err.httpStatus).json({
+          ok: false,
+          code: err.code,
+          error: safeError,
+          retrySafe: err.retrySafe,
+          details: err.details,
+        });
+        return;
+      }
+      if (err instanceof InstagramOAuthError) {
+        res.status(err.httpStatus).json({
+          ok: false,
+          code: err.code,
+          error: safeError,
+          retrySafe: false,
+        });
+        return;
+      }
+      if (err instanceof InstagramStorageConfigError) {
+        res.status(503).json({
+          ok: false,
+          code: err.code,
+          error: safeError,
+          retrySafe: true,
+        });
+        return;
+      }
+      console.error('[Instagram Publish API] Unexpected failure:', safeError);
+      res.status(500).json({
+        ok: false,
+        code: 'PUBLISH_FAILED',
+        error: safeError,
+        retrySafe: false,
+      });
       return;
     }
   }

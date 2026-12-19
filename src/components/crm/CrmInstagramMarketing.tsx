@@ -1,13 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Bookmark,
   Building2,
   CalendarClock,
   Check,
   CheckCircle2,
   Copy,
+  Download,
   Edit3,
+  ExternalLink,
   FileText,
   Hash,
   Heart,
@@ -20,6 +23,7 @@ import {
   MessageCircle,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   ShieldCheck,
@@ -45,15 +49,23 @@ import {
   loadStoredInstagramPosts,
   parseHashtagInput,
   saveStoredInstagramPosts,
-  summarizeInstagramQueue,
+  summarizeInstagramPublishingHistory,
   validateInstagramPostAction,
+  validateManualPublishPrerequisites,
   type InstagramConnectionState,
   type InstagramListingKind,
   type InstagramPostRecord,
-  type InstagramPostStatus,
   type InstagramPosterTheme,
   type InstagramSelectableListing,
 } from '../../utils/instagramMarketing';
+import {
+  downloadPosterBlob,
+  renderInstagramPosterJpeg,
+} from '../../utils/instagramPosterCanvas';
+import {
+  WITHBROKER_ENQUIRY_PHONE,
+  buildPosterSpec,
+} from '../../utils/instagramPosterSpec';
 import { formatINR } from '../../utils/propertyLogic';
 import { SafeImage } from '../SafeImage';
 
@@ -65,7 +77,7 @@ interface CrmInstagramMarketingProps {
   getIdToken?: () => Promise<string | null>;
 }
 
-type QueueTab = 'published' | 'draft' | 'scheduled';
+type QueueTab = 'published' | 'draft' | 'failed' | 'publishing' | 'scheduled';
 
 const POSTER_THEME_STYLES: Record<
   InstagramPosterTheme,
@@ -152,8 +164,10 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
     [properties, roommates]
   );
 
-  // Persisted drafts & local scheduled queue (zero fake published posts)
+  // Persistent publishing history from Neon PostgreSQL (zero fake published posts)
   const [posts, setPosts] = useState<InstagramPostRecord[]>(() => loadStoredInstagramPosts());
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyDbNotice, setHistoryDbNotice] = useState<string | null>(null);
   const [queueTab, setQueueTab] = useState<QueueTab>('draft');
   const [showIntegrationGuide, setShowIntegrationGuide] = useState(false);
 
@@ -174,10 +188,20 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
   const [hashtags, setHashtags] = useState<string[]>([]);
   const [hashtagDraft, setHashtagDraft] = useState<string>('');
   const [scheduledFor, setScheduledFor] = useState<string>(() => defaultScheduleInputValue());
+  const [allowDuplicateListing, setAllowDuplicateListing] = useState(false);
 
   const [formError, setFormError] = useState<string | null>(null);
   const [formNotice, setFormNotice] = useState<string | null>(null);
   const [copiedPostText, setCopiedPostText] = useState(false);
+  const [downloadingPoster, setDownloadingPoster] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const [publishingPost, setPublishingPost] = useState(false);
+  const [publishProgressStep, setPublishProgressStep] = useState<string | null>(null);
+  const [lastPublishResult, setLastPublishResult] = useState<{
+    mediaId: string;
+    permalink: string | null;
+    accountHandle: string | null;
+  } | null>(null);
 
   const resolveAdminToken = async (): Promise<string | null> => {
     if (getIdToken) {
@@ -236,8 +260,41 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
     }
   };
 
+  const fetchInstagramPosts = async () => {
+    setHistoryLoading(true);
+    try {
+      const token = await resolveAdminToken();
+      if (!token) return;
+      const resp = await fetch('/api/instagram/posts', {
+        method: 'GET',
+        credentials: 'include',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      const json = (await resp.json().catch(() => null)) as
+        | { ok?: boolean; posts?: InstagramPostRecord[]; code?: string; error?: string }
+        | null;
+      if (!resp.ok || !json?.ok || !Array.isArray(json.posts)) {
+        if (json?.error) {
+          setHistoryDbNotice(
+            `Server publishing history unavailable (${json.error}). Showing local drafts only.`
+          );
+        }
+        return;
+      }
+      setHistoryDbNotice(null);
+      setPosts(json.posts);
+    } catch {
+      setHistoryDbNotice('Could not reach server publishing history. Showing local drafts only.');
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
   useEffect(() => {
     void fetchInstagramStatus(false);
+    void fetchInstagramPosts();
 
     // Handle redirect fallback when popup opener is unavailable
     if (typeof window !== 'undefined') {
@@ -429,6 +486,8 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
     setPosterBadgeText(listing.badgeText);
     setCaption(generateInstagramCaption(listing));
     setHashtags(generateInstagramHashtags(listing));
+    setAllowDuplicateListing(false);
+    setLastPublishResult(null);
     setFormError(null);
     setFormNotice(null);
   };
@@ -437,6 +496,8 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
     setEditingPostId(null);
     setFormError(null);
     setFormNotice(null);
+    setLastPublishResult(null);
+    setAllowDuplicateListing(false);
     setScheduledFor(defaultScheduleInputValue());
     if (eligibleListings.length > 0) {
       applyListingToComposer(eligibleListings[0]);
@@ -463,72 +524,359 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
     setHashtags((prev) => prev.filter((t) => t !== tagToRemove));
   };
 
-  const persistPost = (status: InstagramPostStatus) => {
+  const buildCurrentPosterSpec = (listing: InstagramSelectableListing) => {
+    const activeImage =
+      listing.images[selectedImageIndex] || listing.images[0] || '';
+    return buildPosterSpec(
+      {
+        id: listing.id,
+        code: listing.code,
+        title: listing.title,
+        propertyType: listing.propertyType,
+        locality: listing.locality,
+        city: 'Pune',
+        monthlyRent: listing.monthlyRent,
+        deposit: listing.deposit ?? undefined,
+        furnishing: listing.furnishing,
+        availability: listing.availableFrom,
+        imageUrl: activeImage,
+        category: listing.kind === 'roommate' ? 'room' : 'property',
+      },
+      {
+        aspectRatio: posterAspect,
+        theme: posterTheme,
+        headline: posterHeadline.trim() || listing.title,
+        subheadline:
+          posterSubheadline.trim() || `${listing.locality} · ${listing.furnishing}`,
+        badgeText: posterBadgeText.trim() || listing.badgeText,
+        photoUrl: activeImage,
+      }
+    );
+  };
+
+  const handleDownloadPoster = async () => {
+    if (!selectedListing) {
+      setFormError('Select a property or roommate listing first to download a JPEG poster.');
+      return;
+    }
+    setDownloadingPoster(true);
+    setFormError(null);
+    try {
+      const token = await resolveAdminToken();
+      const spec = buildCurrentPosterSpec(selectedListing);
+      const rendered = await renderInstagramPosterJpeg(spec, { authToken: token });
+      downloadPosterBlob(rendered.blob, rendered.filename);
+      URL.revokeObjectURL(rendered.objectUrl);
+      const msg = `Downloaded ${rendered.width}×${rendered.height} JPEG poster (${Math.round(
+        rendered.sizeBytes / 1024
+      )} KB).`;
+      setFormNotice(msg);
+      onNotify?.(msg);
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Could not render JPEG poster in browser.'
+      );
+    } finally {
+      setDownloadingPoster(false);
+    }
+  };
+
+  const handleSaveDraft = async () => {
     const validation = validateInstagramPostAction({
       listing: selectedListing,
       caption,
       hashtags,
-      scheduledFor: status === 'scheduled' ? scheduledFor : null,
       instagramConnected: connection.connected,
-      autoPublishingEnabled: Boolean(connection.autoPublishingEnabled),
-      action: status === 'published' ? 'publish' : status === 'scheduled' ? 'schedule' : 'draft',
+      autoPublishingEnabled: false,
+      action: 'draft',
     });
 
     if (!validation.ok || !selectedListing) {
-      setFormError(validation.error || 'Unable to save post.');
+      setFormError(validation.error || 'Unable to save draft.');
       setFormNotice(null);
       return;
     }
 
+    setSavingDraft(true);
+    setFormError(null);
+    setFormNotice(null);
+
     const activeImage =
       selectedListing.images[selectedImageIndex] || selectedListing.images[0] || '';
     const nowIso = new Date().toISOString();
-
-    const nextRecord: InstagramPostRecord = {
-      id: editingPostId || `ig-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    const draftPayload = {
+      id: editingPostId || `draft-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       listingKind: selectedListing.kind,
       listingCode: selectedListing.code,
       listingTitle: selectedListing.title,
+      propertyType: selectedListing.propertyType || '',
       locality: selectedListing.locality,
       monthlyRent: selectedListing.monthlyRent,
+      deposit: selectedListing.deposit ?? null,
       imageUrl: activeImage,
       posterHeadline: posterHeadline.trim() || selectedListing.title,
       posterSubheadline:
         posterSubheadline.trim() || `${selectedListing.locality} · ${selectedListing.furnishing}`,
       posterBadgeText: posterBadgeText.trim() || selectedListing.badgeText,
       posterTheme,
+      posterAspect,
       caption: caption.trim(),
       hashtags,
-      status,
-      scheduledFor: status === 'scheduled' ? new Date(scheduledFor).toISOString() : null,
+    };
+
+    try {
+      const token = await resolveAdminToken();
+      if (token) {
+        const resp = await fetch('/api/instagram/posts', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(draftPayload),
+        });
+        const json = (await resp.json().catch(() => null)) as
+          | { ok?: boolean; post?: InstagramPostRecord; error?: string }
+          | null;
+
+        if (resp.ok && json?.ok && json.post) {
+          const savedPost = json.post;
+          setPosts((prev) => {
+            const exists = prev.some((p) => p.id === savedPost.id);
+            return exists
+              ? prev.map((p) => (p.id === savedPost.id ? savedPost : p))
+              : [savedPost, ...prev];
+          });
+          setEditingPostId(savedPost.id);
+          setQueueTab('draft');
+          const msg = `Draft saved for ${selectedListing.code} in Neon PostgreSQL.`;
+          setFormNotice(msg);
+          onNotify?.(msg);
+          return;
+        }
+        if (json?.error) {
+          setFormNotice(null);
+          setHistoryDbNotice(
+            `Draft saved locally only (server returned: ${json.error}).`
+          );
+        }
+      }
+    } catch {
+      setHistoryDbNotice('Draft saved locally only (could not reach server database).');
+    } finally {
+      setSavingDraft(false);
+    }
+
+    // Local fallback strictly for drafts when server DB migration is pending
+    const fallbackDraft: InstagramPostRecord = {
+      ...draftPayload,
+      status: 'draft',
+      scheduledFor: null,
       publishedAt: null,
-      createdAt:
-        posts.find((p) => p.id === editingPostId)?.createdAt || nowIso,
+      createdAt: posts.find((p) => p.id === editingPostId)?.createdAt || nowIso,
       updatedAt: nowIso,
       createdBy: adminEmail,
     };
-
     setPosts((prev) => {
-      const exists = prev.some((p) => p.id === nextRecord.id);
-      if (exists) {
-        return prev.map((p) => (p.id === nextRecord.id ? nextRecord : p));
-      }
-      return [nextRecord, ...prev];
+      const exists = prev.some((p) => p.id === fallbackDraft.id);
+      return exists
+        ? prev.map((p) => (p.id === fallbackDraft.id ? fallbackDraft : p))
+        : [fallbackDraft, ...prev];
     });
+    setEditingPostId(fallbackDraft.id);
+    setQueueTab('draft');
+    const msg = `Draft saved locally for ${selectedListing.code}.`;
+    setFormNotice(msg);
+    onNotify?.(msg);
+  };
 
-    setEditingPostId(nextRecord.id);
+  const handlePublishNow = async (overridePost?: InstagramPostRecord) => {
+    const targetListing = overridePost
+      ? eligibleListings.find(
+          (l) => l.code === overridePost.listingCode && l.kind === overridePost.listingKind
+        ) || selectedListing
+      : selectedListing;
+
+    const activeCaption = overridePost ? overridePost.caption : caption;
+    const activeHashtags = overridePost ? overridePost.hashtags : hashtags;
+
+    const prereq = validateManualPublishPrerequisites({
+      connection,
+      listing: targetListing,
+      caption: activeCaption,
+      hashtags: activeHashtags,
+    });
+    if (!prereq.ok || !targetListing) {
+      setFormError(prereq.reason || 'Publishing prerequisites are not met.');
+      return;
+    }
+
+    const activeImage = overridePost
+      ? overridePost.imageUrl
+      : targetListing.images[selectedImageIndex] || targetListing.images[0] || '';
+    const activeAspect = overridePost?.posterAspect || posterAspect;
+    const activeThemeKey = overridePost?.posterTheme || posterTheme;
+    const activeHeadline = overridePost?.posterHeadline || posterHeadline.trim() || targetListing.title;
+    const activeSubheadline =
+      overridePost?.posterSubheadline ||
+      posterSubheadline.trim() ||
+      `${targetListing.locality} · ${targetListing.furnishing}`;
+    const activeBadge = overridePost?.posterBadgeText || posterBadgeText.trim() || targetListing.badgeText;
+
+    setPublishingPost(true);
     setFormError(null);
+    setFormNotice(null);
+    setLastPublishResult(null);
 
-    if (status === 'draft') {
-      setQueueTab('draft');
-      const msg = `Draft saved for ${selectedListing.code}.`;
-      setFormNotice(msg);
-      onNotify?.(msg);
-    } else if (status === 'scheduled') {
-      setQueueTab('scheduled');
-      const msg = `Post for ${selectedListing.code} queued in Scheduled Posts (auto-publishing remains disabled until Instagram is connected).`;
-      setFormNotice(msg);
-      onNotify?.(msg);
+    let renderedObjectUrl = '';
+    try {
+      const token = await resolveAdminToken();
+      if (!token) {
+        setFormError('Admin authentication expired. Please refresh and sign in again.');
+        return;
+      }
+
+      // Step 1: Render crisp 1080×1350 or 1080×1080 JPEG poster
+      const dimsLabel = activeAspect === '1:1' ? '1080×1080' : '1080×1350';
+      setPublishProgressStep(`Rendering ${dimsLabel} JPEG poster…`);
+      const spec = buildPosterSpec(
+        {
+          id: targetListing.id,
+          code: targetListing.code,
+          title: targetListing.title,
+          propertyType: targetListing.propertyType,
+          locality: targetListing.locality,
+          city: 'Pune',
+          monthlyRent: targetListing.monthlyRent,
+          deposit: targetListing.deposit ?? undefined,
+          furnishing: targetListing.furnishing,
+          availability: targetListing.availableFrom,
+          imageUrl: activeImage,
+          category: targetListing.kind === 'roommate' ? 'room' : 'property',
+        },
+        {
+          aspectRatio: activeAspect,
+          theme: activeThemeKey,
+          headline: activeHeadline,
+          subheadline: activeSubheadline,
+          badgeText: activeBadge,
+          photoUrl: activeImage,
+        }
+      );
+      const rendered = await renderInstagramPosterJpeg(spec, { authToken: token });
+      renderedObjectUrl = rendered.objectUrl;
+
+      // Step 2: Upload validated JPEG bytes to Neon public poster endpoint
+      setPublishProgressStep('Uploading public HTTPS poster to withbrokers.in…');
+      const uploadResp = await fetch('/api/instagram/poster', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          imageBase64: rendered.base64,
+          listingCode: targetListing.code,
+        }),
+      });
+      const uploadJson = (await uploadResp.json().catch(() => null)) as
+        | { ok?: boolean; posterId?: string; posterUrl?: string; error?: string }
+        | null;
+
+      if (!uploadResp.ok || !uploadJson?.ok || !uploadJson.posterId) {
+        throw new Error(uploadJson?.error || 'Failed to upload JPEG poster to server.');
+      }
+
+      // Step 3: Execute server-side organic Instagram publishing pipeline
+      setPublishProgressStep(
+        `Publishing organically to ${connection.accountHandle || 'Instagram'} via Meta API…`
+      );
+      const idempotencyKey =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `pub-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+
+      const publishResp = await fetch('/api/instagram/publish', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          postId: overridePost?.id || editingPostId || undefined,
+          idempotencyKey,
+          listingKind: targetListing.kind,
+          listingCode: targetListing.code,
+          listingTitle: targetListing.title,
+          propertyType: targetListing.propertyType || '',
+          locality: targetListing.locality,
+          monthlyRent: targetListing.monthlyRent,
+          deposit: targetListing.deposit ?? null,
+          posterId: uploadJson.posterId,
+          posterTheme: activeThemeKey,
+          posterAspect: activeAspect,
+          posterHeadline: activeHeadline,
+          posterSubheadline: activeSubheadline,
+          posterBadgeText: activeBadge,
+          imageUrl: activeImage,
+          caption: activeCaption.trim(),
+          hashtags: activeHashtags,
+          expectedAccountHandle: connection.accountHandle || undefined,
+          allowDuplicateListing: overridePost ? true : allowDuplicateListing,
+        }),
+      });
+
+      const publishJson = (await publishResp.json().catch(() => null)) as
+        | {
+            ok?: boolean;
+            post?: InstagramPostRecord;
+            mediaId?: string;
+            permalink?: string | null;
+            error?: string;
+            retrySafe?: boolean;
+          }
+        | null;
+
+      // Refresh authoritative publishing history from DB on both success & failure
+      void fetchInstagramPosts();
+
+      if (!publishResp.ok || !publishJson?.ok || !publishJson.mediaId) {
+        const prefix =
+          publishJson?.retrySafe === false
+            ? 'Do NOT blindly retry — check your Instagram profile first. '
+            : '';
+        setFormError(`${prefix}${publishJson?.error || 'Instagram publishing failed.'}`);
+        setQueueTab('failed');
+        return;
+      }
+
+      setEditingPostId(null);
+      setAllowDuplicateListing(false);
+      setQueueTab('published');
+      setLastPublishResult({
+        mediaId: publishJson.mediaId,
+        permalink: publishJson.permalink ?? null,
+        accountHandle: connection.accountHandle,
+      });
+      const successMsg = `Published ${targetListing.code} organically to ${
+        connection.accountHandle || 'Instagram'
+      } (Media ID: ${publishJson.mediaId}).`;
+      setFormNotice(successMsg);
+      onNotify?.(successMsg);
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Unexpected error while publishing to Instagram.'
+      );
+      void fetchInstagramPosts();
+    } finally {
+      if (renderedObjectUrl) {
+        URL.revokeObjectURL(renderedObjectUrl);
+      }
+      setPublishProgressStep(null);
+      setPublishingPost(false);
     }
   };
 
@@ -546,25 +894,40 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
     setPosterSubheadline(post.posterSubheadline);
     setPosterBadgeText(post.posterBadgeText);
     setPosterTheme(post.posterTheme || 'purple');
+    setPosterAspect(post.posterAspect === '1:1' ? '1:1' : '4:5');
     setCaption(post.caption);
     setHashtags(post.hashtags);
-    if (post.scheduledFor) {
-      const d = new Date(post.scheduledFor);
-      if (!Number.isNaN(d.getTime())) {
-        const pad = (n: number) => String(n).padStart(2, '0');
-        setScheduledFor(
-          `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
-            d.getHours()
-          )}:${pad(d.getMinutes())}`
-        );
-      }
-    }
+    setAllowDuplicateListing(false);
     setFormError(null);
     setFormNotice(`Loaded ${post.listingCode} post into the studio.`);
     composerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  const handleMoveToDraft = (postId: string) => {
+  const handleMoveToDraft = async (postId: string) => {
+    const target = posts.find((p) => p.id === postId);
+    if (!target || target.status === 'published' || target.status === 'publishing') return;
+    try {
+      const token = await resolveAdminToken();
+      if (token) {
+        const resp = await fetch('/api/instagram/posts', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ ...target, status: 'draft' }),
+        });
+        if (resp.ok) {
+          void fetchInstagramPosts();
+          setQueueTab('draft');
+          onNotify?.('Post moved back to Drafts.');
+          return;
+        }
+      }
+    } catch {
+      // Fall through to local update for offline legacy drafts
+    }
     setPosts((prev) =>
       prev.map((p) =>
         p.id === postId
@@ -576,7 +939,29 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
     onNotify?.('Post moved back to Drafts.');
   };
 
-  const handleDeletePost = (postId: string) => {
+  const handleDeletePost = async (postId: string) => {
+    const target = posts.find((p) => p.id === postId);
+    if (target && (target.status === 'published' || target.status === 'publishing')) {
+      setFormError('Published or in-progress posts are preserved in history and cannot be deleted.');
+      return;
+    }
+    try {
+      const token = await resolveAdminToken();
+      if (token) {
+        const resp = await fetch(`/api/instagram/posts?id=${encodeURIComponent(postId)}`, {
+          method: 'DELETE',
+          credentials: 'include',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (resp.status === 409) {
+          const json = (await resp.json().catch(() => null)) as { error?: string } | null;
+          setFormError(json?.error || 'This post cannot be deleted.');
+          return;
+        }
+      }
+    } catch {
+      // Ignore network failure for local-only drafts
+    }
     setPosts((prev) => prev.filter((p) => p.id !== postId));
     if (editingPostId === postId) {
       setEditingPostId(null);
@@ -597,7 +982,35 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
     }
   };
 
-  const queueCounts = useMemo(() => summarizeInstagramQueue(posts), [posts]);
+  const queueCounts = useMemo(() => summarizeInstagramPublishingHistory(posts), [posts]);
+
+  const publishedMatchForSelected = useMemo(() => {
+    if (!selectedListing) return null;
+    return (
+      posts.find(
+        (p) =>
+          p.status === 'published' &&
+          p.listingCode === selectedListing.code &&
+          p.listingKind === selectedListing.kind
+      ) || null
+    );
+  }, [posts, selectedListing]);
+
+  const publishPrereq = useMemo(
+    () =>
+      validateManualPublishPrerequisites({
+        connection,
+        listing: selectedListing,
+        caption,
+        hashtags,
+      }),
+    [connection, selectedListing, caption, hashtags]
+  );
+
+  const canClickPublishNow =
+    !publishingPost &&
+    publishPrereq.ok &&
+    (!publishedMatchForSelected || allowDuplicateListing);
 
   const queueItems = useMemo(() => {
     return posts
@@ -803,6 +1216,62 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
           </div>
         )}
 
+        {/* Organic Publishing Permission & Reachability Status */}
+        {!statusLoading && connection.connected && (
+          <div
+            data-testid="instagram-publish-permission-banner"
+            className={`mt-4 rounded-xl border px-3.5 py-3 text-xs ${
+              connection.publishPermissionGranted
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                : 'border-amber-200 bg-amber-50 text-amber-900'
+            }`}
+          >
+            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
+              <div className="flex items-start gap-2 min-w-0">
+                {connection.publishPermissionGranted ? (
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+                ) : (
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                )}
+                <div className="space-y-1 min-w-0">
+                  <p className="font-semibold">
+                    {connection.publishPermissionGranted
+                      ? `Organic Publishing Permission Active (${connection.publishPermissionName})`
+                      : 'Publishing Permission Missing (instagram_content_publish)'}
+                  </p>
+                  {connection.publishPermissionGranted ? (
+                    <p className="text-[11px] opacity-90">
+                      Connected account {connection.accountHandle} can publish organic feed posts manually. App Review is not required for your own account while using Standard Access in Meta App Admin role.
+                    </p>
+                  ) : (
+                    <p className="text-[11px] opacity-95">
+                      Add <span className="font-semibold">instagram_content_publish</span> inside Meta Developer Dashboard → Facebook Login for Business → Configurations → Edit <span className="tabular-nums font-semibold">851853104689809</span> (do NOT add ads permissions), save, and click <span className="font-semibold">Reconnect Instagram</span>. App Review is not required to publish to your own account in Admin/Developer role.
+                    </p>
+                  )}
+                  {!connection.publicMediaReachable && (
+                    <p className="text-[11px] font-medium text-amber-800 pt-0.5">
+                      Preview note: Public HTTPS poster URL ({connection.publicMediaOrigin}) is not reachable from localhost. You can preview, download JPEG posters, and save drafts here; publish from https://www.withbrokers.in or set INSTAGRAM_PUBLIC_MEDIA_ORIGIN.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {!connection.publishPermissionGranted && (
+                <button
+                  type="button"
+                  data-testid="instagram-reconnect-btn"
+                  onClick={() => void handleConnectInstagram()}
+                  disabled={connectingOAuth || !connection.oauthConfigured}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-400 bg-white px-3 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60 whitespace-nowrap shrink-0"
+                >
+                  <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{connectingOAuth ? 'Waiting for Meta...' : 'Reconnect Instagram'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {showIntegrationGuide && (
           <div className="mt-4 rounded-xl border border-[#ECE8F6] bg-[#FAF9FE] p-4 text-xs text-[#463F59] space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -911,7 +1380,9 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
             <p className="mt-1.5 font-display text-2xl font-bold text-[#18122B] tabular-nums">
               {queueCounts.published}
             </p>
-            <p className="mt-0.5 text-[11px] text-[#645E78]">Auto-publish pending</p>
+            <p className="mt-0.5 text-[11px] text-[#645E78]">
+              {connection.canPublishNow ? 'Ready for organic publish' : 'Manual publish gated'}
+            </p>
           </div>
 
           <div className="rounded-2xl border border-[#ECE8F6] bg-white p-4">
@@ -923,9 +1394,14 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
           </div>
 
           <div className="rounded-2xl border border-[#ECE8F6] bg-white p-4">
-            <p className="text-xs font-medium text-[#645E78]">Scheduled Posts</p>
+            <p className="text-xs font-medium text-[#645E78]">Failed / In Progress</p>
             <p className="mt-1.5 font-display text-2xl font-bold text-[#18122B] tabular-nums">
-              {queueCounts.scheduled}
+              {queueCounts.failed}
+              {queueCounts.publishing > 0 ? (
+                <span className="ml-1.5 text-sm font-semibold text-[#6B1CD4]">
+                  (+{queueCounts.publishing} live)
+                </span>
+              ) : null}
             </p>
             <p className="mt-0.5 text-[11px] text-[#645E78] tabular-nums">
               {eligibleListings.length} eligible listings
@@ -1256,13 +1732,53 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
               )}
             </div>
 
+            {/* Duplicate Listing Safeguard */}
+            {publishedMatchForSelected && (
+              <div
+                data-testid="instagram-duplicate-warning"
+                className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 space-y-2"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                  <p>
+                    <span className="font-semibold">{selectedListing?.code}</span> was already published
+                    {publishedMatchForSelected.publishedAt
+                      ? ` on ${formatReadableDateTime(publishedMatchForSelected.publishedAt)}`
+                      : ''}
+                    . Duplicate posts are blocked by default.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 text-[11px] font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allowDuplicateListing}
+                    onChange={(e) => setAllowDuplicateListing(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-amber-400 text-[#6B1CD4] focus:ring-[#6B1CD4]"
+                  />
+                  <span>Publish again as a new organic post</span>
+                </label>
+              </div>
+            )}
+
+            {/* Publishing Progress Indicator */}
+            {publishProgressStep && (
+              <div
+                role="status"
+                data-testid="instagram-publish-progress"
+                className="flex items-center gap-2.5 rounded-xl border border-[#C4B5FD] bg-[#F4EEFE] px-3.5 py-2.5 text-xs font-semibold text-[#4C1D95]"
+              >
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+                <span>{publishProgressStep}</span>
+              </div>
+            )}
+
             {/* Feedback Banners */}
             {formError && (
               <div
                 role="alert"
-                className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
+                className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
               >
-                <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>{formError}</span>
               </div>
             )}
@@ -1270,34 +1786,32 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
             {formNotice && (
               <div
                 role="status"
-                className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800"
               >
-                <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>{formNotice}</span>
+                <span className="flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{formNotice}</span>
+                </span>
+                {lastPublishResult?.permalink && (
+                  <a
+                    href={lastPublishResult.permalink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+                  >
+                    <span>View on Instagram</span>
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                )}
               </div>
             )}
 
-            {/* Step 3: Schedule & Publish Controls */}
+            {/* Step 3: Save Draft & One-Click Organic Publish */}
             <div className="border-t border-[#F2EFFA] pt-4 space-y-3">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:items-end">
-                <div>
-                  <label
-                    htmlFor="ig-schedule-datetime"
-                    className="mb-1 block text-xs font-semibold text-[#18122B]"
-                  >
-                    Schedule Date &amp; Time
-                  </label>
-                  <input
-                    id="ig-schedule-datetime"
-                    type="datetime-local"
-                    value={scheduledFor}
-                    onChange={(e) => {
-                      setScheduledFor(e.target.value);
-                      setFormError(null);
-                    }}
-                    className="h-10 w-full rounded-xl border border-[#ECE8F6] bg-[#FAF9FE] px-3 text-xs text-[#18122B] focus:border-[#7C3AED] focus:bg-white focus:outline-none tabular-nums"
-                  />
-                </div>
+              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-[11px] text-[#645E78]">
+                  Scheduled &amp; unattended publishing is disabled. All posts require manual admin click.
+                </p>
 
                 <div className="flex flex-wrap items-center gap-2 sm:justify-end">
                   <button
@@ -1322,22 +1836,31 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
                   <button
                     type="button"
                     data-testid="instagram-save-draft-btn"
-                    onClick={() => persistPost('draft')}
-                    className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#6B1CD4]/30 bg-[#F4EEFE] px-3.5 text-xs font-semibold text-[#6B1CD4] hover:bg-[#EAE0FD] whitespace-nowrap"
+                    onClick={() => void handleSaveDraft()}
+                    disabled={savingDraft || publishingPost}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#6B1CD4]/30 bg-[#F4EEFE] px-3.5 text-xs font-semibold text-[#6B1CD4] hover:bg-[#EAE0FD] disabled:opacity-60 whitespace-nowrap"
                   >
-                    <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                    {savingDraft ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
                     <span>Save Draft</span>
                   </button>
                 </div>
               </div>
 
               <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-                <p className="flex items-center gap-1.5 text-[11px] text-[#645E78]">
-                  <Lock className="h-3.5 w-3.5 shrink-0 text-amber-700" aria-hidden="true" />
+                <p className="flex items-start gap-1.5 text-[11px] text-[#645E78]">
+                  {publishPrereq.ok ? (
+                    <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700" aria-hidden="true" />
+                  ) : (
+                    <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" aria-hidden="true" />
+                  )}
                   <span>
-                    {connection.connected
-                      ? 'Instagram account is linked. Automated publishing will be enabled in the next release.'
-                      : 'Publish Now is disabled until an Instagram Business account is connected.'}
+                    {publishPrereq.ok
+                      ? `Ready to publish organically to ${connection.accountHandle} (${posterAspect === '1:1' ? '1080×1080' : '1080×1350'} JPEG).`
+                      : publishPrereq.reason}
                   </span>
                 </p>
 
@@ -1345,28 +1868,36 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
                   <button
                     type="button"
                     data-testid="instagram-schedule-btn"
-                    onClick={() => persistPost('scheduled')}
-                    className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#6B1CD4] bg-white px-4 text-xs font-semibold text-[#6B1CD4] transition-colors hover:bg-[#F4EEFE] whitespace-nowrap"
+                    disabled
+                    aria-disabled="true"
+                    title="Scheduled and unattended publishing is disabled — manual organic publishing only"
+                    className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#ECE8F6] bg-[#FAF9FE] px-3.5 text-xs font-semibold text-[#8B849E] cursor-not-allowed whitespace-nowrap"
                   >
                     <CalendarClock className="h-4 w-4" aria-hidden="true" />
-                    <span>Schedule Post</span>
+                    <span>Schedule Disabled</span>
                   </button>
 
                   <button
                     type="button"
                     data-testid="instagram-publish-now-btn"
-                    disabled={!connection.autoPublishingEnabled}
-                    aria-disabled={!connection.autoPublishingEnabled}
+                    disabled={!canClickPublishNow}
+                    aria-disabled={!canClickPublishNow}
                     title={
-                      connection.connected
-                        ? 'Automated publishing will be enabled in the next release'
-                        : 'Connect an Instagram Business account first'
+                      !publishPrereq.ok
+                        ? publishPrereq.reason
+                        : publishedMatchForSelected && !allowDuplicateListing
+                          ? 'Check the duplicate confirmation box to publish again'
+                          : `Publish organic JPEG post to ${connection.accountHandle || 'Instagram'}`
                     }
-                    onClick={() => persistPost('published')}
+                    onClick={() => void handlePublishNow()}
                     className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#6B1CD4] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#5412AD] disabled:cursor-not-allowed disabled:bg-[#D4CBE8] disabled:text-[#645E78] whitespace-nowrap"
                   >
-                    <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Publish Now</span>
+                    {publishingPost ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <span>{publishingPost ? 'Publishing...' : 'Publish Now'}</span>
                   </button>
                 </div>
               </div>
@@ -1405,23 +1936,40 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
               </div>
             </div>
 
-            {/* Theme Switcher */}
-            <div className="mt-3 flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-semibold text-[#645E78] mr-1">Poster Theme:</span>
-              {(['purple', 'midnight', 'light'] as InstagramPosterTheme[]).map((themeKey) => (
-                <button
-                  key={themeKey}
-                  type="button"
-                  onClick={() => setPosterTheme(themeKey)}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                    posterTheme === themeKey
-                      ? 'bg-[#F4EEFE] text-[#6B1CD4] ring-1 ring-[#6B1CD4]/35'
-                      : 'bg-[#FAF9FE] text-[#645E78] hover:text-[#18122B]'
-                  }`}
-                >
-                  {POSTER_THEME_STYLES[themeKey].label}
-                </button>
-              ))}
+            {/* Theme Switcher + JPEG Download */}
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-[#645E78] mr-1">Theme:</span>
+                {(['purple', 'midnight', 'light'] as InstagramPosterTheme[]).map((themeKey) => (
+                  <button
+                    key={themeKey}
+                    type="button"
+                    onClick={() => setPosterTheme(themeKey)}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      posterTheme === themeKey
+                        ? 'bg-[#F4EEFE] text-[#6B1CD4] ring-1 ring-[#6B1CD4]/35'
+                        : 'bg-[#FAF9FE] text-[#645E78] hover:text-[#18122B]'
+                    }`}
+                  >
+                    {POSTER_THEME_STYLES[themeKey].label}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                data-testid="instagram-download-poster-btn"
+                onClick={() => void handleDownloadPoster()}
+                disabled={!selectedListing || downloadingPoster}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#ECE8F6] bg-[#FAF9FE] px-2.5 text-[11px] font-semibold text-[#6B1CD4] hover:bg-[#F4EEFE] disabled:opacity-50 whitespace-nowrap"
+              >
+                {downloadingPoster ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>Download JPEG ({posterAspect === '1:1' ? '1080×1080' : '1080×1350'})</span>
+              </button>
             </div>
 
             {/* Instagram Card Mockup Frame */}
@@ -1500,10 +2048,17 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
 
                   <div>
                     {selectedListing && (
-                      <p className="font-display text-2xl font-extrabold tracking-tight text-white tabular-nums">
-                        {formatINR(selectedListing.monthlyRent)}
-                        <span className="text-xs font-medium text-white/85">/month</span>
-                      </p>
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <p className="font-display text-2xl font-extrabold tracking-tight text-white tabular-nums">
+                          {formatINR(selectedListing.monthlyRent)}
+                          <span className="text-xs font-medium text-white/85">/month</span>
+                        </p>
+                        {typeof selectedListing.deposit === 'number' && selectedListing.deposit > 0 && (
+                          <span className="rounded-md bg-black/45 px-2 py-0.5 text-[11px] font-semibold text-white/95 tabular-nums">
+                            Deposit: {formatINR(selectedListing.deposit)}
+                          </span>
+                        )}
+                      </div>
                     )}
                     <p className={`mt-1 font-display text-base font-bold leading-snug line-clamp-2 ${activeTheme.textPrimary}`}>
                       {posterHeadline || selectedListing?.title || 'Select a listing to preview'}
@@ -1511,13 +2066,15 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
                     <p className={`mt-1 text-xs line-clamp-1 ${activeTheme.textMuted}`}>
                       {posterSubheadline ||
                         (selectedListing
-                          ? `${selectedListing.locality} · ${selectedListing.furnishing}`
+                          ? [selectedListing.propertyType, selectedListing.locality, selectedListing.furnishing]
+                              .filter(Boolean)
+                              .join(' · ')
                           : 'Approved Pune Flats & Roommates')}
                     </p>
 
                     <div className="mt-3 flex items-center justify-between gap-2 border-t border-white/20 pt-2.5 text-[11px]">
-                      <span className="font-semibold text-white/90">
-                        Available: {selectedListing?.availableFrom || 'Immediate'}
+                      <span className="font-semibold text-white/95 tabular-nums">
+                        Enquire: {WITHBROKER_ENQUIRY_PHONE}
                       </span>
                       <span className={`rounded-md px-2 py-0.5 font-bold ${activeTheme.footerPill}`}>
                         withbrokers.in
@@ -1560,30 +2117,36 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
         </div>
       </section>
 
-      {/* 4. Posts Queue: Published, Drafts & Scheduled */}
+      {/* 4. Persistent Publishing History: Published, Drafts, Failed, In Progress & Legacy Scheduled */}
       <section
-        aria-label="Instagram Posts Queue"
+        aria-label="Instagram Publishing History"
         className="rounded-2xl border border-[#ECE8F6] bg-white p-4 sm:p-5"
       >
-        <div className="flex flex-col gap-3 border-b border-[#F2EFFA] pb-3.5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-3 border-b border-[#F2EFFA] pb-3.5 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h3 className="font-display text-base font-bold text-[#18122B]">
-              Posts Queue
+              Publishing History
             </h3>
             <p className="text-xs text-[#645E78]">
-              Manage drafted, scheduled, and published Instagram posts.
+              {historyLoading
+                ? 'Loading publishing history from Neon PostgreSQL...'
+                : 'Track published organic Instagram posts, drafts, in-progress uploads, and failed attempts.'}
             </p>
           </div>
 
           <div
             role="tablist"
             aria-label="Instagram post status tabs"
-            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar rounded-xl bg-[#F4EEFE] p-1"
+            className="flex items-center gap-1 overflow-x-auto no-scrollbar rounded-xl bg-[#F4EEFE] p-1"
           >
             {[
-              { id: 'published' as const, label: 'Published Posts', count: queueCounts.published },
-              { id: 'draft' as const, label: 'Draft Posts', count: queueCounts.drafts },
-              { id: 'scheduled' as const, label: 'Scheduled Posts', count: queueCounts.scheduled },
+              { id: 'published' as const, label: 'Published', count: queueCounts.published },
+              { id: 'draft' as const, label: 'Drafts', count: queueCounts.drafts },
+              { id: 'failed' as const, label: 'Failed', count: queueCounts.failed },
+              { id: 'publishing' as const, label: 'Publishing', count: queueCounts.publishing },
+              ...(queueCounts.scheduled > 0 || queueTab === 'scheduled'
+                ? [{ id: 'scheduled' as const, label: 'Legacy Scheduled', count: queueCounts.scheduled }]
+                : []),
             ].map((tab) => {
               const active = queueTab === tab.id;
               return (
@@ -1607,22 +2170,33 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
           </div>
         </div>
 
+        {historyDbNotice && (
+          <div className="mt-3 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{historyDbNotice}</span>
+          </div>
+        )}
+
         <div className="mt-4">
           {queueItems.length === 0 ? (
             <div className="rounded-xl border border-dashed border-[#ECE8F6] bg-[#FAF9FE] px-6 py-10 text-center">
               <p className="font-display text-sm font-bold text-[#18122B]">
                 {queueTab === 'published'
                   ? 'No published Instagram posts yet'
-                  : queueTab === 'scheduled'
-                    ? 'No scheduled posts in queue'
-                    : 'No draft posts saved yet'}
+                  : queueTab === 'failed'
+                    ? 'No failed publishing attempts'
+                    : queueTab === 'publishing'
+                      ? 'No posts currently publishing'
+                      : queueTab === 'scheduled'
+                        ? 'No legacy scheduled posts'
+                        : 'No draft posts saved yet'}
               </p>
               <p className="mx-auto mt-1 max-w-md text-xs text-[#645E78]">
                 {queueTab === 'published'
-                  ? 'Direct publishing is disabled until an Instagram Business account is connected.'
-                  : 'Select an approved flat or roommate listing in the studio above to save a draft or schedule a post.'}
+                  ? 'Once published via the Publish Now button, real Instagram Media IDs and permalinks appear here.'
+                  : 'Select an approved flat or roommate listing in the studio above to save a draft or publish organically.'}
               </p>
-              {queueTab !== 'published' && (
+              {queueTab !== 'published' && queueTab !== 'publishing' && (
                 <button
                   type="button"
                   onClick={handleCreateNewPost}
@@ -1643,7 +2217,7 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
                 >
                   <div className="h-28 w-full shrink-0 overflow-hidden rounded-lg bg-[#EFEAF9] sm:h-24 sm:w-24">
                     <SafeImage
-                      src={post.imageUrl}
+                      src={post.posterUrl || post.imageUrl}
                       alt={post.posterHeadline}
                       className="h-full w-full object-cover"
                     />
@@ -1654,12 +2228,26 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
                       <span className="text-xs font-bold text-[#6B1CD4] tabular-nums">
                         {post.listingCode} · {formatINR(post.monthlyRent)}/mo
                       </span>
-                      <span className="text-[11px] font-semibold text-[#645E78]">
-                        {post.status === 'scheduled'
-                          ? `Scheduled · ${formatReadableDateTime(post.scheduledFor)}`
-                          : post.status === 'published'
-                            ? `Published · ${formatReadableDateTime(post.publishedAt)}`
-                            : 'Draft'}
+                      <span
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                          post.status === 'published'
+                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                            : post.status === 'failed'
+                              ? 'bg-red-50 text-red-700 border border-red-200'
+                              : post.status === 'publishing'
+                                ? 'bg-[#F4EEFE] text-[#6B1CD4] border border-[#DDD6FE]'
+                                : 'bg-[#FAF9FE] text-[#645E78] border border-[#ECE8F6]'
+                        }`}
+                      >
+                        {post.status === 'published'
+                          ? `Published · ${formatReadableDateTime(post.publishedAt)}`
+                          : post.status === 'failed'
+                            ? 'Failed'
+                            : post.status === 'publishing'
+                              ? 'Publishing...'
+                              : post.status === 'scheduled'
+                                ? `Legacy Scheduled · ${formatReadableDateTime(post.scheduledFor)}`
+                                : 'Draft'}
                       </span>
                     </div>
 
@@ -1671,26 +2259,82 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
                       {post.caption}
                     </p>
 
-                    {post.status === 'scheduled' && !connection.connected && (
+                    {post.igMediaId && (
+                      <p className="text-[11px] font-medium text-[#463F59] tabular-nums">
+                        IG Media ID: {post.igMediaId}
+                        {post.instagramUsername ? ` · @${post.instagramUsername.replace(/^@/, '')}` : ''}
+                      </p>
+                    )}
+
+                    {post.status === 'failed' && post.failureReason && (
+                      <div className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700 space-y-0.5">
+                        <p>{post.failureReason}</p>
+                        {post.retrySafe === false && (
+                          <p className="font-semibold">
+                            Outcome uncertain — verify your Instagram profile before publishing this listing again to avoid duplicates.
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {post.status === 'scheduled' && (
                       <p className="text-[11px] font-medium text-amber-800">
-                        Queued locally — auto-publish disabled until Instagram is connected.
+                        Legacy queued post — automatic scheduled publishing is disabled. Move to Draft or publish manually.
                       </p>
                     )}
 
                     <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => handleLoadPostIntoComposer(post)}
-                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#ECE8F6] bg-white px-2.5 text-[11px] font-semibold text-[#18122B] hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
-                      >
-                        <Edit3 className="h-3 w-3" aria-hidden="true" />
-                        <span>Edit</span>
-                      </button>
+                      {post.permalink && (
+                        <a
+                          href={post.permalink}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                        >
+                          <span>View on Instagram</span>
+                          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                        </a>
+                      )}
+
+                      {post.posterUrl && (
+                        <a
+                          href={post.posterUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#ECE8F6] bg-white px-2.5 text-[11px] font-semibold text-[#463F59] hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
+                        >
+                          <ImageIcon className="h-3 w-3" aria-hidden="true" />
+                          <span>Poster JPEG</span>
+                        </a>
+                      )}
+
+                      {post.status === 'failed' && post.retrySafe === true && (
+                        <button
+                          type="button"
+                          onClick={() => void handlePublishNow(post)}
+                          disabled={!connection.canPublishNow || publishingPost}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#6B1CD4] px-2.5 text-[11px] font-semibold text-white hover:bg-[#5412AD] disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                          <span>Retry Publish</span>
+                        </button>
+                      )}
+
+                      {post.status !== 'published' && post.status !== 'publishing' && (
+                        <button
+                          type="button"
+                          onClick={() => handleLoadPostIntoComposer(post)}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#ECE8F6] bg-white px-2.5 text-[11px] font-semibold text-[#18122B] hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
+                        >
+                          <Edit3 className="h-3 w-3" aria-hidden="true" />
+                          <span>Edit</span>
+                        </button>
+                      )}
 
                       {post.status === 'scheduled' && (
                         <button
                           type="button"
-                          onClick={() => handleMoveToDraft(post.id)}
+                          onClick={() => void handleMoveToDraft(post.id)}
                           className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#ECE8F6] bg-white px-2.5 text-[11px] font-semibold text-[#645E78] hover:text-[#18122B]"
                         >
                           <RefreshCw className="h-3 w-3" aria-hidden="true" />
@@ -1698,15 +2342,17 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
                         </button>
                       )}
 
-                      <button
-                        type="button"
-                        onClick={() => handleDeletePost(post.id)}
-                        aria-label={`Delete ${post.listingCode} post`}
-                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#ECE8F6] bg-white px-2.5 text-[11px] font-semibold text-red-600 hover:bg-red-50"
-                      >
-                        <Trash2 className="h-3 w-3" aria-hidden="true" />
-                        <span>Delete</span>
-                      </button>
+                      {post.status !== 'published' && post.status !== 'publishing' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDeletePost(post.id)}
+                          aria-label={`Delete ${post.listingCode} post`}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#ECE8F6] bg-white px-2.5 text-[11px] font-semibold text-red-600 hover:bg-red-50"
+                        >
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                          <span>Delete</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 </article>

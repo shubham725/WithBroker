@@ -1,0 +1,769 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import test from 'node:test';
+import {
+  buildCombinedInstagramCaption,
+  executeOneClickInstagramPublish,
+  getGrantedPublishPermission,
+  hasInstagramPublishPermission,
+  InstagramPublishError,
+  isPrivateOrReservedIp,
+  isPublicHttpsOrigin,
+  MAX_POSTER_JPEG_BYTES,
+  parseJpegDimensions,
+  resolvePublicMediaOrigin,
+  validatePosterJpegBuffer,
+  validateSafeExternalImageUrl,
+} from './instagramPublishing.ts';
+import {
+  buildPublicInstagramStatus,
+  encryptSecretToken,
+  getMetaInstagramConfig,
+} from './instagramOAuth.ts';
+import { handleInstagramRequest } from './instagramHttpHandler.ts';
+import { createMemoryInstagramStorage, type StoredInstagramConnection } from './instagramStorage.ts';
+import { buildPosterSpec, POSTER_THEMES, wrapTextLines } from '../utils/instagramPosterSpec.ts';
+import {
+  DEFAULT_INSTAGRAM_CONNECTION,
+  summarizeInstagramPublishingHistory,
+  validateManualPublishPrerequisites,
+} from '../utils/instagramMarketing.ts';
+
+const TEST_ENCRYPTION_KEY = crypto.randomBytes(32).toString('hex');
+const TEST_APP_SECRET = 'meta-test-secret-do-not-leak-987654';
+const TEST_ACCESS_TOKEN = 'EAAG_TEST_SUPER_SECRET_TOKEN_1234567890';
+const TEST_ENV = {
+  META_APP_ID: '1501420784857085',
+  META_APP_SECRET: TEST_APP_SECRET,
+  META_INSTAGRAM_CONFIG_ID: '851853104689809',
+  META_INSTAGRAM_REDIRECT_URI: 'https://www.withbrokers.in/api/instagram/callback',
+  META_GRAPH_API_VERSION: 'v22.0',
+  INSTAGRAM_TOKEN_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY,
+  INSTAGRAM_PUBLIC_MEDIA_ORIGIN: 'https://www.withbrokers.in',
+  NODE_ENV: 'test',
+};
+
+function makeMinimalJpeg(width: number, height: number): Buffer {
+  // SOI + APP0 (minimal) + SOF0 (width x height) + SOS + EOI
+  const buf = Buffer.alloc(32);
+  let i = 0;
+  buf[i++] = 0xff; buf[i++] = 0xd8; // SOI
+  buf[i++] = 0xff; buf[i++] = 0xe0; // APP0
+  buf.writeUInt16BE(4, i); i += 2;
+  buf[i++] = 0x00; buf[i++] = 0x00;
+  buf[i++] = 0xff; buf[i++] = 0xc0; // SOF0
+  buf.writeUInt16BE(11, i); i += 2;
+  buf[i++] = 0x08; // precision
+  buf.writeUInt16BE(height, i); i += 2;
+  buf.writeUInt16BE(width, i); i += 2;
+  buf[i++] = 0x01; // 1 component
+  buf[i++] = 0x01; buf[i++] = 0x11; buf[i++] = 0x00;
+  buf[i++] = 0xff; buf[i++] = 0xda; // SOS
+  buf.writeUInt16BE(2, i); i += 2;
+  buf[i++] = 0xff; buf[i++] = 0xd9; // EOI
+  return buf.subarray(0, i);
+}
+
+function makeStoredConnection(overrides: Partial<StoredInstagramConnection> = {}): StoredInstagramConnection {
+  const now = new Date().toISOString();
+  const encrypted = encryptSecretToken(TEST_ACCESS_TOKEN, TEST_ENV);
+  return {
+    provider: 'meta_unified',
+    connectionStatus: 'Connected',
+    encryptedAccessToken: encrypted,
+    tokenType: 'bearer',
+    expiresAt: new Date(Date.now() + 30 * 86400 * 1000).toISOString(),
+    instagramAccountId: '17841400000123456',
+    username: 'with_brokers',
+    accountName: 'WithBroker',
+    profilePictureUrl: null,
+    followersCount: 120,
+    mediaCount: 12,
+    accountType: 'BUSINESS',
+    facebookPageId: '1000123456',
+    facebookPageName: 'WithBroker Pune',
+    grantedPermissions: ['pages_show_list', 'instagram_basic', 'instagram_content_publish'],
+    declinedPermissions: [],
+    connectedByEmail: 'admin@withbrokers.in',
+    connectedAt: now,
+    updatedAt: now,
+    lastVerifiedAt: now,
+    lastError: null,
+    ...overrides,
+  };
+}
+
+function getReqUrl(input: URL | RequestInfo): string {
+  if (typeof input === 'string') return input;
+  if (input instanceof URL) return input.toString();
+  return input.url;
+}
+
+function makeMockRes() {
+  const headers = new Map<string, string>();
+  let statusCode = 200;
+  let jsonBody: unknown = undefined;
+  let sentBody: string | Buffer | undefined = undefined;
+  return {
+    headers,
+    get statusCode() { return statusCode; },
+    get jsonBody() { return jsonBody; },
+    get sentBody() { return sentBody; },
+    setHeader(key: string, value: string) {
+      headers.set(key.toLowerCase(), value);
+    },
+    status(code: number) {
+      statusCode = code;
+      return this;
+    },
+    json(payload: unknown) {
+      jsonBody = payload;
+      return this;
+    },
+    send(body: string | Buffer) {
+      sentBody = body;
+      return this;
+    },
+  };
+}
+
+function makeJsonResponse(status: number, data: unknown): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+test('poster spec supports 4:5 and 1:1 dimensions and all 3 WithBroker themes without inventing fields', () => {
+  assert.deepEqual(Object.keys(POSTER_THEMES), ['purple', 'midnight', 'light']);
+
+  const spec45 = buildPosterSpec(
+    {
+      id: 'property:WB-101',
+      code: 'WB-101',
+      title: '2BHK Semi-Furnished Flat in Baner',
+      propertyType: '2BHK',
+      locality: 'Baner',
+      city: 'Pune',
+      monthlyRent: 28000,
+      deposit: 60000,
+      furnishing: 'Semi-Furnished',
+      availability: 'Immediate',
+      imageUrl: '/api/property-image/abc',
+      category: 'property',
+    },
+    { aspectRatio: '4:5', theme: 'midnight' }
+  );
+
+  assert.deepEqual(spec45.dimensions, { width: 1080, height: 1350 });
+  assert.equal(spec45.theme.id, 'midnight');
+  assert.equal(spec45.propertyCode, 'WB-101');
+  assert.equal(spec45.monthlyRentLabel, '₹28,000 / month');
+  assert.equal(spec45.depositLabel, 'Deposit: ₹60,000');
+  assert.equal(spec45.brandDomain, 'withbrokers.in');
+  assert.match(spec45.ctaText, /\+91 9834626078/);
+  assert.equal(spec45.filename, 'withbroker-wb-101-1080x1350.jpg');
+
+  const specMinimal = buildPosterSpec(
+    {
+      id: 'room:RM-9',
+      code: 'RM-9',
+      title: 'Shared Room in Wakad',
+      locality: 'Wakad',
+      monthlyRent: 0,
+      category: 'room',
+    },
+    { aspectRatio: '1:1', theme: 'light' }
+  );
+  assert.deepEqual(specMinimal.dimensions, { width: 1080, height: 1080 });
+  assert.equal(specMinimal.depositLabel, '');
+  assert.equal(specMinimal.monthlyRentLabel, '');
+  assert.equal(specMinimal.furnishingLabel, '');
+  assert.equal(specMinimal.filename, 'withbroker-rm-9-1080x1080.jpg');
+
+  const lines = wrapTextLines('Spacious sunlit 2BHK apartment near Balewadi High Street in Pune', 22, 2);
+  assert.equal(lines.length, 2);
+  assert.ok(lines[1].endsWith('…'));
+});
+
+test('JPEG parser and validator enforce real JPEG SOF dimensions and max size', () => {
+  const jpeg45 = makeMinimalJpeg(1080, 1350);
+  assert.deepEqual(parseJpegDimensions(jpeg45), { width: 1080, height: 1350 });
+  const meta45 = validatePosterJpegBuffer(jpeg45);
+  assert.equal(meta45.width, 1080);
+  assert.equal(meta45.height, 1350);
+  assert.equal(meta45.sha256.length, 64);
+
+  const jpeg11 = makeMinimalJpeg(1080, 1080);
+  assert.equal(validatePosterJpegBuffer(jpeg11).height, 1080);
+
+  // Reject PNG
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.throws(() => validatePosterJpegBuffer(png), (err: unknown) => err instanceof InstagramPublishError && err.code === 'POSTER_INVALID_FORMAT');
+
+  // Reject corrupt JPEG without SOF marker
+  assert.throws(
+    () => validatePosterJpegBuffer(Buffer.from([0xff, 0xd8, 0xff, 0xd9])),
+    (err: unknown) => err instanceof InstagramPublishError && err.code === 'POSTER_CORRUPT_JPEG'
+  );
+
+  // Reject wrong dimensions
+  assert.throws(
+    () => validatePosterJpegBuffer(makeMinimalJpeg(500, 500)),
+    (err: unknown) => err instanceof InstagramPublishError && err.code === 'POSTER_INVALID_DIMENSIONS'
+  );
+
+  // Reject oversized buffer
+  const oversized = Buffer.alloc(MAX_POSTER_JPEG_BYTES + 1, 0);
+  oversized[0] = 0xff; oversized[1] = 0xd8; oversized[2] = 0xff;
+  assert.throws(
+    () => validatePosterJpegBuffer(oversized),
+    (err: unknown) => err instanceof InstagramPublishError && err.code === 'POSTER_TOO_LARGE'
+  );
+});
+
+test('SSRF guards reject private IPs, HTTP, localhost, credentials, and cloud metadata endpoints', async () => {
+  for (const ip of ['127.0.0.1', '10.0.0.1', '172.16.0.5', '192.168.1.1', '169.254.169.254', '::1', 'fe80::1', 'fd00::1', '::ffff:127.0.0.1']) {
+    assert.equal(isPrivateOrReservedIp(ip), true, `Expected ${ip} to be blocked`);
+  }
+  assert.equal(isPrivateOrReservedIp('93.184.216.34'), false);
+
+  assert.equal(isPublicHttpsOrigin('https://www.withbrokers.in'), true);
+  assert.equal(isPublicHttpsOrigin('http://www.withbrokers.in'), false);
+  assert.equal(isPublicHttpsOrigin('https://localhost:3000'), false);
+  assert.equal(isPublicHttpsOrigin('https://127.0.0.1'), false);
+
+  for (const badUrl of [
+    'http://example.com/a.jpg',
+    'https://localhost/a.jpg',
+    'https://127.0.0.1/a.jpg',
+    'https://169.254.169.254/latest/meta-data/',
+    'https://10.0.0.1/secret.jpg',
+    'https://192.168.1.10/photo.jpg',
+    'https://user:pass@example.com/a.jpg',
+    'https://metadata.google.internal/computeMetadata/v1/',
+  ]) {
+    const check = await validateSafeExternalImageUrl(badUrl);
+    assert.equal(check.ok, false, `Expected ${badUrl} to fail SSRF check`);
+  }
+
+  const localOrigin = resolvePublicMediaOrigin({ NODE_ENV: 'development' });
+  assert.equal(localOrigin.reachable, false);
+  const prodOrigin = resolvePublicMediaOrigin({ VERCEL: '1' });
+  assert.equal(prodOrigin.reachable, true);
+  assert.equal(prodOrigin.origin, 'https://www.withbrokers.in');
+});
+
+test('permission and caption helpers match Meta Unified Login contract', () => {
+  assert.equal(getGrantedPublishPermission(['instagram_basic', 'pages_show_list']), null);
+  assert.equal(hasInstagramPublishPermission(['instagram_basic']), false);
+  assert.equal(getGrantedPublishPermission(['instagram_content_publish']), 'instagram_content_publish');
+  assert.equal(
+    getGrantedPublishPermission(['instagram_business_content_publish']),
+    'instagram_business_content_publish'
+  );
+
+  const combined = buildCombinedInstagramCaption('2BHK Flat in Baner', ['#WithBroker', 'withbroker', '#PuneRentals']);
+  assert.equal(combined, '2BHK Flat in Baner\n\n#WithBroker #PuneRentals');
+});
+
+test('HTTP routes enforce sole-admin auth on management routes and serve validated JPEGs publicly', async () => {
+  const storage = createMemoryInstagramStorage();
+  const denyAuth = async () => ({ ok: false as const, status: 403, error: 'Forbidden' });
+  const allowAuth = async () => ({ ok: true as const, uid: 'admin-1', email: 'admin@withbrokers.in' });
+
+  for (const [action, method] of [
+    ['poster', 'POST'],
+    ['source-image', 'GET'],
+    ['posts', 'GET'],
+    ['posts', 'POST'],
+    ['posts', 'DELETE'],
+    ['publish', 'POST'],
+  ] as const) {
+    const res = makeMockRes();
+    await handleInstagramRequest(action, { method, headers: {}, url: `/api/instagram/${action}` }, res, {
+      verifyAdmin: denyAuth,
+      storage,
+      env: TEST_ENV,
+    });
+    assert.equal(res.statusCode, 403, `${method} ${action} must require admin auth`);
+  }
+
+  // Upload poster as admin
+  const jpeg = makeMinimalJpeg(1080, 1350);
+  const uploadRes = makeMockRes();
+  await handleInstagramRequest(
+    'poster',
+    {
+      method: 'POST',
+      headers: { authorization: 'Bearer valid' },
+      body: { imageBase64: `data:image/jpeg;base64,${jpeg.toString('base64')}`, listingCode: 'WB-101' },
+    },
+    uploadRes,
+    { verifyAdmin: allowAuth, storage, env: TEST_ENV }
+  );
+  assert.equal(uploadRes.statusCode, 200);
+  const uploaded = uploadRes.jsonBody as { ok: boolean; posterId: string; posterUrl: string };
+  assert.equal(uploaded.ok, true);
+  assert.match(uploaded.posterUrl, new RegExp(`^https://www\\.withbrokers\\.in/api/instagram/poster/${uploaded.posterId}\\.jpg$`));
+
+  // Public unauthenticated GET serves JPEG with immutable headers
+  const publicGetRes = makeMockRes();
+  await handleInstagramRequest(
+    'poster',
+    {
+      method: 'GET',
+      headers: {},
+      url: `/api/instagram/poster/${uploaded.posterId}.jpg`,
+      params: { id: `${uploaded.posterId}.jpg` },
+    },
+    publicGetRes,
+    { verifyAdmin: denyAuth, storage, env: TEST_ENV }
+  );
+  assert.equal(publicGetRes.statusCode, 200);
+  assert.equal(publicGetRes.headers.get('content-type'), 'image/jpeg');
+  assert.equal(publicGetRes.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  assert.equal(publicGetRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.deepEqual(publicGetRes.sentBody, jpeg);
+
+  // Reject malformed poster ID
+  const badIdRes = makeMockRes();
+  await handleInstagramRequest(
+    'poster',
+    { method: 'GET', headers: {}, url: '/api/instagram/poster/bad-id', params: { id: 'bad-id' } },
+    badIdRes,
+    { verifyAdmin: denyAuth, storage, env: TEST_ENV }
+  );
+  assert.equal(badIdRes.statusCode, 400);
+});
+
+test('full mocked one-click organic publish succeeds, persists published state, and never leaks secrets', async () => {
+  const storage = createMemoryInstagramStorage();
+  await storage.saveConnection(makeStoredConnection());
+  const posterId = crypto.randomUUID();
+  const jpeg = makeMinimalJpeg(1080, 1350);
+  await storage.savePoster({
+    id: posterId,
+    listingCode: 'WB-202',
+    contentType: 'image/jpeg',
+    bytes: jpeg,
+    width: 1080,
+    height: 1350,
+    sizeBytes: jpeg.length,
+    sha256: crypto.createHash('sha256').update(jpeg).digest('hex'),
+    createdBy: 'admin@withbrokers.in',
+    createdAt: new Date().toISOString(),
+  });
+
+  const calledUrls: string[] = [];
+  const fetchImpl = async (input: URL | RequestInfo) => {
+    const url = getReqUrl(input);
+    calledUrls.push(url);
+    if (url.includes('/me/permissions')) {
+      return makeJsonResponse(200, {
+        data: [
+          { permission: 'instagram_basic', status: 'granted' },
+          { permission: 'instagram_content_publish', status: 'granted' },
+        ],
+      });
+    }
+    if (url.includes('/content_publishing_limit')) {
+      return makeJsonResponse(200, {
+        data: [{ quota_usage: 3, config: { quota_total: 50, quota_duration: 86400 } }],
+      });
+    }
+    if (url.endsWith('/media')) {
+      return makeJsonResponse(200, { id: 'container-999' });
+    }
+    if (url.includes('/container-999?fields=status_code')) {
+      return makeJsonResponse(200, { status_code: 'FINISHED' });
+    }
+    if (url.endsWith('/media_publish')) {
+      return makeJsonResponse(200, { id: 'media-777' });
+    }
+    if (url.includes('/media-777?fields=id,permalink')) {
+      return makeJsonResponse(200, {
+        id: 'media-777',
+        permalink: 'https://www.instagram.com/p/WB202POST/',
+        timestamp: '2026-12-18T10:00:00+0000',
+      });
+    }
+    return makeJsonResponse(404, { error: { message: 'Unexpected URL' } });
+  };
+
+  const result = await executeOneClickInstagramPublish({
+    idempotencyKey: 'idem-key-wb202-001',
+    listingKind: 'property',
+    listingCode: 'WB-202',
+    listingTitle: '2BHK Flat in Wakad',
+    locality: 'Wakad',
+    monthlyRent: 24000,
+    deposit: 50000,
+    propertyType: '2BHK',
+    posterId,
+    posterTheme: 'purple',
+    posterAspect: '4:5',
+    posterHeadline: '2BHK Flat in Wakad',
+    posterSubheadline: 'Wakad · Semi-Furnished',
+    posterBadgeText: 'Available Flat',
+    sourceImageUrl: '/api/property-image/123',
+    caption: 'Available 2BHK Flat in Wakad with covered parking.',
+    hashtags: ['#WithBroker', '#PuneRentals'],
+    expectedAccountHandle: '@with_brokers',
+    adminEmail: 'admin@withbrokers.in',
+    storage,
+    fetchImpl,
+    env: TEST_ENV,
+    containerPollDelayMs: 0,
+  });
+
+  assert.equal(result.mediaId, 'media-777');
+  assert.equal(result.containerId, 'container-999');
+  assert.equal(result.permalink, 'https://www.instagram.com/p/WB202POST/');
+  assert.equal(result.post.status, 'published');
+  assert.equal(result.quota?.usage, 4);
+  assert.ok(calledUrls.some((u) => u.includes('/media_publish')));
+
+  const serialized = JSON.stringify(result);
+  assert.equal(serialized.includes(TEST_ACCESS_TOKEN), false);
+  assert.equal(serialized.includes(TEST_APP_SECRET), false);
+
+  // Repeating same idempotency key is rejected (409)
+  await assert.rejects(
+    () =>
+      executeOneClickInstagramPublish({
+        idempotencyKey: 'idem-key-wb202-001',
+        listingKind: 'property',
+        listingCode: 'WB-202',
+        listingTitle: '2BHK Flat in Wakad',
+        locality: 'Wakad',
+        monthlyRent: 24000,
+        deposit: 50000,
+        propertyType: '2BHK',
+        posterId,
+        posterTheme: 'purple',
+        posterAspect: '4:5',
+        posterHeadline: '2BHK Flat in Wakad',
+        posterSubheadline: 'Wakad · Semi-Furnished',
+        posterBadgeText: 'Available Flat',
+        sourceImageUrl: '/api/property-image/123',
+        caption: 'Available 2BHK Flat in Wakad with covered parking.',
+        hashtags: ['#WithBroker'],
+        adminEmail: 'admin@withbrokers.in',
+        storage,
+        fetchImpl,
+        env: TEST_ENV,
+        containerPollDelayMs: 0,
+      }),
+    (err: unknown) => err instanceof InstagramPublishError && err.httpStatus === 409
+  );
+
+  // Publishing same listing again with new key blocked unless allowDuplicateListing === true
+  await assert.rejects(
+    () =>
+      executeOneClickInstagramPublish({
+        idempotencyKey: 'idem-key-wb202-002',
+        listingKind: 'property',
+        listingCode: 'WB-202',
+        listingTitle: '2BHK Flat in Wakad',
+        locality: 'Wakad',
+        monthlyRent: 24000,
+        deposit: 50000,
+        propertyType: '2BHK',
+        posterId,
+        posterTheme: 'purple',
+        posterAspect: '4:5',
+        posterHeadline: '2BHK Flat in Wakad',
+        posterSubheadline: 'Wakad · Semi-Furnished',
+        posterBadgeText: 'Available Flat',
+        sourceImageUrl: '/api/property-image/123',
+        caption: 'Available 2BHK Flat in Wakad with covered parking.',
+        hashtags: ['#WithBroker'],
+        adminEmail: 'admin@withbrokers.in',
+        storage,
+        fetchImpl,
+        env: TEST_ENV,
+        containerPollDelayMs: 0,
+      }),
+    (err: unknown) => err instanceof InstagramPublishError && err.code === 'DUPLICATE_LISTING'
+  );
+
+  // Protected published post cannot be deleted
+  const delResult = await storage.deletePost(result.post.id);
+  assert.deepEqual(delResult, { deleted: false, reason: 'protected_status' });
+});
+
+test('missing publish permission, container ERROR, quota limit, expired token, and uncertain media_publish fail safely', async () => {
+  const storage = createMemoryInstagramStorage();
+  await storage.saveConnection(makeStoredConnection({ grantedPermissions: ['instagram_basic'] }));
+  const posterId = crypto.randomUUID();
+  const jpeg = makeMinimalJpeg(1080, 1080);
+  await storage.savePoster({
+    id: posterId,
+    listingCode: 'WB-303',
+    contentType: 'image/jpeg',
+    bytes: jpeg,
+    width: 1080,
+    height: 1080,
+    sizeBytes: jpeg.length,
+    sha256: crypto.createHash('sha256').update(jpeg).digest('hex'),
+    createdBy: 'admin@withbrokers.in',
+    createdAt: new Date().toISOString(),
+  });
+
+  const baseInput = {
+    listingKind: 'property' as const,
+    listingCode: 'WB-303',
+    listingTitle: '1BHK in Kothrud',
+    locality: 'Kothrud',
+    monthlyRent: 16000,
+    deposit: 32000,
+    propertyType: '1BHK',
+    posterId,
+    posterTheme: 'light' as const,
+    posterAspect: '1:1' as const,
+    posterHeadline: '1BHK in Kothrud',
+    posterSubheadline: 'Kothrud · Furnished',
+    posterBadgeText: 'Available',
+    sourceImageUrl: '/api/property-image/123',
+    caption: 'Furnished 1BHK in Kothrud near metro.',
+    hashtags: ['#WithBroker'],
+    adminEmail: 'admin@withbrokers.in',
+    storage,
+    env: TEST_ENV,
+    containerPollDelayMs: 0,
+  };
+
+  // 1. Missing publish permission (live check)
+  await assert.rejects(
+    () =>
+      executeOneClickInstagramPublish({
+        ...baseInput,
+        idempotencyKey: 'idem-missing-perm-1',
+        fetchImpl: async () =>
+          makeJsonResponse(200, { data: [{ permission: 'instagram_basic', status: 'granted' }] }),
+      }),
+    (err: unknown) => err instanceof InstagramPublishError && err.code === 'PUBLISH_PERMISSION_MISSING' && err.httpStatus === 403
+  );
+
+  // Restore granted permission for remaining tests
+  await storage.saveConnection(makeStoredConnection());
+
+  // 2. Quota reached (429)
+  await assert.rejects(
+    () =>
+      executeOneClickInstagramPublish({
+        ...baseInput,
+        idempotencyKey: 'idem-quota-limit-1',
+        fetchImpl: async (input: URL | RequestInfo) => {
+          const url = getReqUrl(input);
+          if (url.includes('/me/permissions')) {
+            return makeJsonResponse(200, {
+              data: [
+                { permission: 'instagram_basic', status: 'granted' },
+                { permission: 'instagram_content_publish', status: 'granted' },
+              ],
+            });
+          }
+          if (url.includes('/content_publishing_limit')) {
+            return makeJsonResponse(200, { data: [{ quota_usage: 50, config: { quota_total: 50, quota_duration: 86400 } }] });
+          }
+          return makeJsonResponse(404, {});
+        },
+      }),
+    (err: unknown) => err instanceof InstagramPublishError && err.httpStatus === 429
+  );
+
+  // 3. Container ERROR -> retrySafe: true
+  await assert.rejects(
+    () =>
+      executeOneClickInstagramPublish({
+        ...baseInput,
+        idempotencyKey: 'idem-container-err-1',
+        fetchImpl: async (input: URL | RequestInfo) => {
+          const url = getReqUrl(input);
+          if (url.includes('/me/permissions')) {
+            return makeJsonResponse(200, {
+              data: [
+                { permission: 'instagram_basic', status: 'granted' },
+                { permission: 'instagram_content_publish', status: 'granted' },
+              ],
+            });
+          }
+          if (url.includes('/content_publishing_limit')) {
+            return makeJsonResponse(200, { data: [{ quota_usage: 1, config: { quota_total: 50, quota_duration: 86400 } }] });
+          }
+          if (url.endsWith('/media')) {
+            return makeJsonResponse(200, { id: 'container-err' });
+          }
+          if (url.includes('/container-err')) {
+            return makeJsonResponse(200, { status_code: 'ERROR', status: 'Image aspect ratio rejected' });
+          }
+          return makeJsonResponse(404, {});
+        },
+      }),
+    (err: unknown) => err instanceof InstagramPublishError && err.code === 'CONTAINER_ERROR' && err.retrySafe === true
+  );
+
+  // 4. Uncertain media_publish timeout/500 -> retrySafe: false and ZERO auto-retry
+  let publishAttempts = 0;
+  await assert.rejects(
+    () =>
+      executeOneClickInstagramPublish({
+        ...baseInput,
+        idempotencyKey: 'idem-uncertain-pub-1',
+        fetchImpl: async (input: URL | RequestInfo) => {
+          const url = getReqUrl(input);
+          if (url.includes('/me/permissions')) {
+            return makeJsonResponse(200, {
+              data: [
+                { permission: 'instagram_basic', status: 'granted' },
+                { permission: 'instagram_content_publish', status: 'granted' },
+              ],
+            });
+          }
+          if (url.includes('/content_publishing_limit')) {
+            return makeJsonResponse(200, { data: [{ quota_usage: 1, config: { quota_total: 50, quota_duration: 86400 } }] });
+          }
+          if (url.endsWith('/media')) {
+            return makeJsonResponse(200, { id: 'container-uncertain' });
+          }
+          if (url.includes('/container-uncertain')) {
+            return makeJsonResponse(200, { status_code: 'FINISHED' });
+          }
+          if (url.endsWith('/media_publish')) {
+            publishAttempts += 1;
+            throw new Error(`Socket hang up ${TEST_ACCESS_TOKEN}`);
+          }
+          return makeJsonResponse(404, {});
+        },
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof InstagramPublishError);
+      assert.equal(err.code, 'PUBLISH_OUTCOME_UNCERTAIN');
+      assert.equal(err.retrySafe, false);
+      assert.equal(err.message.includes(TEST_ACCESS_TOKEN), false);
+      return true;
+    }
+  );
+  assert.equal(publishAttempts, 1, 'media_publish must never be auto-retried');
+
+  const uncertainRow = await storage.getPostByIdempotencyKey('idem-uncertain-pub-1');
+  assert.equal(uncertainRow?.status, 'failed');
+  assert.equal(uncertainRow?.retrySafe, false);
+  assert.equal(uncertainRow?.failureReason?.includes(TEST_ACCESS_TOKEN), false);
+
+  // 5. Expired token check
+  await assert.rejects(
+    () =>
+      executeOneClickInstagramPublish({
+        ...baseInput,
+        idempotencyKey: 'idem-expired-token-1',
+        fetchImpl: async () =>
+          makeJsonResponse(401, {
+            error: { message: 'Error validating access token', code: 190 },
+          }),
+      }),
+    (err: unknown) => err instanceof InstagramPublishError && err.httpStatus === 401
+  );
+});
+
+test('summarizeInstagramPublishingHistory and validateManualPublishPrerequisites behave deterministically', () => {
+  const counts = summarizeInstagramPublishingHistory([
+    { status: 'published' },
+    { status: 'draft' },
+    { status: 'failed' },
+    { status: 'publishing' },
+    { status: 'scheduled' },
+  ] as any);
+  assert.deepEqual(counts, { published: 1, drafts: 1, publishing: 1, failed: 1, scheduled: 1 });
+
+  const notConnected = validateManualPublishPrerequisites({
+    connection: DEFAULT_INSTAGRAM_CONNECTION,
+    listing: null,
+    caption: 'Hello world',
+    hashtags: [],
+  });
+  assert.equal(notConnected.ok, false);
+
+  const missingPerm = validateManualPublishPrerequisites({
+    connection: { ...DEFAULT_INSTAGRAM_CONNECTION, connected: true, publishPermissionGranted: false },
+    listing: null,
+    caption: 'Hello world',
+    hashtags: [],
+  });
+  assert.equal(missingPerm.ok, false);
+  assert.match(missingPerm.reason || '', /instagram_content_publish/);
+
+  const localhostWarn = validateManualPublishPrerequisites({
+    connection: {
+      ...DEFAULT_INSTAGRAM_CONNECTION,
+      connected: true,
+      publishPermissionGranted: true,
+      publicMediaReachable: false,
+    },
+    listing: null,
+    caption: 'Hello world',
+    hashtags: [],
+  });
+  assert.equal(localhostWarn.ok, false);
+  assert.match(localhostWarn.reason || '', /HTTPS/i);
+
+  const ready = validateManualPublishPrerequisites({
+    connection: {
+      ...DEFAULT_INSTAGRAM_CONNECTION,
+      connected: true,
+      accountHandle: '@with_brokers',
+      publishPermissionGranted: true,
+      publishPermissionName: 'instagram_content_publish',
+      publicMediaReachable: true,
+      canPublishNow: true,
+    },
+    listing: {
+      id: 'property:WB-1',
+      kind: 'property',
+      code: 'WB-1',
+      title: '2BHK in Baner',
+      subtitle: '2BHK',
+      locality: 'Baner',
+      monthlyRent: 25000,
+      deposit: 50000,
+      furnishing: 'Semi-Furnished',
+      availableFrom: 'Immediate',
+      badgeText: 'Available',
+      highlights: [],
+      images: [],
+      shareUrl: 'https://www.withbrokers.in/property/WB-1',
+      updatedAt: new Date().toISOString(),
+    },
+    caption: '2BHK flat available in Baner.',
+    hashtags: ['#WithBroker'],
+  });
+  assert.equal(ready.ok, true);
+});
+
+test('buildPublicInstagramStatus enforces INSTAGRAM_ALLOWED_USERNAME before enabling Publish Now', () => {
+  const cfg = getMetaInstagramConfig({ env: TEST_ENV });
+  const conn = makeStoredConnection({ username: 'with_brokers' });
+
+  const allowed = buildPublicInstagramStatus({
+    connection: conn,
+    config: cfg,
+    storageMode: 'postgres',
+    publicMediaOrigin: 'https://www.withbrokers.in',
+    publicMediaReachable: true,
+    allowedUsername: 'with_brokers',
+  });
+  assert.equal(allowed.canPublishNow, true);
+
+  const blocked = buildPublicInstagramStatus({
+    connection: conn,
+    config: cfg,
+    storageMode: 'postgres',
+    publicMediaOrigin: 'https://www.withbrokers.in',
+    publicMediaReachable: true,
+    allowedUsername: 'other_account',
+  });
+  assert.equal(blocked.canPublishNow, false);
+  assert.match(blocked.publishingDisabledReason || '', /@other_account/);
+});

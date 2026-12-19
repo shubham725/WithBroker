@@ -9,15 +9,18 @@ import { getPublicRoommateShareUrl } from './roommateLogic';
 
 export type InstagramListingKind = 'property' | 'roommate';
 
-export type InstagramPostStatus = 'draft' | 'scheduled' | 'published';
+export type InstagramPostStatus = 'draft' | 'publishing' | 'scheduled' | 'published' | 'failed';
 
 export type InstagramPosterTheme = 'purple' | 'midnight' | 'light';
+
+export type InstagramPosterAspect = '4:5' | '1:1';
 
 export interface InstagramSelectableListing {
   id: string;
   kind: InstagramListingKind;
   code: string;
   title: string;
+  propertyType?: string;
   subtitle: string;
   locality: string;
   monthlyRent: number;
@@ -33,16 +36,29 @@ export interface InstagramSelectableListing {
 
 export interface InstagramPostRecord {
   id: string;
+  idempotencyKey?: string;
   listingKind: InstagramListingKind;
   listingCode: string;
   listingTitle: string;
+  propertyType?: string;
   locality: string;
   monthlyRent: number;
+  deposit?: number | null;
   imageUrl: string;
   posterHeadline: string;
   posterSubheadline: string;
   posterBadgeText: string;
   posterTheme: InstagramPosterTheme;
+  posterAspect?: InstagramPosterAspect;
+  posterId?: string | null;
+  posterUrl?: string | null;
+  igContainerId?: string | null;
+  igMediaId?: string | null;
+  permalink?: string | null;
+  instagramUsername?: string | null;
+  failureCode?: string | null;
+  failureReason?: string | null;
+  retrySafe?: boolean;
   caption: string;
   hashtags: string[];
   status: InstagramPostStatus;
@@ -88,6 +104,13 @@ export interface InstagramConnectionState {
   reason: string;
   error?: string | null;
   autoPublishingEnabled?: boolean;
+  schedulingEnabled?: boolean;
+  publishPermissionGranted?: boolean;
+  publishPermissionName?: string | null;
+  canPublishNow?: boolean;
+  publicMediaOrigin?: string;
+  publicMediaReachable?: boolean;
+  publishingDisabledReason?: string | null;
 }
 
 export const DEFAULT_INSTAGRAM_CONNECTION: InstagramConnectionState = {
@@ -114,9 +137,16 @@ export const DEFAULT_INSTAGRAM_CONNECTION: InstagramConnectionState = {
   expiresAt: null,
   lastVerifiedAt: null,
   reason:
-    'Checking Instagram Unified Login connection status. Direct publishing remains disabled until automatic publishing is enabled.',
+    'Checking Instagram Unified Login connection status. Unattended scheduled publishing remains disabled.',
   error: null,
   autoPublishingEnabled: false,
+  schedulingEnabled: false,
+  publishPermissionGranted: false,
+  publishPermissionName: null,
+  canPublishNow: false,
+  publicMediaOrigin: 'https://www.withbrokers.in',
+  publicMediaReachable: false,
+  publishingDisabledReason: null,
 };
 
 export const MAX_INSTAGRAM_CAPTION_LENGTH = 2200;
@@ -149,6 +179,7 @@ export function getEligibleInstagramListings(
         kind: 'property',
         code: p.propertyCode,
         title: p.title,
+        propertyType: p.propertyType,
         subtitle: `${p.propertyType} · ${p.locality} · ${p.furnishing}`,
         locality: p.locality,
         monthlyRent: p.monthlyRent,
@@ -181,6 +212,7 @@ export function getEligibleInstagramListings(
         kind: 'roommate',
         code: r.listingCode,
         title: `${r.roomType} Roommate in ${r.location}`,
+        propertyType: r.roomType,
         subtitle: `${listingKindLabel} · ${r.location} · ${r.furnishing}`,
         locality: r.location,
         monthlyRent: r.rent,
@@ -233,8 +265,10 @@ export function generateInstagramCaption(listing: InstagramSelectableListing): s
       ? `Available for Rent in ${listing.locality}: ${listing.title}`
       : `${listing.badgeText} in ${listing.locality} — ${listing.title}`,
     '',
+    ...(listing.propertyType ? [`Property Type: ${listing.propertyType}`] : []),
     `Rent: ${rentStr}`,
     ...(depositStr ? [depositStr] : []),
+    `Location: ${listing.locality}`,
     `Furnishing: ${listing.furnishing}`,
     `Available From: ${listing.availableFrom}`,
     ...(listing.highlights.length > 0 ? [`Highlights: ${listing.highlights.join(' · ')}`] : []),
@@ -420,6 +454,94 @@ export function summarizeInstagramQueue(posts: InstagramPostRecord[]): {
   return { published, drafts, scheduled };
 }
 
+export function summarizeInstagramPublishingHistory(posts: InstagramPostRecord[]): {
+  published: number;
+  drafts: number;
+  publishing: number;
+  failed: number;
+  scheduled: number;
+} {
+  let published = 0;
+  let drafts = 0;
+  let publishing = 0;
+  let failed = 0;
+  let scheduled = 0;
+  for (const post of posts) {
+    if (post.status === 'published') published += 1;
+    else if (post.status === 'publishing') publishing += 1;
+    else if (post.status === 'failed') failed += 1;
+    else if (post.status === 'scheduled') scheduled += 1;
+    else drafts += 1;
+  }
+  return { published, drafts, publishing, failed, scheduled };
+}
+
+export interface ManualPublishPrerequisitesInput {
+  connection: InstagramConnectionState;
+  listing: InstagramSelectableListing | null;
+  caption: string;
+  hashtags: string[];
+}
+
+export function validateManualPublishPrerequisites(
+  input: ManualPublishPrerequisitesInput
+): { ok: boolean; reason?: string } {
+  if (!input.connection.connected) {
+    return {
+      ok: false,
+      reason: 'Connect your Instagram Business account before publishing.',
+    };
+  }
+  if (!input.connection.publishPermissionGranted) {
+    return {
+      ok: false,
+      reason:
+        'Missing Instagram publishing permission (instagram_content_publish). Add it in Meta Developer Dashboard and click Reconnect Instagram.',
+    };
+  }
+  if (!input.connection.publicMediaReachable) {
+    return {
+      ok: false,
+      reason:
+        'Meta needs a public HTTPS poster URL (https://www.withbrokers.in). Publish from the live production site or set INSTAGRAM_PUBLIC_MEDIA_ORIGIN.',
+    };
+  }
+  if (!input.connection.canPublishNow) {
+    return {
+      ok: false,
+      reason:
+        input.connection.publishingDisabledReason ||
+        'Organic publishing prerequisites are not yet verified.',
+    };
+  }
+  if (!input.listing) {
+    return {
+      ok: false,
+      reason: 'Select an approved and available property or roommate listing first.',
+    };
+  }
+  const trimmedCaption = input.caption.trim();
+  if (trimmedCaption.length < 5) {
+    return {
+      ok: false,
+      reason: 'Enter a caption of at least 5 characters before publishing.',
+    };
+  }
+  if (trimmedCaption.length > MAX_INSTAGRAM_CAPTION_LENGTH) {
+    return {
+      ok: false,
+      reason: `Caption exceeds Instagram's ${MAX_INSTAGRAM_CAPTION_LENGTH}-character limit.`,
+    };
+  }
+  if (input.hashtags.length > MAX_INSTAGRAM_HASHTAGS) {
+    return {
+      ok: false,
+      reason: `Instagram allows at most ${MAX_INSTAGRAM_HASHTAGS} hashtags per post.`,
+    };
+  }
+  return { ok: true };
+}
+
 export function loadStoredInstagramPosts(): InstagramPostRecord[] {
   if (typeof window === 'undefined') return [];
   try {
@@ -434,7 +556,11 @@ export function loadStoredInstagramPosts(): InstagramPostRecord[] {
         typeof item.id === 'string' &&
         typeof item.listingCode === 'string' &&
         typeof item.caption === 'string' &&
-        (item.status === 'draft' || item.status === 'scheduled' || item.status === 'published')
+        (item.status === 'draft' ||
+          item.status === 'publishing' ||
+          item.status === 'scheduled' ||
+          item.status === 'published' ||
+          item.status === 'failed')
     );
   } catch {
     return [];

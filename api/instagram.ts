@@ -17,6 +17,10 @@ const ALLOWED_ACTIONS = new Set<InstagramAction>([
   'callback',
   'status',
   'disconnect',
+  'poster',
+  'source-image',
+  'posts',
+  'publish',
 ]);
 
 function resolveInstagramAction(req: VercelRequest): InstagramAction | null {
@@ -31,6 +35,9 @@ function resolveInstagramAction(req: VercelRequest): InstagramAction | null {
     const paramAction = parsed.searchParams.get('action')?.trim();
     if (paramAction && ALLOWED_ACTIONS.has(paramAction as InstagramAction)) {
       return paramAction as InstagramAction;
+    }
+    if (/^\/api\/instagram\/poster\/[^/]+(?:\.jpg)?\/?$/i.test(parsed.pathname)) {
+      return 'poster';
     }
     const match = /^\/api\/instagram\/([a-z-]+)\/?$/i.exec(parsed.pathname);
     if (match?.[1] && ALLOWED_ACTIONS.has(match[1].toLowerCase() as InstagramAction)) {
