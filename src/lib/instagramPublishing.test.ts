@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import {
   buildCombinedInstagramCaption,
@@ -21,8 +23,19 @@ import {
   getMetaInstagramConfig,
 } from './instagramOAuth.ts';
 import { handleInstagramRequest } from './instagramHttpHandler.ts';
-import { createMemoryInstagramStorage, type StoredInstagramConnection } from './instagramStorage.ts';
-import { buildPosterSpec, POSTER_THEMES, wrapTextLines } from '../utils/instagramPosterSpec.ts';
+import {
+  createMemoryInstagramStorage,
+  sanitizeStoredPosterDesign,
+  type StoredInstagramConnection,
+  type StoredPosterDesign,
+} from './instagramStorage.ts';
+import {
+  buildPosterSpec,
+  POSTER_TEMPLATES,
+  POSTER_THEMES,
+  resolveRestoredPosterDesign,
+  wrapTextLines,
+} from '../utils/instagramPosterSpec.ts';
 import {
   DEFAULT_INSTAGRAM_CONNECTION,
   summarizeInstagramPublishingHistory,
@@ -766,4 +779,330 @@ test('buildPublicInstagramStatus enforces INSTAGRAM_ALLOWED_USERNAME before enab
   });
   assert.equal(blocked.canPublishNow, false);
   assert.match(blocked.publishingDisabledReason || '', /@other_account/);
+});
+
+test('draft save-and-restore preserves all 6 templates, custom colors, rent style, visibility, headline, photo, and aspect ratio', async () => {
+  const storage = createMemoryInstagramStorage();
+  const allowAuth = async () => ({ ok: true as const, uid: 'admin-1', email: 'admin@withbrokers.in' });
+  const rentStyles = ['solid', 'outlined', 'minimal'] as const;
+
+  // Save a distinct draft for every single one of the 6 premium templates
+  for (let i = 0; i < POSTER_TEMPLATES.length; i += 1) {
+    const tpl = POSTER_TEMPLATES[i];
+    const aspect = i % 2 === 0 ? '4:5' : '1:1';
+    const customDesign: StoredPosterDesign = {
+      templateId: tpl.id,
+      brandColor: i % 2 === 0 ? '#0F6B4E' : '#312E81',
+      rentHighlightStyle: rentStyles[i % rentStyles.length],
+      fieldVisibility: {
+        showDeposit: i % 2 === 0,
+        showPropertyType: true,
+        showFurnishing: i !== 1,
+        showLocation: true,
+        showListingId: i % 3 !== 0,
+        showAvailability: i % 2 === 1,
+        showBrokerage: i === 2 || i === 5,
+        showContact: i !== 4,
+      },
+    };
+    const saveRes = makeMockRes();
+    await handleInstagramRequest(
+      'posts',
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer valid' },
+        body: {
+          id: `draft-tpl-${tpl.id}`,
+          listingKind: tpl.id === 'roommate_special' ? 'roommate' : 'property',
+          listingCode: `WB-TPL-${i + 1}`,
+          listingTitle: `Full Title for ${tpl.name}`,
+          propertyType: '2BHK',
+          locality: 'Baner',
+          monthlyRent: 26000 + i * 1000,
+          deposit: 52000,
+          imageUrl: `https://www.withbrokers.in/api/property-image/photo-${i + 1}`,
+          posterHeadline: `Headline ${tpl.shortLabel}`,
+          posterSubheadline: `Sub ${tpl.shortLabel}`,
+          posterBadgeText: `BADGE ${i + 1}`,
+          posterTheme: 'purple', // Deliberately mismatched legacy hint; posterDesign must win!
+          posterAspect: aspect,
+          posterDesign: customDesign,
+          caption: `Available rental listing using ${tpl.name} template.`,
+          hashtags: ['#WithBroker', '#PuneRentals'],
+        },
+      },
+      saveRes,
+      { verifyAdmin: allowAuth, storage, env: TEST_ENV }
+    );
+    assert.equal(saveRes.statusCode, 200, `Save draft failed for ${tpl.id}`);
+    const savedBody = saveRes.jsonBody as { ok: boolean; post: any };
+    assert.equal(savedBody.ok, true);
+    assert.equal(savedBody.post.posterTheme, tpl.dbTheme, 'Legacy posterTheme must sync to selected template');
+    assert.deepEqual(savedBody.post.posterDesign, customDesign);
+  }
+
+  // Re-fetch all drafts via GET /api/instagram/posts and verify exact restoration
+  const listRes = makeMockRes();
+  await handleInstagramRequest(
+    'posts',
+    { method: 'GET', headers: { authorization: 'Bearer valid' } },
+    listRes,
+    { verifyAdmin: allowAuth, storage, env: TEST_ENV }
+  );
+  assert.equal(listRes.statusCode, 200);
+  const { posts } = listRes.jsonBody as { ok: boolean; posts: any[] };
+  assert.equal(posts.length, 6);
+
+  for (let i = 0; i < POSTER_TEMPLATES.length; i += 1) {
+    const tpl = POSTER_TEMPLATES[i];
+    const found = posts.find((p) => p.id === `draft-tpl-${tpl.id}`);
+    assert.ok(found, `Draft missing for ${tpl.id}`);
+    const restored = resolveRestoredPosterDesign(found);
+    assert.equal(restored.usedLegacyFallback, false);
+    assert.equal(restored.templateId, tpl.id);
+    assert.equal(restored.brandColor, i % 2 === 0 ? '#0F6B4E' : '#312E81');
+    assert.equal(restored.rentHighlightStyle, rentStyles[i % rentStyles.length]);
+    assert.equal(restored.aspectRatio, i % 2 === 0 ? '4:5' : '1:1');
+    assert.equal(restored.posterHeadline, `Headline ${tpl.shortLabel}`);
+    assert.equal(restored.posterSubheadline, `Sub ${tpl.shortLabel}`);
+    assert.equal(restored.posterBadgeText, `BADGE ${i + 1}`);
+    assert.equal(restored.imageUrl, `https://www.withbrokers.in/api/property-image/photo-${i + 1}`);
+    assert.equal(restored.fieldVisibility.showDeposit, i % 2 === 0);
+    assert.equal(restored.fieldVisibility.showAvailability, i % 2 === 1);
+    assert.equal(restored.fieldVisibility.showBrokerage, i === 2 || i === 5);
+    assert.equal(restored.fieldVisibility.showContact, i !== 4);
+
+    // Mutate restored visibility to confirm storage isolation
+    restored.fieldVisibility.showContact = !restored.fieldVisibility.showContact;
+  }
+
+  // Re-reading a single draft proves storage wasn't mutated (index 4 saved showContact: false)
+  const storedCheck = await storage.getPost('draft-tpl-bold_rent_highlight');
+  assert.equal(storedCheck?.posterDesign?.fieldVisibility.showContact, false);
+
+  // Overwriting an existing draft updates its design cleanly while preserving its id
+  const updatedDesign: StoredPosterDesign = {
+    templateId: 'luxury_black_gold',
+    brandColor: '#701A75',
+    rentHighlightStyle: 'minimal',
+    fieldVisibility: {
+      showDeposit: false,
+      showPropertyType: true,
+      showFurnishing: true,
+      showLocation: false,
+      showListingId: true,
+      showAvailability: true,
+      showBrokerage: false,
+      showContact: true,
+    },
+  };
+  const overwriteRes = makeMockRes();
+  await handleInstagramRequest(
+    'posts',
+    {
+      method: 'POST',
+      headers: { authorization: 'Bearer valid' },
+      body: {
+        id: 'draft-tpl-royal_purple',
+        listingCode: 'WB-TPL-1',
+        listingTitle: 'Updated Listing Title',
+        imageUrl: 'https://www.withbrokers.in/api/property-image/photo-updated',
+        posterHeadline: 'Updated Luxury Headline',
+        posterAspect: '1:1',
+        posterDesign: updatedDesign,
+        caption: 'Updated caption after reopening saved draft.',
+        hashtags: ['#WithBroker'],
+      },
+    },
+    overwriteRes,
+    { verifyAdmin: allowAuth, storage, env: TEST_ENV }
+  );
+  assert.equal(overwriteRes.statusCode, 200);
+  const overwritten = (overwriteRes.jsonBody as { post: any }).post;
+  assert.equal(overwritten.id, 'draft-tpl-royal_purple');
+  assert.equal(overwritten.posterTheme, 'midnight');
+  assert.equal(overwritten.posterAspect, '1:1');
+  assert.equal(overwritten.imageUrl, 'https://www.withbrokers.in/api/property-image/photo-updated');
+  assert.deepEqual(overwritten.posterDesign, updatedDesign);
+});
+
+test('malformed posterDesign is sanitized safely, legacy posts remain compatible, and publish preserves design + protection', async () => {
+  const storage = createMemoryInstagramStorage();
+  await storage.saveConnection(makeStoredConnection());
+  const allowAuth = async () => ({ ok: true as const, uid: 'admin-1', email: 'admin@withbrokers.in' });
+
+  // 1. Direct sanitizer safety
+  assert.equal(sanitizeStoredPosterDesign({ templateId: 'hacked' }), null);
+  const sanitized = sanitizeStoredPosterDesign({
+    templateId: 'bold_rent_highlight',
+    brandColor: 'javascript:alert(1)',
+    rentHighlightStyle: 'invalid',
+    fieldVisibility: { showDeposit: 'yes', showBrokerage: true },
+  });
+  assert.deepEqual(sanitized, {
+    templateId: 'bold_rent_highlight',
+    brandColor: '#6B1CD4',
+    rentHighlightStyle: 'solid',
+    fieldVisibility: {
+      showDeposit: true,
+      showPropertyType: true,
+      showFurnishing: true,
+      showLocation: true,
+      showListingId: true,
+      showAvailability: false,
+      showBrokerage: true,
+      showContact: true,
+    },
+  });
+
+  // 2. Legacy draft without posterDesign restores cleanly via posterTheme fallback
+  const legacyRes = makeMockRes();
+  await handleInstagramRequest(
+    'posts',
+    {
+      method: 'POST',
+      headers: { authorization: 'Bearer valid' },
+      body: {
+        id: 'draft-legacy-01',
+        listingKind: 'property',
+        listingCode: 'WB-LEG-1',
+        listingTitle: 'Legacy Draft Flat',
+        posterTheme: 'light',
+        posterAspect: '4:5',
+        posterHeadline: 'Legacy Draft Headline',
+        imageUrl: '/api/property-image/leg',
+        caption: 'Legacy draft saved before migration 004.',
+        hashtags: ['#WithBroker'],
+      },
+    },
+    legacyRes,
+    { verifyAdmin: allowAuth, storage, env: TEST_ENV }
+  );
+  assert.equal(legacyRes.statusCode, 200);
+  const legacyPost = (legacyRes.jsonBody as { post: any }).post;
+  assert.equal(legacyPost.posterDesign, null);
+  const legacyRestored = resolveRestoredPosterDesign(legacyPost);
+  assert.equal(legacyRestored.usedLegacyFallback, true);
+  assert.equal(legacyRestored.templateId, 'minimal_clean_white');
+
+  // 3. Publish via HTTP preserves exact posterDesign and blocks overwriting published post as draft (409)
+  const posterId = crypto.randomUUID();
+  const jpeg = makeMinimalJpeg(1080, 1080);
+  await storage.savePoster({
+    id: posterId,
+    listingCode: 'WB-PUB-404',
+    contentType: 'image/jpeg',
+    bytes: jpeg,
+    width: 1080,
+    height: 1080,
+    sizeBytes: jpeg.length,
+    sha256: crypto.createHash('sha256').update(jpeg).digest('hex'),
+    createdBy: 'admin@withbrokers.in',
+    createdAt: new Date().toISOString(),
+  });
+
+  const publishDesign: StoredPosterDesign = {
+    templateId: 'modern_real_estate',
+    brandColor: '#1E293B',
+    rentHighlightStyle: 'outlined',
+    fieldVisibility: {
+      showDeposit: true,
+      showPropertyType: true,
+      showFurnishing: true,
+      showLocation: true,
+      showListingId: true,
+      showAvailability: true,
+      showBrokerage: false,
+      showContact: true,
+    },
+  };
+
+  const fetchImpl = async (input: URL | RequestInfo) => {
+    const url = getReqUrl(input);
+    if (url.includes('/me/permissions')) {
+      return makeJsonResponse(200, {
+        data: [
+          { permission: 'instagram_basic', status: 'granted' },
+          { permission: 'instagram_content_publish', status: 'granted' },
+        ],
+      });
+    }
+    if (url.includes('/content_publishing_limit')) {
+      return makeJsonResponse(200, { data: [{ quota_usage: 0, config: { quota_total: 50, quota_duration: 86400 } }] });
+    }
+    if (url.endsWith('/media')) return makeJsonResponse(200, { id: 'c-404' });
+    if (url.includes('/c-404')) return makeJsonResponse(200, { status_code: 'FINISHED' });
+    if (url.endsWith('/media_publish')) return makeJsonResponse(200, { id: 'm-404' });
+    if (url.includes('/m-404')) {
+      return makeJsonResponse(200, { id: 'm-404', permalink: 'https://www.instagram.com/p/WB404/' });
+    }
+    return makeJsonResponse(404, {});
+  };
+
+  const pubRes = makeMockRes();
+  await handleInstagramRequest(
+    'publish',
+    {
+      method: 'POST',
+      headers: { authorization: 'Bearer valid' },
+      body: {
+        postId: 'post-pub-404',
+        idempotencyKey: 'idem-pub-design-404',
+        listingKind: 'property',
+        listingCode: 'WB-PUB-404',
+        listingTitle: 'Modern 2BHK in Kharadi',
+        locality: 'Kharadi',
+        monthlyRent: 32000,
+        deposit: 64000,
+        propertyType: '2BHK',
+        posterId,
+        posterTheme: 'purple',
+        posterAspect: '1:1',
+        posterHeadline: 'Modern 2BHK',
+        posterSubheadline: 'Kharadi · Furnished',
+        posterBadgeText: 'FOR RENT',
+        posterDesign: publishDesign,
+        imageUrl: 'https://www.withbrokers.in/api/property-image/pub-404',
+        caption: 'Spacious modern 2BHK flat available in Kharadi.',
+        hashtags: ['#WithBroker'],
+        expectedAccountHandle: '@with_brokers',
+      },
+    },
+    pubRes,
+    { verifyAdmin: allowAuth, storage, fetchImpl, env: TEST_ENV }
+  );
+  assert.equal(pubRes.statusCode, 200);
+  const pubPost = (pubRes.jsonBody as { post: any }).post;
+  assert.equal(pubPost.status, 'published');
+  assert.equal(pubPost.posterTheme, 'light');
+  assert.deepEqual(pubPost.posterDesign, publishDesign);
+
+  // Attempting to overwrite published post as a draft must still fail with 409 POST_PROTECTED
+  const protectRes = makeMockRes();
+  await handleInstagramRequest(
+    'posts',
+    {
+      method: 'POST',
+      headers: { authorization: 'Bearer valid' },
+      body: {
+        id: 'post-pub-404',
+        listingCode: 'WB-PUB-404',
+        caption: 'Trying to overwrite published post.',
+        hashtags: ['#WithBroker'],
+      },
+    },
+    protectRes,
+    { verifyAdmin: allowAuth, storage, env: TEST_ENV }
+  );
+  assert.equal(protectRes.statusCode, 409);
+  assert.equal((protectRes.jsonBody as { code: string }).code, 'POST_PROTECTED');
+});
+
+test('migration 004_instagram_poster_design.sql is additive, idempotent, and preserves existing constraints', () => {
+  const migrationPath = path.resolve(process.cwd(), 'migrations', '004_instagram_poster_design.sql');
+  assert.ok(fs.existsSync(migrationPath), 'Expected migrations/004_instagram_poster_design.sql to exist');
+  const sql = fs.readFileSync(migrationPath, 'utf8');
+  assert.match(sql, /ALTER\s+TABLE\s+crm_instagram_posts/i);
+  assert.match(sql, /ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+poster_design\s+JSONB\s+NULL/i);
+  assert.equal(/\b(DROP|TRUNCATE|DELETE|ALTER\s+COLUMN)\b/i.test(sql), false);
 });

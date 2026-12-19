@@ -25,9 +25,11 @@ import {
   validatePosterJpegBuffer,
 } from './instagramPublishing.ts';
 import {
+  deriveLegacyPosterTheme,
   InstagramStorageConfigError,
   parseCookies,
   resolveVerifiedInstagramStorageAdapter,
+  sanitizeStoredPosterDesign,
   type InstagramStorageAdapter,
   type StoredInstagramPost,
 } from './instagramStorage.ts';
@@ -124,6 +126,7 @@ function mapStoredPostToApiPost(post: StoredInstagramPost) {
     posterBadgeText: post.posterBadgeText,
     posterTheme: post.posterTheme,
     posterAspect: post.posterAspect,
+    posterDesign: post.posterDesign ?? null,
     posterId: post.posterId,
     posterUrl: post.posterUrl,
     igContainerId: post.igContainerId,
@@ -710,8 +713,8 @@ export async function handleInstagramRequest(
         }
 
         const nowIso = new Date().toISOString();
-        const posterTheme =
-          body.posterTheme === 'midnight' || body.posterTheme === 'light' ? body.posterTheme : 'purple';
+        const posterDesign = sanitizeStoredPosterDesign(body.posterDesign);
+        const posterTheme = deriveLegacyPosterTheme(posterDesign?.templateId, body.posterTheme);
         const posterAspect = body.posterAspect === '1:1' ? '1:1' : '4:5';
         const listingKind = body.listingKind === 'roommate' ? 'roommate' : 'property';
 
@@ -732,6 +735,7 @@ export async function handleInstagramRequest(
           posterHeadline: typeof body.posterHeadline === 'string' ? body.posterHeadline.trim().slice(0, 160) : listingTitle.slice(0, 160),
           posterSubheadline: typeof body.posterSubheadline === 'string' ? body.posterSubheadline.trim().slice(0, 200) : '',
           posterBadgeText: typeof body.posterBadgeText === 'string' ? body.posterBadgeText.trim().slice(0, 60) : '',
+          posterDesign,
           sourceImageUrl: typeof body.imageUrl === 'string' ? body.imageUrl.trim().slice(0, 1000) : '',
           caption,
           hashtags,
@@ -831,6 +835,8 @@ export async function handleInstagramRequest(
 
     try {
       const storage = deps.storage ?? (await resolveVerifiedInstagramStorageAdapter(env));
+      const posterDesign = sanitizeStoredPosterDesign(body.posterDesign);
+      const posterTheme = deriveLegacyPosterTheme(posterDesign?.templateId, body.posterTheme);
       const result = await executeOneClickInstagramPublish({
         postId: typeof body.postId === 'string' && body.postId.trim() ? body.postId.trim() : undefined,
         idempotencyKey,
@@ -842,12 +848,12 @@ export async function handleInstagramRequest(
         deposit: typeof body.deposit === 'number' && Number.isFinite(body.deposit) ? body.deposit : null,
         propertyType: typeof body.propertyType === 'string' ? body.propertyType.trim().slice(0, 80) : '',
         posterId,
-        posterTheme:
-          body.posterTheme === 'midnight' || body.posterTheme === 'light' ? body.posterTheme : 'purple',
+        posterTheme,
         posterAspect: body.posterAspect === '1:1' ? '1:1' : '4:5',
         posterHeadline: typeof body.posterHeadline === 'string' ? body.posterHeadline.trim().slice(0, 160) : listingTitle.slice(0, 160),
         posterSubheadline: typeof body.posterSubheadline === 'string' ? body.posterSubheadline.trim().slice(0, 200) : '',
         posterBadgeText: typeof body.posterBadgeText === 'string' ? body.posterBadgeText.trim().slice(0, 60) : '',
+        posterDesign,
         sourceImageUrl: typeof body.imageUrl === 'string' ? body.imageUrl.trim().slice(0, 1000) : '',
         caption: typeof body.caption === 'string' ? body.caption : '',
         hashtags: Array.isArray(body.hashtags)

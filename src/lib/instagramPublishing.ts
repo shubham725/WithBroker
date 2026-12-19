@@ -18,6 +18,7 @@ import type {
   StoredInstagramConnection,
   StoredInstagramPost,
   StoredInstagramPoster,
+  StoredPosterDesign,
 } from './instagramStorage.ts';
 
 export const PRODUCTION_PUBLIC_MEDIA_ORIGIN = 'https://www.withbrokers.in';
@@ -655,6 +656,7 @@ export interface ExecutePublishInput {
   posterHeadline: string;
   posterSubheadline: string;
   posterBadgeText: string;
+  posterDesign?: StoredPosterDesign | null;
   sourceImageUrl: string;
   caption: string;
   hashtags: string[];
@@ -854,6 +856,7 @@ export async function executeOneClickInstagramPublish(
     posterHeadline: input.posterHeadline,
     posterSubheadline: input.posterSubheadline,
     posterBadgeText: input.posterBadgeText,
+    posterDesign: input.posterDesign ?? null,
     sourceImageUrl: input.sourceImageUrl,
     caption: cleanCaption,
     hashtags: input.hashtags,

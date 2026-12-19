@@ -71,7 +71,8 @@ import {
   buildPosterSpec,
   buildShortPosterHeadline,
   getPosterTemplateById,
-  mapDbThemeToDefaultTemplate,
+  resolveRestoredPosterDesign,
+  type PosterDesignConfig,
   type PosterFieldVisibility,
   type PosterTemplateDefinition,
   type PosterTemplateId,
@@ -237,6 +238,7 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
   const [editingPostId, setEditingPostId] = useState<string | null>(null);
   const [selectedListingId, setSelectedListingId] = useState<string>('');
   const [selectedImageIndex, setSelectedImageIndex] = useState<number>(0);
+  const [restoredPhotoUrl, setRestoredPhotoUrl] = useState<string | null>(null);
   const [selectedTemplateId, setSelectedTemplateId] = useState<PosterTemplateId>('royal_purple');
   const [brandColor, setBrandColor] = useState<string>(POSTER_TEMPLATES[0].defaultAccentColor);
   const [rentHighlightStyle, setRentHighlightStyle] = useState<RentHighlightStyle>(
@@ -273,8 +275,18 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
   } | null>(null);
 
   const selectedTemplate = getPosterTemplateById(selectedTemplateId);
-  // Zero DB migration: map all 6 visual templates cleanly onto legacy DB enum
+  // Keep legacy DB theme key synced cleanly alongside exact posterDesign JSONB
   const posterTheme: InstagramPosterTheme = selectedTemplate.dbTheme;
+
+  const currentPosterDesign: PosterDesignConfig = useMemo(
+    () => ({
+      templateId: selectedTemplateId,
+      brandColor,
+      rentHighlightStyle,
+      fieldVisibility: { ...fieldVisibility },
+    }),
+    [selectedTemplateId, brandColor, rentHighlightStyle, fieldVisibility]
+  );
 
   const handleSelectTemplate = (templateId: PosterTemplateId) => {
     const template = getPosterTemplateById(templateId);
@@ -565,6 +577,7 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
   const applyListingToComposer = (listing: InstagramSelectableListing) => {
     setSelectedListingId(listing.id);
     setSelectedImageIndex(0);
+    setRestoredPhotoUrl(null);
     setPosterHeadline(buildShortPosterHeadline(listing.title, listing.locality) || listing.title);
     setPosterSubheadline(
       [listing.propertyType, listing.locality, listing.furnishing].filter(Boolean).join(' · ')
@@ -594,6 +607,7 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
       applyListingToComposer(eligibleListings[0]);
     } else {
       setSelectedListingId('');
+      setRestoredPhotoUrl(null);
       setPosterHeadline('');
       setPosterSubheadline('');
       setPosterBadgeText('');
@@ -617,7 +631,7 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
 
   const buildCurrentPosterSpec = (listing: InstagramSelectableListing) => {
     const activeImage =
-      listing.images[selectedImageIndex] || listing.images[0] || '';
+      restoredPhotoUrl || listing.images[selectedImageIndex] || listing.images[0] || '';
     const shortTitle = buildShortPosterHeadline(listing.title, listing.locality) || listing.title;
     return buildPosterSpec(
       {
@@ -699,7 +713,7 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
     setFormNotice(null);
 
     const activeImage =
-      selectedListing.images[selectedImageIndex] || selectedListing.images[0] || '';
+      restoredPhotoUrl || selectedListing.images[selectedImageIndex] || selectedListing.images[0] || '';
     const nowIso = new Date().toISOString();
     const draftPayload = {
       id: editingPostId || `draft-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -717,6 +731,7 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
       posterBadgeText: posterBadgeText.trim() || selectedListing.badgeText,
       posterTheme,
       posterAspect,
+      posterDesign: currentPosterDesign,
       caption: caption.trim(),
       hashtags,
     };
@@ -809,11 +824,23 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
       return;
     }
 
+    const overrideDesignState = overridePost ? resolveRestoredPosterDesign(overridePost) : null;
+    const activeDesign: PosterDesignConfig = overrideDesignState
+      ? {
+          templateId: overrideDesignState.templateId,
+          brandColor: overrideDesignState.brandColor,
+          rentHighlightStyle: overrideDesignState.rentHighlightStyle,
+          fieldVisibility: overrideDesignState.fieldVisibility,
+        }
+      : currentPosterDesign;
+
     const activeImage = overridePost
-      ? overridePost.imageUrl
-      : targetListing.images[selectedImageIndex] || targetListing.images[0] || '';
-    const activeAspect = overridePost?.posterAspect || posterAspect;
-    const activeThemeKey = overridePost?.posterTheme || posterTheme;
+      ? overrideDesignState?.imageUrl || targetListing.images[0] || ''
+      : restoredPhotoUrl || targetListing.images[selectedImageIndex] || targetListing.images[0] || '';
+    const activeAspect = overrideDesignState?.aspectRatio || posterAspect;
+    const activeThemeKey = overridePost
+      ? getPosterTemplateById(activeDesign.templateId).dbTheme
+      : posterTheme;
     const activeHeadline = overridePost?.posterHeadline || posterHeadline.trim() || targetListing.title;
     const activeSubheadline =
       overridePost?.posterSubheadline ||
@@ -855,15 +882,10 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
         },
         {
           aspectRatio: activeAspect,
-          templateId: overridePost
-            ? mapDbThemeToDefaultTemplate(
-                activeThemeKey,
-                targetListing.kind === 'roommate' ? 'room' : 'property'
-              )
-            : selectedTemplateId,
-          brandColor: overridePost ? undefined : brandColor,
-          rentHighlightStyle: overridePost ? undefined : rentHighlightStyle,
-          fields: overridePost ? DEFAULT_POSTER_FIELD_VISIBILITY : fieldVisibility,
+          templateId: activeDesign.templateId,
+          brandColor: activeDesign.brandColor,
+          rentHighlightStyle: activeDesign.rentHighlightStyle,
+          fields: activeDesign.fieldVisibility,
           headline:
             activeHeadline ||
             buildShortPosterHeadline(targetListing.title, targetListing.locality) ||
@@ -927,6 +949,7 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
           posterId: uploadJson.posterId,
           posterTheme: activeThemeKey,
           posterAspect: activeAspect,
+          posterDesign: activeDesign,
           posterHeadline: activeHeadline,
           posterSubheadline: activeSubheadline,
           posterBadgeText: activeBadge,
@@ -990,30 +1013,46 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
   };
 
   const handleLoadPostIntoComposer = (post: InstagramPostRecord) => {
+    const restored = resolveRestoredPosterDesign(post);
     setEditingPostId(post.id);
     const matching = eligibleListings.find(
       (item) => item.code === post.listingCode && item.kind === post.listingKind
     );
     if (matching) {
       setSelectedListingId(matching.id);
-      const imgIdx = matching.images.findIndex((u) => u === post.imageUrl);
-      setSelectedImageIndex(imgIdx >= 0 ? imgIdx : 0);
+      const imgIdx = restored.imageUrl
+        ? matching.images.findIndex((u) => u === restored.imageUrl)
+        : -1;
+      if (imgIdx >= 0) {
+        setSelectedImageIndex(imgIdx);
+        setRestoredPhotoUrl(null);
+      } else {
+        setSelectedImageIndex(0);
+        setRestoredPhotoUrl(restored.imageUrl || null);
+      }
+    } else {
+      setRestoredPhotoUrl(restored.imageUrl || null);
     }
-    setPosterHeadline(post.posterHeadline);
-    setPosterSubheadline(post.posterSubheadline);
-    setPosterBadgeText(post.posterBadgeText);
-    handleSelectTemplate(
-      mapDbThemeToDefaultTemplate(
-        post.posterTheme,
-        post.listingKind === 'roommate' ? 'room' : 'property'
-      )
-    );
-    setPosterAspect(post.posterAspect === '1:1' ? '1:1' : '4:5');
+
+    // Restore exact design fields directly without resetting brandColor or rentHighlightStyle
+    setSelectedTemplateId(restored.templateId);
+    setBrandColor(restored.brandColor);
+    setRentHighlightStyle(restored.rentHighlightStyle);
+    setFieldVisibility({ ...restored.fieldVisibility });
+    setPosterAspect(restored.aspectRatio);
+    setPosterHeadline(restored.posterHeadline);
+    setPosterSubheadline(restored.posterSubheadline);
+    setPosterBadgeText(restored.posterBadgeText);
     setCaption(post.caption);
     setHashtags(post.hashtags);
     setAllowDuplicateListing(false);
     setFormError(null);
-    setFormNotice(`Loaded ${post.listingCode} post into the studio.`);
+    const restoredTemplate = getPosterTemplateById(restored.templateId);
+    setFormNotice(
+      `Loaded ${post.listingCode} draft (${restoredTemplate.name}, ${restored.aspectRatio})${
+        restored.usedLegacyFallback ? ' using legacy theme defaults.' : ' with exact saved design.'
+      }`
+    );
     composerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
@@ -1140,7 +1179,7 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
   const currentPosterSpec = useMemo(() => {
     if (!selectedListing) return null;
     const activeImage =
-      selectedListing.images[selectedImageIndex] || selectedListing.images[0] || '';
+      restoredPhotoUrl || selectedListing.images[selectedImageIndex] || selectedListing.images[0] || '';
     const shortTitle =
       buildShortPosterHeadline(selectedListing.title, selectedListing.locality) ||
       selectedListing.title;
@@ -1179,6 +1218,7 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
   }, [
     selectedListing,
     selectedImageIndex,
+    restoredPhotoUrl,
     posterAspect,
     selectedTemplateId,
     brandColor,
@@ -1746,21 +1786,46 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
               )}
             </div>
 
-            {/* Listing Photo Selector (when listing has multiple photos) */}
-            {selectedListing && selectedListing.images.length > 1 && (
+            {/* Listing Photo Selector (when listing has multiple photos or a saved draft photo is active) */}
+            {selectedListing && (selectedListing.images.length > 1 || restoredPhotoUrl) && (
               <div className="mt-4 border-t border-[#F2EFFA] pt-3.5">
-                <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-[#18122B]">
-                  <ImageIcon className="h-3.5 w-3.5 text-[#6B1CD4]" aria-hidden="true" />
-                  <span>Select Poster Photo ({selectedListing.images.length} available)</span>
-                </p>
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <p className="flex items-center gap-1.5 text-xs font-semibold text-[#18122B]">
+                    <ImageIcon className="h-3.5 w-3.5 text-[#6B1CD4]" aria-hidden="true" />
+                    <span>Select Poster Photo ({selectedListing.images.length} available)</span>
+                  </p>
+                  {restoredPhotoUrl && (
+                    <span className="text-[10px] font-semibold text-[#6B1CD4]">
+                      Using saved draft photo
+                    </span>
+                  )}
+                </div>
                 <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                  {restoredPhotoUrl && (
+                    <button
+                      key="restored-draft-photo"
+                      type="button"
+                      onClick={() => undefined}
+                      aria-label="Currently using saved draft photo"
+                      className="relative h-14 w-16 shrink-0 overflow-hidden rounded-lg border-2 border-[#6B1CD4] ring-2 ring-[#6B1CD4]/25"
+                    >
+                      <SafeImage
+                        src={restoredPhotoUrl}
+                        alt="Saved draft poster photo"
+                        className="h-full w-full object-cover"
+                      />
+                    </button>
+                  )}
                   {selectedListing.images.map((imgUrl, idx) => {
-                    const active = idx === selectedImageIndex;
+                    const active = !restoredPhotoUrl && idx === selectedImageIndex;
                     return (
                       <button
                         key={`${imgUrl}-${idx}`}
                         type="button"
-                        onClick={() => setSelectedImageIndex(idx)}
+                        onClick={() => {
+                          setRestoredPhotoUrl(null);
+                          setSelectedImageIndex(idx);
+                        }}
                         aria-label={`Select photo ${idx + 1} for poster`}
                         className={`relative h-14 w-16 shrink-0 overflow-hidden rounded-lg border-2 transition-all ${
                           active
@@ -2573,6 +2638,11 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
 
                     <p className="truncate text-xs font-bold text-[#18122B]">
                       {post.posterHeadline}
+                    </p>
+
+                    <p className="text-[11px] font-medium text-[#645E78] tabular-nums">
+                      {getPosterTemplateById(resolveRestoredPosterDesign(post).templateId).shortLabel} ·{' '}
+                      {post.posterAspect === '1:1' ? '1:1' : '4:5'}
                     </p>
 
                     <p className="line-clamp-2 text-[11px] text-[#645E78]">

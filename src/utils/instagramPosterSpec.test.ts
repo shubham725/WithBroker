@@ -10,7 +10,10 @@ import {
   formatNaturalPosterDate,
   getContrastTextColor,
   mapDbThemeToDefaultTemplate,
+  normalizePosterDesignConfig,
+  resolveRestoredPosterDesign,
   wrapTextLines,
+  type PosterDesignConfig,
   type PosterListingInput,
   type PosterTemplateId,
 } from './instagramPosterSpec';
@@ -192,4 +195,124 @@ test('buildPosterFilename and wrapTextLines stay bounded and deterministic', () 
   );
   assert.equal(lines.length, 2);
   assert.ok(lines[1].endsWith('…'));
+});
+
+test('normalizePosterDesignConfig validates templates, hex colors, rent styles, and field visibility safely', () => {
+  assert.equal(normalizePosterDesignConfig(null), null);
+  assert.equal(normalizePosterDesignConfig(undefined), null);
+  assert.equal(normalizePosterDesignConfig('invalid'), null);
+  assert.equal(normalizePosterDesignConfig({ templateId: 'nonexistent_template' }), null);
+
+  const sanitized = normalizePosterDesignConfig({
+    templateId: 'modern_real_estate',
+    brandColor: '#0f6b4e',
+    rentHighlightStyle: 'outlined',
+    fieldVisibility: {
+      showDeposit: false,
+      showAvailability: true,
+      showBrokerage: 'not-a-boolean',
+    },
+  });
+  assert.deepEqual(sanitized, {
+    templateId: 'modern_real_estate',
+    brandColor: '#0F6B4E',
+    rentHighlightStyle: 'outlined',
+    fieldVisibility: {
+      showDeposit: false,
+      showPropertyType: true,
+      showFurnishing: true,
+      showLocation: true,
+      showListingId: true,
+      showAvailability: true,
+      showBrokerage: false,
+      showContact: true,
+    },
+  });
+
+  // Invalid color & rent style fall back cleanly to template defaults
+  const fallbackProps = normalizePosterDesignConfig({
+    templateId: 'luxury_black_gold',
+    brandColor: 'gold',
+    rentHighlightStyle: 'neon',
+  });
+  assert.equal(fallbackProps?.brandColor, '#C9A227');
+  assert.equal(fallbackProps?.rentHighlightStyle, 'outlined');
+});
+
+test('resolveRestoredPosterDesign restores exact custom design across all 6 templates without clobbering overrides', () => {
+  const customVis = {
+    showDeposit: false,
+    showPropertyType: true,
+    showFurnishing: false,
+    showLocation: true,
+    showListingId: false,
+    showAvailability: true,
+    showBrokerage: true,
+    showContact: false,
+  };
+
+  for (const template of POSTER_TEMPLATES) {
+    const design: PosterDesignConfig = {
+      templateId: template.id,
+      brandColor: '#0F6B4E',
+      rentHighlightStyle: template.id === 'minimal_clean_white' ? 'solid' : 'minimal',
+      fieldVisibility: { ...customVis },
+    };
+
+    const restored = resolveRestoredPosterDesign({
+      listingKind: template.id === 'roommate_special' ? 'roommate' : 'property',
+      posterTheme: template.dbTheme,
+      posterAspect: '1:1',
+      posterHeadline: `Custom ${template.shortLabel} Headline`,
+      posterSubheadline: 'Custom Subheadline · Baner',
+      posterBadgeText: 'FEATURED',
+      imageUrl: 'https://www.withbrokers.in/api/property-image/custom-photo-2',
+      posterDesign: design,
+    });
+
+    assert.equal(restored.usedLegacyFallback, false);
+    assert.equal(restored.templateId, template.id);
+    assert.equal(restored.brandColor, '#0F6B4E');
+    assert.equal(restored.rentHighlightStyle, design.rentHighlightStyle);
+    assert.deepEqual(restored.fieldVisibility, customVis);
+    assert.equal(restored.aspectRatio, '1:1');
+    assert.equal(restored.posterHeadline, `Custom ${template.shortLabel} Headline`);
+    assert.equal(restored.posterSubheadline, 'Custom Subheadline · Baner');
+    assert.equal(restored.posterBadgeText, 'FEATURED');
+    assert.equal(restored.imageUrl, 'https://www.withbrokers.in/api/property-image/custom-photo-2');
+
+    // Mutating restored visibility must not leak back into source object
+    restored.fieldVisibility.showDeposit = true;
+    assert.equal(design.fieldVisibility.showDeposit, false);
+  }
+});
+
+test('resolveRestoredPosterDesign remains backward compatible with legacy drafts lacking posterDesign', () => {
+  const legacyMidnight = resolveRestoredPosterDesign({
+    listingKind: 'property',
+    posterTheme: 'midnight',
+    posterAspect: '4:5',
+    posterHeadline: 'Legacy 2BHK Baner',
+    posterSubheadline: 'Baner · Semi-Furnished',
+    posterBadgeText: 'Available Flat',
+    imageUrl: '/api/property-image/legacy-1',
+    posterDesign: null,
+  });
+  assert.equal(legacyMidnight.usedLegacyFallback, true);
+  assert.equal(legacyMidnight.templateId, 'luxury_black_gold');
+  assert.equal(legacyMidnight.brandColor, '#C9A227');
+  assert.equal(legacyMidnight.rentHighlightStyle, 'outlined');
+  assert.deepEqual(legacyMidnight.fieldVisibility, DEFAULT_POSTER_FIELD_VISIBILITY);
+  assert.equal(legacyMidnight.imageUrl, '/api/property-image/legacy-1');
+
+  const legacyRoommate = resolveRestoredPosterDesign({
+    listingKind: 'roommate',
+    posterTheme: 'purple',
+    posterAspect: '1:1',
+    posterHeadline: 'Legacy Roommate Wakad',
+    imageUrl: '/api/property-image/legacy-rm',
+  });
+  assert.equal(legacyRoommate.usedLegacyFallback, true);
+  assert.equal(legacyRoommate.templateId, 'roommate_special');
+  assert.equal(legacyRoommate.aspectRatio, '1:1');
 });

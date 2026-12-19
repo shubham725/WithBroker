@@ -208,6 +208,129 @@ export function mapDbThemeToDefaultTemplate(
   return 'royal_purple';
 }
 
+export interface PosterDesignConfig {
+  templateId: PosterTemplateId;
+  brandColor: string;
+  rentHighlightStyle: RentHighlightStyle;
+  fieldVisibility: PosterFieldVisibility;
+}
+
+const VALID_RENT_STYLES = new Set<RentHighlightStyle>(['solid', 'outlined', 'minimal']);
+
+/**
+ * Validates and normalizes a persisted poster design object without throwing.
+ * Returns null if the input does not specify one of the 6 known template IDs.
+ */
+export function normalizePosterDesignConfig(input: unknown): PosterDesignConfig | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const raw = input as Record<string, unknown>;
+  const matchedTemplate = POSTER_TEMPLATES.find((t) => t.id === raw.templateId);
+  if (!matchedTemplate) return null;
+
+  const rawColor = typeof raw.brandColor === 'string' ? raw.brandColor.trim() : '';
+  const brandColor = /^#[0-9a-fA-F]{6}$/.test(rawColor)
+    ? rawColor.toUpperCase()
+    : matchedTemplate.defaultAccentColor;
+
+  const rentHighlightStyle: RentHighlightStyle =
+    typeof raw.rentHighlightStyle === 'string' &&
+    VALID_RENT_STYLES.has(raw.rentHighlightStyle as RentHighlightStyle)
+      ? (raw.rentHighlightStyle as RentHighlightStyle)
+      : matchedTemplate.defaultRentStyle;
+
+  const rawVis =
+    raw.fieldVisibility && typeof raw.fieldVisibility === 'object' && !Array.isArray(raw.fieldVisibility)
+      ? (raw.fieldVisibility as Record<string, unknown>)
+      : {};
+
+  const pickBool = (key: keyof PosterFieldVisibility): boolean =>
+    typeof rawVis[key] === 'boolean'
+      ? (rawVis[key] as boolean)
+      : DEFAULT_POSTER_FIELD_VISIBILITY[key];
+
+  return {
+    templateId: matchedTemplate.id,
+    brandColor,
+    rentHighlightStyle,
+    fieldVisibility: {
+      showDeposit: pickBool('showDeposit'),
+      showPropertyType: pickBool('showPropertyType'),
+      showFurnishing: pickBool('showFurnishing'),
+      showLocation: pickBool('showLocation'),
+      showListingId: pickBool('showListingId'),
+      showAvailability: pickBool('showAvailability'),
+      showBrokerage: pickBool('showBrokerage'),
+      showContact: pickBool('showContact'),
+    },
+  };
+}
+
+export interface RestorablePostInput {
+  listingKind?: 'property' | 'roommate' | 'room';
+  posterTheme?: PosterThemeKey | null;
+  posterAspect?: PosterAspectRatio | null;
+  posterHeadline?: string | null;
+  posterSubheadline?: string | null;
+  posterBadgeText?: string | null;
+  imageUrl?: string | null;
+  posterDesign?: PosterDesignConfig | null;
+}
+
+export interface ResolvedPosterDesignState {
+  templateId: PosterTemplateId;
+  brandColor: string;
+  rentHighlightStyle: RentHighlightStyle;
+  fieldVisibility: PosterFieldVisibility;
+  aspectRatio: PosterAspectRatio;
+  posterHeadline: string;
+  posterSubheadline: string;
+  posterBadgeText: string;
+  imageUrl: string;
+  usedLegacyFallback: boolean;
+}
+
+/**
+ * Pure helper that restores the exact original poster design from a saved draft
+ * or published post, falling back cleanly to legacy DB posterTheme defaults when
+ * posterDesign is absent (backward compatibility).
+ */
+export function resolveRestoredPosterDesign(
+  post: RestorablePostInput
+): ResolvedPosterDesignState {
+  const normalizedDesign = normalizePosterDesignConfig(post.posterDesign);
+  const fallbackTemplate = getPosterTemplateById(
+    mapDbThemeToDefaultTemplate(post.posterTheme, post.listingKind)
+  );
+
+  if (normalizedDesign) {
+    return {
+      templateId: normalizedDesign.templateId,
+      brandColor: normalizedDesign.brandColor,
+      rentHighlightStyle: normalizedDesign.rentHighlightStyle,
+      fieldVisibility: { ...normalizedDesign.fieldVisibility },
+      aspectRatio: post.posterAspect === '1:1' ? '1:1' : '4:5',
+      posterHeadline: typeof post.posterHeadline === 'string' ? post.posterHeadline : '',
+      posterSubheadline: typeof post.posterSubheadline === 'string' ? post.posterSubheadline : '',
+      posterBadgeText: typeof post.posterBadgeText === 'string' ? post.posterBadgeText : '',
+      imageUrl: typeof post.imageUrl === 'string' ? post.imageUrl : '',
+      usedLegacyFallback: false,
+    };
+  }
+
+  return {
+    templateId: fallbackTemplate.id,
+    brandColor: fallbackTemplate.defaultAccentColor,
+    rentHighlightStyle: fallbackTemplate.defaultRentStyle,
+    fieldVisibility: { ...DEFAULT_POSTER_FIELD_VISIBILITY },
+    aspectRatio: post.posterAspect === '1:1' ? '1:1' : '4:5',
+    posterHeadline: typeof post.posterHeadline === 'string' ? post.posterHeadline : '',
+    posterSubheadline: typeof post.posterSubheadline === 'string' ? post.posterSubheadline : '',
+    posterBadgeText: typeof post.posterBadgeText === 'string' ? post.posterBadgeText : '',
+    imageUrl: typeof post.imageUrl === 'string' ? post.imageUrl : '',
+    usedLegacyFallback: true,
+  };
+}
+
 export interface PosterThemePalette {
   id: PosterThemeKey;
   label: string;
