@@ -2,21 +2,27 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
   Bookmark,
   Building2,
   CalendarClock,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
   Edit3,
   ExternalLink,
   FileText,
+  GripVertical,
   Hash,
   Heart,
   Image as ImageIcon,
   Info,
   Instagram,
+  Layers,
   Link2,
   Loader2,
   Lock,
@@ -61,9 +67,27 @@ import {
 } from '../../utils/instagramMarketing';
 import {
   downloadPosterBlob,
+  drawCarouselSlideToCanvas,
   drawInstagramPosterToCanvas,
+  renderCarouselSlideJpeg,
   renderInstagramPosterJpeg,
 } from '../../utils/instagramPosterCanvas';
+import {
+  MAX_CAROUSEL_SLIDES,
+  MIN_CAROUSEL_SLIDES,
+  addPhotoSlideToCarousel,
+  buildDefaultCarouselSlides,
+  estimateCarouselStorageBytes,
+  moveCarouselSlide,
+  removeCarouselSlide,
+  sanitizeCarouselConfig,
+  setCarouselContactSlide,
+  setCarouselCoverSlide,
+  validateCarouselSlides,
+  type CarouselConfig,
+  type CarouselSlideItem,
+  type InstagramPostType,
+} from '../../utils/instagramCarousel';
 import {
   DEFAULT_POSTER_FIELD_VISIBILITY,
   POSTER_BRAND_COLOR_PRESETS,
@@ -256,6 +280,16 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
   const [hashtagDraft, setHashtagDraft] = useState<string>('');
   const [scheduledFor, setScheduledFor] = useState<string>(() => defaultScheduleInputValue());
   const [allowDuplicateListing, setAllowDuplicateListing] = useState(false);
+
+  // Publishing mode & Carousel Builder state
+  const [postType, setPostType] = useState<InstagramPostType>('single');
+  const [carouselSlides, setCarouselSlides] = useState<CarouselSlideItem[]>([]);
+  const [includeContactSlide, setIncludeContactSlide] = useState<boolean>(true);
+  const [activeSlideIndex, setActiveSlideIndex] = useState<number>(0);
+  const [draggedSlideIndex, setDraggedSlideIndex] = useState<number | null>(null);
+  const [dragOverSlideIndex, setDragOverSlideIndex] = useState<number | null>(null);
+  const [downloadingAllSlides, setDownloadingAllSlides] = useState<boolean>(false);
+  const carouselTouchStartXRef = useRef<number | null>(null);
 
   const canvasPreviewRef = useRef<HTMLCanvasElement | null>(null);
   const [previewRendering, setPreviewRendering] = useState(false);
@@ -590,6 +624,11 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
     }
     setCaption(generateInstagramCaption(listing));
     setHashtags(generateInstagramHashtags(listing));
+    setCarouselSlides(
+      buildDefaultCarouselSlides(listing.images, { includeContactSlide: true })
+    );
+    setIncludeContactSlide(true);
+    setActiveSlideIndex(0);
     setAllowDuplicateListing(false);
     setLastPublishResult(null);
     setFormError(null);
@@ -613,6 +652,8 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
       setPosterBadgeText('');
       setCaption('');
       setHashtags([]);
+      setCarouselSlides([]);
+      setActiveSlideIndex(0);
     }
     composerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
@@ -665,6 +706,95 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
     );
   };
 
+  // Keep active slide index clamped safely whenever carousel slides change
+  const clampedActiveSlideIndex =
+    carouselSlides.length > 0
+      ? Math.max(0, Math.min(activeSlideIndex, carouselSlides.length - 1))
+      : 0;
+  const activeCarouselSlide: CarouselSlideItem | null =
+    carouselSlides[clampedActiveSlideIndex] || null;
+  const hasCoverSlide = carouselSlides.some((s) => s.kind === 'cover');
+  const carouselValidation = useMemo(
+    () => validateCarouselSlides(carouselSlides),
+    [carouselSlides]
+  );
+  const carouselStorageEst = useMemo(
+    () => estimateCarouselStorageBytes(carouselSlides.length),
+    [carouselSlides.length]
+  );
+
+  const handleSwitchPostType = (nextType: InstagramPostType) => {
+    setPostType(nextType);
+    setFormError(null);
+    if (nextType === 'carousel' && selectedListing && carouselSlides.length === 0) {
+      setCarouselSlides(
+        buildDefaultCarouselSlides(selectedListing.images, { includeContactSlide })
+      );
+      setActiveSlideIndex(0);
+    }
+  };
+
+  const handleToggleCoverSlide = () => {
+    const nextInclude = !hasCoverSlide;
+    const res = setCarouselCoverSlide(carouselSlides, nextInclude);
+    if (!res.changed && res.reason) {
+      setFormError(res.reason);
+      return;
+    }
+    setCarouselSlides(res.slides);
+    setActiveSlideIndex(nextInclude ? 0 : 0);
+    setFormError(null);
+  };
+
+  const handleToggleContactSlide = () => {
+    const hasContact = carouselSlides.some((s) => s.kind === 'contact');
+    const nextInclude = !hasContact;
+    const res = setCarouselContactSlide(carouselSlides, nextInclude);
+    if (!res.changed && res.reason) {
+      setFormError(res.reason);
+      return;
+    }
+    setCarouselSlides(res.slides);
+    setIncludeContactSlide(nextInclude);
+    if (nextInclude && res.slides.length > 0) {
+      setActiveSlideIndex(res.slides.length - 1);
+    } else if (activeSlideIndex >= res.slides.length) {
+      setActiveSlideIndex(Math.max(0, res.slides.length - 1));
+    }
+    setFormError(null);
+  };
+
+  const handleMoveSlide = (fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx || toIdx < 0 || toIdx >= carouselSlides.length) return;
+    setCarouselSlides((prev) => moveCarouselSlide(prev, fromIdx, toIdx));
+    setActiveSlideIndex(toIdx);
+    setFormError(null);
+  };
+
+  const handleRemoveSlide = (slideId: string, idx: number) => {
+    const target = carouselSlides.find((s) => s.id === slideId);
+    if (target?.kind === 'contact') {
+      setIncludeContactSlide(false);
+    }
+    setCarouselSlides((prev) => removeCarouselSlide(prev, slideId));
+    setActiveSlideIndex((prev) =>
+      prev >= idx ? Math.max(0, prev - 1) : prev
+    );
+    setFormError(null);
+  };
+
+  const handleAddPhotoSlide = (photoUrl: string) => {
+    const res = addPhotoSlideToCarousel(carouselSlides, photoUrl);
+    if (!res.added) {
+      setFormError(res.reason || 'Could not add photo slide.');
+      return;
+    }
+    setCarouselSlides(res.slides);
+    const addedIdx = res.slides.findIndex((s) => s.kind === 'photo' && s.photoUrl === photoUrl);
+    if (addedIdx >= 0) setActiveSlideIndex(addedIdx);
+    setFormError(null);
+  };
+
   const handleDownloadPoster = async () => {
     if (!selectedListing) {
       setFormError('Select a property or roommate listing first to download a JPEG poster.');
@@ -675,20 +805,65 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
     try {
       const token = await resolveAdminToken();
       const spec = buildCurrentPosterSpec(selectedListing);
-      const rendered = await renderInstagramPosterJpeg(spec, { authToken: token });
-      downloadPosterBlob(rendered.blob, rendered.filename);
-      URL.revokeObjectURL(rendered.objectUrl);
-      const msg = `Downloaded ${rendered.width}×${rendered.height} JPEG poster (${Math.round(
-        rendered.sizeBytes / 1024
-      )} KB).`;
-      setFormNotice(msg);
-      onNotify?.(msg);
+      if (postType === 'carousel' && activeCarouselSlide) {
+        const rendered = await renderCarouselSlideJpeg(
+          activeCarouselSlide,
+          clampedActiveSlideIndex,
+          spec,
+          { authToken: token }
+        );
+        downloadPosterBlob(rendered.blob, rendered.filename);
+        URL.revokeObjectURL(rendered.objectUrl);
+        const msg = `Downloaded slide ${clampedActiveSlideIndex + 1}/${carouselSlides.length} (${Math.round(
+          rendered.sizeBytes / 1024
+        )} KB JPEG).`;
+        setFormNotice(msg);
+        onNotify?.(msg);
+      } else {
+        const rendered = await renderInstagramPosterJpeg(spec, { authToken: token });
+        downloadPosterBlob(rendered.blob, rendered.filename);
+        URL.revokeObjectURL(rendered.objectUrl);
+        const msg = `Downloaded ${rendered.width}×${rendered.height} JPEG poster (${Math.round(
+          rendered.sizeBytes / 1024
+        )} KB).`;
+        setFormNotice(msg);
+        onNotify?.(msg);
+      }
     } catch (err) {
       setFormError(
         err instanceof Error ? err.message : 'Could not render JPEG poster in browser.'
       );
     } finally {
       setDownloadingPoster(false);
+    }
+  };
+
+  const handleDownloadAllSlides = async () => {
+    if (!selectedListing || carouselSlides.length === 0) return;
+    setDownloadingAllSlides(true);
+    setFormError(null);
+    try {
+      const token = await resolveAdminToken();
+      const spec = buildCurrentPosterSpec(selectedListing);
+      for (let i = 0; i < carouselSlides.length; i += 1) {
+        const rendered = await renderCarouselSlideJpeg(carouselSlides[i], i, spec, {
+          authToken: token,
+        });
+        downloadPosterBlob(rendered.blob, rendered.filename);
+        URL.revokeObjectURL(rendered.objectUrl);
+        if (i < carouselSlides.length - 1) {
+          await new Promise((resolve) => window.setTimeout(resolve, 260));
+        }
+      }
+      const msg = `Downloaded all ${carouselSlides.length} carousel slides as JPEG.`;
+      setFormNotice(msg);
+      onNotify?.(msg);
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Could not download all carousel slides.'
+      );
+    } finally {
+      setDownloadingAllSlides(false);
     }
   };
 
@@ -715,6 +890,14 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
     const activeImage =
       restoredPhotoUrl || selectedListing.images[selectedImageIndex] || selectedListing.images[0] || '';
     const nowIso = new Date().toISOString();
+    const activeCarouselConfig: CarouselConfig | null =
+      postType === 'carousel'
+        ? {
+            slides: carouselSlides,
+            includeContactSlide: carouselSlides.some((s) => s.kind === 'contact'),
+            slideCount: carouselSlides.length,
+          }
+        : null;
     const draftPayload = {
       id: editingPostId || `draft-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       listingKind: selectedListing.kind,
@@ -732,6 +915,8 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
       posterTheme,
       posterAspect,
       posterDesign: currentPosterDesign,
+      postType,
+      carouselConfig: activeCarouselConfig,
       caption: caption.trim(),
       hashtags,
     };
@@ -848,12 +1033,32 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
       `${targetListing.locality} · ${targetListing.furnishing}`;
     const activeBadge = overridePost?.posterBadgeText || posterBadgeText.trim() || targetListing.badgeText;
 
+    const effectivePostType: InstagramPostType = overridePost
+      ? overridePost.postType === 'carousel'
+        ? 'carousel'
+        : 'single'
+      : postType;
+    const effectiveSlides: CarouselSlideItem[] =
+      effectivePostType === 'carousel'
+        ? overridePost?.carouselConfig?.slides?.length
+          ? overridePost.carouselConfig.slides
+          : carouselSlides
+        : [];
+
+    if (effectivePostType === 'carousel') {
+      const slideCheck = validateCarouselSlides(effectiveSlides);
+      if (!slideCheck.ok) {
+        setFormError(slideCheck.error || 'Add at least 2 valid slides to publish a carousel.');
+        return;
+      }
+    }
+
     setPublishingPost(true);
     setFormError(null);
     setFormNotice(null);
     setLastPublishResult(null);
 
-    let renderedObjectUrl = '';
+    const renderedObjectUrls: string[] = [];
     try {
       const token = await resolveAdminToken();
       if (!token) {
@@ -861,9 +1066,7 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
         return;
       }
 
-      // Step 1: Render crisp 1080×1350 or 1080×1080 JPEG poster
       const dimsLabel = activeAspect === '1:1' ? '1080×1080' : '1080×1350';
-      setPublishProgressStep(`Rendering ${dimsLabel} JPEG poster…`);
       const spec = buildPosterSpec(
         {
           id: targetListing.id,
@@ -895,48 +1098,120 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
           photoUrl: activeImage,
         }
       );
-      const rendered = await renderInstagramPosterJpeg(spec, { authToken: token });
-      renderedObjectUrl = rendered.objectUrl;
 
-      // Step 2: Upload validated JPEG bytes to Neon public poster endpoint
-      setPublishProgressStep('Uploading public HTTPS poster to withbrokers.in…');
-      const uploadResp = await fetch('/api/instagram/poster', {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          imageBase64: rendered.base64,
-          listingCode: targetListing.code,
-        }),
-      });
-      const uploadJson = (await uploadResp.json().catch(() => null)) as
-        | { ok?: boolean; posterId?: string; posterUrl?: string; error?: string }
-        | null;
-
-      if (!uploadResp.ok || !uploadJson?.ok || !uploadJson.posterId) {
-        throw new Error(uploadJson?.error || 'Failed to upload JPEG poster to server.');
-      }
-
-      // Step 3: Execute server-side organic Instagram publishing pipeline
-      setPublishProgressStep(
-        `Publishing organically to ${connection.accountHandle || 'Instagram'} via Meta API…`
-      );
       const idempotencyKey =
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? crypto.randomUUID()
           : `pub-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 
-      const publishResp = await fetch('/api/instagram/publish', {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
+      let publishPayload: Record<string, unknown>;
+
+      if (effectivePostType === 'carousel') {
+        const posterIds: string[] = [];
+        for (let i = 0; i < effectiveSlides.length; i += 1) {
+          const slide = effectiveSlides[i];
+          setPublishProgressStep(
+            `Preparing slide ${i + 1}/${effectiveSlides.length} (${dimsLabel} JPEG)…`
+          );
+          const renderedSlide = await renderCarouselSlideJpeg(slide, i, spec, {
+            authToken: token,
+          });
+          renderedObjectUrls.push(renderedSlide.objectUrl);
+
+          setPublishProgressStep(
+            `Uploading slide ${i + 1}/${effectiveSlides.length} to withbrokers.in…`
+          );
+          const uploadResp = await fetch('/api/instagram/poster', {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              imageBase64: renderedSlide.base64,
+              listingCode: targetListing.code,
+            }),
+          });
+          const uploadJson = (await uploadResp.json().catch(() => null)) as
+            | { ok?: boolean; posterId?: string; error?: string }
+            | null;
+          if (!uploadResp.ok || !uploadJson?.ok || !uploadJson.posterId) {
+            throw new Error(
+              uploadJson?.error || `Failed to upload carousel slide ${i + 1}.`
+            );
+          }
+          posterIds.push(uploadJson.posterId);
+        }
+
+        setPublishProgressStep(
+          `Publishing ${effectiveSlides.length}-slide carousel to ${
+            connection.accountHandle || 'Instagram'
+          } via Meta API…`
+        );
+
+        publishPayload = {
+          postType: 'carousel',
+          postId: overridePost?.id || editingPostId || undefined,
+          idempotencyKey,
+          listingKind: targetListing.kind,
+          listingCode: targetListing.code,
+          listingTitle: targetListing.title,
+          propertyType: targetListing.propertyType || '',
+          locality: targetListing.locality,
+          monthlyRent: targetListing.monthlyRent,
+          deposit: targetListing.deposit ?? null,
+          posterIds,
+          carouselConfig: {
+            slides: effectiveSlides,
+            includeContactSlide: effectiveSlides.some((s) => s.kind === 'contact'),
+            slideCount: effectiveSlides.length,
+          },
+          posterTheme: activeThemeKey,
+          posterAspect: activeAspect,
+          posterDesign: activeDesign,
+          posterHeadline: activeHeadline,
+          posterSubheadline: activeSubheadline,
+          posterBadgeText: activeBadge,
+          imageUrl: activeImage,
+          caption: activeCaption.trim(),
+          hashtags: activeHashtags,
+          expectedAccountHandle: connection.accountHandle || undefined,
+          allowDuplicateListing: overridePost ? true : allowDuplicateListing,
+        };
+      } else {
+        // Existing Single Image Post flow (preserved 100%)
+        setPublishProgressStep(`Rendering ${dimsLabel} JPEG poster…`);
+        const rendered = await renderInstagramPosterJpeg(spec, { authToken: token });
+        renderedObjectUrls.push(rendered.objectUrl);
+
+        setPublishProgressStep('Uploading public HTTPS poster to withbrokers.in…');
+        const uploadResp = await fetch('/api/instagram/poster', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            imageBase64: rendered.base64,
+            listingCode: targetListing.code,
+          }),
+        });
+        const uploadJson = (await uploadResp.json().catch(() => null)) as
+          | { ok?: boolean; posterId?: string; posterUrl?: string; error?: string }
+          | null;
+
+        if (!uploadResp.ok || !uploadJson?.ok || !uploadJson.posterId) {
+          throw new Error(uploadJson?.error || 'Failed to upload JPEG poster to server.');
+        }
+
+        setPublishProgressStep(
+          `Publishing organically to ${connection.accountHandle || 'Instagram'} via Meta API…`
+        );
+
+        publishPayload = {
+          postType: 'single',
           postId: overridePost?.id || editingPostId || undefined,
           idempotencyKey,
           listingKind: targetListing.kind,
@@ -958,7 +1233,17 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
           hashtags: activeHashtags,
           expectedAccountHandle: connection.accountHandle || undefined,
           allowDuplicateListing: overridePost ? true : allowDuplicateListing,
-        }),
+        };
+      }
+
+      const publishResp = await fetch('/api/instagram/publish', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(publishPayload),
       });
 
       const publishJson = (await publishResp.json().catch(() => null)) as
@@ -972,7 +1257,6 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
           }
         | null;
 
-      // Refresh authoritative publishing history from DB on both success & failure
       void fetchInstagramPosts();
 
       if (!publishResp.ok || !publishJson?.ok || !publishJson.mediaId) {
@@ -993,7 +1277,11 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
         permalink: publishJson.permalink ?? null,
         accountHandle: connection.accountHandle,
       });
-      const successMsg = `Published ${targetListing.code} organically to ${
+      const kindLabel =
+        effectivePostType === 'carousel'
+          ? `${effectiveSlides.length}-slide carousel for ${targetListing.code}`
+          : targetListing.code;
+      const successMsg = `Published ${kindLabel} organically to ${
         connection.accountHandle || 'Instagram'
       } (Media ID: ${publishJson.mediaId}).`;
       setFormNotice(successMsg);
@@ -1004,8 +1292,8 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
       );
       void fetchInstagramPosts();
     } finally {
-      if (renderedObjectUrl) {
-        URL.revokeObjectURL(renderedObjectUrl);
+      for (const objUrl of renderedObjectUrls) {
+        URL.revokeObjectURL(objUrl);
       }
       setPublishProgressStep(null);
       setPublishingPost(false);
@@ -1014,7 +1302,10 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
 
   const handleLoadPostIntoComposer = (post: InstagramPostRecord) => {
     const restored = resolveRestoredPosterDesign(post);
+    const restoredType: InstagramPostType = post.postType === 'carousel' ? 'carousel' : 'single';
     setEditingPostId(post.id);
+    setPostType(restoredType);
+
     const matching = eligibleListings.find(
       (item) => item.code === post.listingCode && item.kind === post.listingKind
     );
@@ -1034,6 +1325,20 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
       setRestoredPhotoUrl(restored.imageUrl || null);
     }
 
+    if (restoredType === 'carousel') {
+      const sanitizedCarousel = sanitizeCarouselConfig(post.carouselConfig);
+      if (sanitizedCarousel && sanitizedCarousel.slides.length > 0) {
+        setCarouselSlides(sanitizedCarousel.slides);
+        setIncludeContactSlide(sanitizedCarousel.includeContactSlide);
+      } else if (matching) {
+        setCarouselSlides(
+          buildDefaultCarouselSlides(matching.images, { includeContactSlide: true })
+        );
+        setIncludeContactSlide(true);
+      }
+      setActiveSlideIndex(0);
+    }
+
     // Restore exact design fields directly without resetting brandColor or rentHighlightStyle
     setSelectedTemplateId(restored.templateId);
     setBrandColor(restored.brandColor);
@@ -1049,7 +1354,9 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
     setFormError(null);
     const restoredTemplate = getPosterTemplateById(restored.templateId);
     setFormNotice(
-      `Loaded ${post.listingCode} draft (${restoredTemplate.name}, ${restored.aspectRatio})${
+      `Loaded ${post.listingCode} ${restoredType === 'carousel' ? 'carousel ' : ''}draft (${
+        restoredTemplate.name
+      }, ${restored.aspectRatio})${
         restored.usedLegacyFallback ? ' using legacy theme defaults.' : ' with exact saved design.'
       }`
     );
@@ -1163,6 +1470,7 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
   const canClickPublishNow =
     !publishingPost &&
     publishPrereq.ok &&
+    (postType !== 'carousel' || carouselValidation.ok) &&
     (!publishedMatchForSelected || allowDuplicateListing);
 
   const queueItems = useMemo(() => {
@@ -1229,7 +1537,7 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
     posterBadgeText,
   ]);
 
-  // Live pixel-for-pixel Canvas preview (exact parity with Download HD JPEG & Publish Now)
+  // Live pixel-for-pixel Canvas preview (exact parity with Download JPEG & Publish Now)
   useEffect(() => {
     const canvas = canvasPreviewRef.current;
     if (!canvas || !currentPosterSpec) return;
@@ -1242,7 +1550,13 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
         try {
           const token = await resolveAdminToken();
           if (cancelled) return;
-          await drawInstagramPosterToCanvas(canvas, currentPosterSpec, { authToken: token });
+          if (postType === 'carousel' && activeCarouselSlide) {
+            await drawCarouselSlideToCanvas(canvas, activeCarouselSlide, currentPosterSpec, {
+              authToken: token,
+            });
+          } else {
+            await drawInstagramPosterToCanvas(canvas, currentPosterSpec, { authToken: token });
+          }
         } catch (err) {
           if (!cancelled) {
             setPreviewError(
@@ -1262,7 +1576,7 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
       window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentPosterSpec]);
+  }, [currentPosterSpec, postType, activeCarouselSlide]);
 
   const propertyCount = eligibleListings.filter((l) => l.kind === 'property').length;
   const roommateCount = eligibleListings.filter((l) => l.kind === 'roommate').length;
@@ -1653,12 +1967,58 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
         </div>
       </section>
 
-      {/* 3. Post Studio: Listing Selection + Caption/Hashtag Editor + Poster Preview */}
+      {/* 3. Post Studio: Mode Toggle + Listing Selection + Caption/Hashtag Editor + Poster Preview */}
       <section
         ref={composerRef}
         aria-label="Instagram Post Studio"
-        className="grid grid-cols-1 gap-6 xl:grid-cols-12"
+        className="space-y-4"
       >
+        {/* Publishing Mode Selector */}
+        <div className="flex flex-col gap-3 rounded-2xl border border-[#ECE8F6] bg-white p-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+          <div
+            role="tablist"
+            aria-label="Instagram publishing mode"
+            className="inline-flex items-center gap-1 rounded-xl bg-[#F4EEFE] p-1 self-start"
+          >
+            <button
+              type="button"
+              role="tab"
+              data-testid="ig-mode-single"
+              aria-selected={postType === 'single'}
+              onClick={() => handleSwitchPostType('single')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                postType === 'single'
+                  ? 'bg-white text-[#6B1CD4] shadow-2xs'
+                  : 'text-[#645E78] hover:text-[#18122B]'
+              }`}
+            >
+              <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Single Image Post</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="ig-mode-carousel"
+              aria-selected={postType === 'carousel'}
+              onClick={() => handleSwitchPostType('carousel')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                postType === 'carousel'
+                  ? 'bg-white text-[#6B1CD4] shadow-2xs'
+                  : 'text-[#645E78] hover:text-[#18122B]'
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Carousel Post</span>
+            </button>
+          </div>
+          <p className="text-[11px] text-[#645E78]">
+            {postType === 'carousel'
+              ? `Multi-photo organic carousel (${MIN_CAROUSEL_SLIDES}–${MAX_CAROUSEL_SLIDES} slides) · Original property photos, no AI edits`
+              : 'Single organic feed poster (1080×1350 or 1080×1080 JPEG)'}
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
         {/* Left Column: Listing Picker & Editors */}
         <div className="space-y-5 xl:col-span-7">
           {/* Step 1: Select Approved & Available Property or Roommate Listing */}
@@ -1786,64 +2146,310 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
               )}
             </div>
 
-            {/* Listing Photo Selector (when listing has multiple photos or a saved draft photo is active) */}
-            {selectedListing && (selectedListing.images.length > 1 || restoredPhotoUrl) && (
-              <div className="mt-4 border-t border-[#F2EFFA] pt-3.5">
-                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                  <p className="flex items-center gap-1.5 text-xs font-semibold text-[#18122B]">
-                    <ImageIcon className="h-3.5 w-3.5 text-[#6B1CD4]" aria-hidden="true" />
-                    <span>Select Poster Photo ({selectedListing.images.length} available)</span>
-                  </p>
-                  {restoredPhotoUrl && (
-                    <span className="text-[10px] font-semibold text-[#6B1CD4]">
-                      Using saved draft photo
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                  {restoredPhotoUrl && (
+            {/* Carousel Slide Builder (when Carousel Post mode is active) */}
+            {selectedListing && postType === 'carousel' && (
+              <div
+                data-testid="instagram-carousel-builder"
+                className="mt-4 border-t border-[#F2EFFA] pt-4 space-y-3"
+              >
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <p className="flex items-center gap-1.5 text-xs font-bold text-[#18122B]">
+                      <Layers className="h-3.5 w-3.5 text-[#6B1CD4]" aria-hidden="true" />
+                      <span>
+                        Carousel Slides ({carouselSlides.length} / {MAX_CAROUSEL_SLIDES})
+                      </span>
+                    </p>
+                    <p className="text-[11px] text-[#645E78] tabular-nums">
+                      Drag or use arrows to reorder · Est. ~{carouselStorageEst.estimatedMb} MB /{' '}
+                      {carouselStorageEst.neonLimitMb} MB Neon free tier
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
-                      key="restored-draft-photo"
                       type="button"
-                      onClick={() => undefined}
-                      aria-label="Currently using saved draft photo"
-                      className="relative h-14 w-16 shrink-0 overflow-hidden rounded-lg border-2 border-[#6B1CD4] ring-2 ring-[#6B1CD4]/25"
+                      data-testid="ig-carousel-toggle-cover"
+                      aria-pressed={hasCoverSlide}
+                      onClick={handleToggleCoverSlide}
+                      className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        hasCoverSlide
+                          ? 'border-[#6B1CD4]/35 bg-[#F4EEFE] text-[#4C1D95]'
+                          : 'border-[#ECE8F6] bg-white text-[#645E78] hover:text-[#18122B]'
+                      }`}
                     >
-                      <SafeImage
-                        src={restoredPhotoUrl}
-                        alt="Saved draft poster photo"
-                        className="h-full w-full object-cover"
-                      />
+                      {hasCoverSlide && <Check className="h-3 w-3" aria-hidden="true" />}
+                      <span>Cover Poster</span>
                     </button>
-                  )}
-                  {selectedListing.images.map((imgUrl, idx) => {
-                    const active = !restoredPhotoUrl && idx === selectedImageIndex;
+                    <button
+                      type="button"
+                      data-testid="ig-carousel-toggle-contact"
+                      aria-pressed={carouselSlides.some((s) => s.kind === 'contact')}
+                      onClick={handleToggleContactSlide}
+                      className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        carouselSlides.some((s) => s.kind === 'contact')
+                          ? 'border-[#6B1CD4]/35 bg-[#F4EEFE] text-[#4C1D95]'
+                          : 'border-[#ECE8F6] bg-white text-[#645E78] hover:text-[#18122B]'
+                      }`}
+                    >
+                      {carouselSlides.some((s) => s.kind === 'contact') && (
+                        <Check className="h-3 w-3" aria-hidden="true" />
+                      )}
+                      <span>Contact Slide</span>
+                    </button>
+                  </div>
+                </div>
+
+                {!carouselValidation.ok && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900"
+                  >
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" aria-hidden="true" />
+                    <span>{carouselValidation.error}</span>
+                  </div>
+                )}
+
+                {/* Ordered Slide Strip (Drag & Drop + Mobile Arrow Controls) */}
+                <div className="flex gap-2.5 overflow-x-auto pb-1.5">
+                  {carouselSlides.map((slide, idx) => {
+                    const isActive = idx === clampedActiveSlideIndex;
+                    const isDragTarget = dragOverSlideIndex === idx && draggedSlideIndex !== idx;
                     return (
-                      <button
-                        key={`${imgUrl}-${idx}`}
-                        type="button"
-                        onClick={() => {
-                          setRestoredPhotoUrl(null);
-                          setSelectedImageIndex(idx);
+                      <div
+                        key={slide.id}
+                        draggable
+                        data-testid={`ig-carousel-slide-${idx + 1}`}
+                        onDragStart={(e) => {
+                          setDraggedSlideIndex(idx);
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/plain', String(idx));
                         }}
-                        aria-label={`Select photo ${idx + 1} for poster`}
-                        className={`relative h-14 w-16 shrink-0 overflow-hidden rounded-lg border-2 transition-all ${
-                          active
-                            ? 'border-[#6B1CD4] ring-2 ring-[#6B1CD4]/25'
-                            : 'border-transparent opacity-75 hover:opacity-100'
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          if (dragOverSlideIndex !== idx) setDragOverSlideIndex(idx);
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverSlideIndex === idx) setDragOverSlideIndex(null);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const fromRaw = e.dataTransfer.getData('text/plain');
+                          const fromIdx =
+                            draggedSlideIndex !== null ? draggedSlideIndex : Number(fromRaw);
+                          if (Number.isInteger(fromIdx)) {
+                            handleMoveSlide(fromIdx, idx);
+                          }
+                          setDraggedSlideIndex(null);
+                          setDragOverSlideIndex(null);
+                        }}
+                        onDragEnd={() => {
+                          setDraggedSlideIndex(null);
+                          setDragOverSlideIndex(null);
+                        }}
+                        className={`group relative w-28 shrink-0 rounded-xl border bg-[#FCFBFE] p-1.5 transition-all cursor-grab active:cursor-grabbing ${
+                          isDragTarget
+                            ? 'border-[#6B1CD4] ring-2 ring-[#6B1CD4]/35 scale-[1.02]'
+                            : isActive
+                              ? 'border-[#6B1CD4] bg-[#F8F4FF] ring-2 ring-[#6B1CD4]/20'
+                              : 'border-[#ECE8F6] hover:border-[#C4B5FD]'
                         }`}
                       >
-                        <SafeImage
-                          src={imgUrl}
-                          alt={`${selectedListing.title} photo ${idx + 1}`}
-                          className="h-full w-full object-cover"
-                        />
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveSlideIndex(idx)}
+                          aria-label={`Preview slide ${idx + 1}: ${
+                            slide.kind === 'cover'
+                              ? 'Cover Poster'
+                              : slide.kind === 'contact'
+                                ? 'Contact Slide'
+                                : slide.label || `Photo ${idx + 1}`
+                          }`}
+                          className="relative block h-20 w-full overflow-hidden rounded-lg bg-[#18122B]"
+                        >
+                          {slide.kind === 'photo' && slide.photoUrl ? (
+                            <SafeImage
+                              src={slide.photoUrl}
+                              alt={`Slide ${idx + 1}`}
+                              className="h-full w-full object-cover"
+                            />
+                          ) : slide.kind === 'cover' ? (
+                            <div
+                              className="flex h-full w-full flex-col items-center justify-center p-1.5 text-white"
+                              style={{
+                                background: `linear-gradient(135deg, ${selectedTemplate.previewGradient[0]}, ${selectedTemplate.previewGradient[1]})`,
+                              }}
+                            >
+                              <Sparkles className="h-4 w-4 mb-1 opacity-90" aria-hidden="true" />
+                              <span className="text-[10px] font-bold leading-tight text-center">
+                                Cover Poster
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="flex h-full w-full flex-col items-center justify-center bg-[#2E0D64] p-1.5 text-white">
+                              <MessageCircle className="h-4 w-4 mb-1 text-[#DDD6FE]" aria-hidden="true" />
+                              <span className="text-[10px] font-bold leading-tight text-center">
+                                Contact Card
+                              </span>
+                            </div>
+                          )}
+
+                          <span className="absolute left-1 top-1 inline-flex h-5 min-w-5 items-center justify-center rounded-md bg-black/75 px-1 text-[10px] font-bold text-white tabular-nums">
+                            {idx + 1}
+                          </span>
+                          <GripVertical
+                            className="pointer-events-none absolute right-1 top-1 h-3.5 w-3.5 text-white/80 drop-shadow"
+                            aria-hidden="true"
+                          />
+                        </button>
+
+                        <p className="mt-1 truncate px-0.5 text-[10px] font-semibold text-[#18122B]">
+                          {slide.kind === 'cover'
+                            ? 'Cover Poster'
+                            : slide.kind === 'contact'
+                              ? 'Contact & CTA'
+                              : slide.label || `Photo ${idx + 1}`}
+                        </p>
+
+                        <div className="mt-1 flex items-center justify-between gap-1">
+                          <div className="flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => handleMoveSlide(idx, idx - 1)}
+                              disabled={idx === 0}
+                              aria-label={`Move slide ${idx + 1} left`}
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-[#ECE8F6] bg-white text-[#463F59] hover:border-[#6B1CD4] hover:text-[#6B1CD4] disabled:opacity-35"
+                            >
+                              <ArrowLeft className="h-3 w-3" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleMoveSlide(idx, idx + 1)}
+                              disabled={idx === carouselSlides.length - 1}
+                              aria-label={`Move slide ${idx + 1} right`}
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-[#ECE8F6] bg-white text-[#463F59] hover:border-[#6B1CD4] hover:text-[#6B1CD4] disabled:opacity-35"
+                            >
+                              <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSlide(slide.id, idx)}
+                            aria-label={`Remove slide ${idx + 1}`}
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-[#ECE8F6] bg-white text-red-600 hover:bg-red-50"
+                          >
+                            <Trash2 className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
                     );
                   })}
                 </div>
+
+                {/* Add Removed Original Photos Back */}
+                {(() => {
+                  const usedUrls = new Set(
+                    carouselSlides
+                      .filter((s) => s.kind === 'photo' && s.photoUrl)
+                      .map((s) => s.photoUrl as string)
+                  );
+                  const availableToAdd = selectedListing.images.filter(
+                    (url) => url && !usedUrls.has(url)
+                  );
+                  if (availableToAdd.length === 0) return null;
+                  return (
+                    <div className="rounded-xl border border-dashed border-[#DDD6FE] bg-[#FAF9FE] p-2.5">
+                      <p className="mb-1.5 text-[11px] font-semibold text-[#4C1D95]">
+                        Add Original Property Photos ({availableToAdd.length} available)
+                      </p>
+                      <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+                        {availableToAdd.map((imgUrl, i) => (
+                          <button
+                            key={`${imgUrl}-add-${i}`}
+                            type="button"
+                            disabled={carouselSlides.length >= MAX_CAROUSEL_SLIDES}
+                            onClick={() => handleAddPhotoSlide(imgUrl)}
+                            aria-label={`Add photo ${i + 1} to carousel`}
+                            className="group relative h-12 w-14 shrink-0 overflow-hidden rounded-lg border border-[#DDD6FE] bg-white hover:border-[#6B1CD4] disabled:opacity-45"
+                          >
+                            <SafeImage
+                              src={imgUrl}
+                              alt={`Available listing photo ${i + 1}`}
+                              className="h-full w-full object-cover"
+                            />
+                            <span className="absolute inset-0 flex items-center justify-center bg-black/35 text-white opacity-90 group-hover:bg-[#6B1CD4]/60">
+                              <Plus className="h-4 w-4" aria-hidden="true" />
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             )}
+
+            {/* Single-image Poster Photo Selector */}
+            {selectedListing &&
+              postType === 'single' &&
+              (selectedListing.images.length > 1 || restoredPhotoUrl) && (
+                <div className="mt-4 border-t border-[#F2EFFA] pt-3.5">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <p className="flex items-center gap-1.5 text-xs font-semibold text-[#18122B]">
+                      <ImageIcon className="h-3.5 w-3.5 text-[#6B1CD4]" aria-hidden="true" />
+                      <span>Select Poster Photo ({selectedListing.images.length} available)</span>
+                    </p>
+                    {restoredPhotoUrl && (
+                      <span className="text-[10px] font-semibold text-[#6B1CD4]">
+                        Using saved draft photo
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                    {restoredPhotoUrl && (
+                      <button
+                        key="restored-draft-photo"
+                        type="button"
+                        onClick={() => undefined}
+                        aria-label="Currently using saved draft photo"
+                        className="relative h-14 w-16 shrink-0 overflow-hidden rounded-lg border-2 border-[#6B1CD4] ring-2 ring-[#6B1CD4]/25"
+                      >
+                        <SafeImage
+                          src={restoredPhotoUrl}
+                          alt="Saved draft poster photo"
+                          className="h-full w-full object-cover"
+                        />
+                      </button>
+                    )}
+                    {selectedListing.images.map((imgUrl, idx) => {
+                      const active = !restoredPhotoUrl && idx === selectedImageIndex;
+                      return (
+                        <button
+                          key={`${imgUrl}-${idx}`}
+                          type="button"
+                          onClick={() => {
+                            setRestoredPhotoUrl(null);
+                            setSelectedImageIndex(idx);
+                          }}
+                          aria-label={`Select photo ${idx + 1} for poster`}
+                          className={`relative h-14 w-16 shrink-0 overflow-hidden rounded-lg border-2 transition-all ${
+                            active
+                              ? 'border-[#6B1CD4] ring-2 ring-[#6B1CD4]/25'
+                              : 'border-transparent opacity-75 hover:opacity-100'
+                          }`}
+                        >
+                          <SafeImage
+                            src={imgUrl}
+                            alt={`${selectedListing.title} photo ${idx + 1}`}
+                            className="h-full w-full object-cover"
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
           </div>
 
           {/* Step 2: Poster Text, Caption Editor & Hashtag Editor */}
@@ -2166,7 +2772,11 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
                   )}
                   <span>
                     {publishPrereq.ok
-                      ? `Ready to publish organically to ${connection.accountHandle} (${posterAspect === '1:1' ? '1080×1080' : '1080×1350'} JPEG).`
+                      ? postType === 'carousel'
+                        ? carouselValidation.ok
+                          ? `Ready to publish ${carouselSlides.length}-slide organic carousel to ${connection.accountHandle} (${posterAspect === '1:1' ? '1080×1080' : '1080×1350'} JPEG).`
+                          : carouselValidation.error
+                        : `Ready to publish organically to ${connection.accountHandle} (${posterAspect === '1:1' ? '1080×1080' : '1080×1350'} JPEG).`
                       : publishPrereq.reason}
                   </span>
                 </p>
@@ -2192,9 +2802,11 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
                     title={
                       !publishPrereq.ok
                         ? publishPrereq.reason
-                        : publishedMatchForSelected && !allowDuplicateListing
-                          ? 'Check the duplicate confirmation box to publish again'
-                          : `Publish organic JPEG post to ${connection.accountHandle || 'Instagram'}`
+                        : postType === 'carousel' && !carouselValidation.ok
+                          ? carouselValidation.error
+                          : publishedMatchForSelected && !allowDuplicateListing
+                            ? 'Check the duplicate confirmation box to publish again'
+                            : `Publish organic ${postType === 'carousel' ? 'carousel' : 'JPEG post'} to ${connection.accountHandle || 'Instagram'}`
                     }
                     onClick={() => void handlePublishNow()}
                     className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#6B1CD4] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#5412AD] disabled:cursor-not-allowed disabled:bg-[#D4CBE8] disabled:text-[#645E78] whitespace-nowrap"
@@ -2204,7 +2816,13 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
                     ) : (
                       <Send className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
-                    <span>{publishingPost ? 'Publishing...' : 'Publish Now'}</span>
+                    <span>
+                      {publishingPost
+                        ? 'Publishing...'
+                        : postType === 'carousel'
+                          ? `Publish Carousel (${carouselSlides.length})`
+                          : 'Publish Now'}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -2376,28 +2994,48 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
               </div>
             </div>
 
-            {/* Download HD JPEG */}
-            <div className="flex items-center justify-between gap-2 pt-0.5">
+            {/* Download JPEG Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
               <span className="text-[11px] text-[#645E78] tabular-nums">
-                HD Output: {posterAspect === '1:1' ? '1080×1080' : '1080×1350'} JPEG
+                {postType === 'carousel'
+                  ? `Slide ${carouselSlides.length > 0 ? clampedActiveSlideIndex + 1 : 0}/${carouselSlides.length} · ${posterAspect === '1:1' ? '1080×1080' : '1080×1350'}`
+                  : `HD Output: ${posterAspect === '1:1' ? '1080×1080' : '1080×1350'} JPEG`}
               </span>
-              <button
-                type="button"
-                data-testid="instagram-download-poster-btn"
-                onClick={() => void handleDownloadPoster()}
-                disabled={!selectedListing || downloadingPoster}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#6B1CD4]/30 bg-[#F4EEFE] px-3 text-[11px] font-semibold text-[#6B1CD4] hover:bg-[#EAE0FD] disabled:opacity-50 whitespace-nowrap"
-              >
-                {downloadingPoster ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="instagram-download-poster-btn"
+                  onClick={() => void handleDownloadPoster()}
+                  disabled={!selectedListing || downloadingPoster || downloadingAllSlides}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#6B1CD4]/30 bg-[#F4EEFE] px-3 text-[11px] font-semibold text-[#6B1CD4] hover:bg-[#EAE0FD] disabled:opacity-50 whitespace-nowrap"
+                >
+                  {downloadingPoster ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>{postType === 'carousel' ? 'Download Slide' : 'Download HD JPEG'}</span>
+                </button>
+                {postType === 'carousel' && carouselSlides.length > 1 && (
+                  <button
+                    type="button"
+                    data-testid="instagram-download-all-slides-btn"
+                    onClick={() => void handleDownloadAllSlides()}
+                    disabled={!selectedListing || downloadingAllSlides || downloadingPoster}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#ECE8F6] bg-white px-2.5 text-[11px] font-semibold text-[#18122B] hover:border-[#6B1CD4] hover:text-[#6B1CD4] disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {downloadingAllSlides ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <span>All</span>
+                  </button>
                 )}
-                <span>Download HD JPEG</span>
-              </button>
+              </div>
             </div>
 
-            {/* Instagram Card Mockup Frame with Exact Pixel-for-Pixel Canvas Preview */}
+            {/* Instagram Card Mockup Frame with Swipeable Canvas Preview */}
             <div
               data-testid="instagram-poster-preview"
               className="mx-auto max-w-[400px] overflow-hidden rounded-2xl border border-[#ECE8F6] bg-white shadow-xs"
@@ -2430,9 +3068,25 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
                 )}
               </div>
 
-              {/* Exact Canvas Poster Surface */}
+              {/* Exact Canvas Poster / Swipeable Carousel Surface */}
               <div
-                className={`relative w-full overflow-hidden bg-[#18122B] ${
+                onTouchStart={(e) => {
+                  carouselTouchStartXRef.current = e.touches[0]?.clientX ?? null;
+                }}
+                onTouchEnd={(e) => {
+                  if (postType !== 'carousel' || carouselSlides.length <= 1) return;
+                  const startX = carouselTouchStartXRef.current;
+                  const endX = e.changedTouches[0]?.clientX ?? null;
+                  carouselTouchStartXRef.current = null;
+                  if (startX === null || endX === null) return;
+                  const delta = endX - startX;
+                  if (delta < -42 && clampedActiveSlideIndex < carouselSlides.length - 1) {
+                    setActiveSlideIndex(clampedActiveSlideIndex + 1);
+                  } else if (delta > 42 && clampedActiveSlideIndex > 0) {
+                    setActiveSlideIndex(clampedActiveSlideIndex - 1);
+                  }
+                }}
+                className={`relative w-full overflow-hidden bg-[#18122B] select-none ${
                   posterAspect === '4:5' ? 'aspect-[4/5]' : 'aspect-square'
                 }`}
               >
@@ -2441,13 +3095,70 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
                     <canvas
                       ref={canvasPreviewRef}
                       data-testid="instagram-poster-canvas"
-                      aria-label={`Live Instagram poster preview for ${selectedListing.code} using ${selectedTemplate.name} template`}
+                      aria-label={
+                        postType === 'carousel' && activeCarouselSlide
+                          ? `Live carousel slide ${clampedActiveSlideIndex + 1} of ${carouselSlides.length} for ${selectedListing.code}`
+                          : `Live Instagram poster preview for ${selectedListing.code} using ${selectedTemplate.name} template`
+                      }
                       className="block h-full w-full object-contain"
                     />
+
+                    {/* Carousel Counter & Slide Type Badge */}
+                    {postType === 'carousel' && carouselSlides.length > 0 && (
+                      <>
+                        <span
+                          data-testid="ig-carousel-counter"
+                          className="pointer-events-none absolute right-2.5 top-2.5 rounded-full bg-black/70 px-2.5 py-0.5 text-[11px] font-bold text-white tabular-nums"
+                        >
+                          {clampedActiveSlideIndex + 1}/{carouselSlides.length}
+                        </span>
+                        {activeCarouselSlide && (
+                          <span className="pointer-events-none absolute left-2.5 top-2.5 rounded-md bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white">
+                            {activeCarouselSlide.kind === 'cover'
+                              ? 'Cover Poster'
+                              : activeCarouselSlide.kind === 'contact'
+                                ? 'Contact & CTA'
+                                : 'Original Photo'}
+                          </span>
+                        )}
+
+                        {carouselSlides.length > 1 && (
+                          <>
+                            <button
+                              type="button"
+                              data-testid="ig-carousel-prev-btn"
+                              aria-label="Previous carousel slide"
+                              disabled={clampedActiveSlideIndex === 0}
+                              onClick={() =>
+                                setActiveSlideIndex((prev) => Math.max(0, prev - 1))
+                              }
+                              className="absolute left-2 top-1/2 -translate-y-1/2 inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-xs transition-opacity hover:bg-black/75 disabled:opacity-0"
+                            >
+                              <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="ig-carousel-next-btn"
+                              aria-label="Next carousel slide"
+                              disabled={clampedActiveSlideIndex >= carouselSlides.length - 1}
+                              onClick={() =>
+                                setActiveSlideIndex((prev) =>
+                                  Math.min(carouselSlides.length - 1, prev + 1)
+                                )
+                              }
+                              className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-xs transition-opacity hover:bg-black/75 disabled:opacity-0"
+                            >
+                              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                          </>
+                        )}
+                      </>
+                    )}
+
                     {previewRendering && (
                       <div
                         aria-hidden="true"
-                        className="pointer-events-none absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-md bg-black/60 px-2 py-1 text-[10px] font-semibold text-white"
+                        className="pointer-events-none absolute left-2.5 bottom-2.5 inline-flex items-center gap-1 rounded-md bg-black/60 px-2 py-1 text-[10px] font-semibold text-white"
                       >
                         <Loader2 className="h-3 w-3 animate-spin" />
                         <span>Rendering…</span>
@@ -2469,7 +3180,7 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
                 )}
               </div>
 
-              {/* Instagram Interaction Chrome */}
+              {/* Instagram Interaction Chrome + Carousel Dots */}
               <div className="px-3.5 pt-2.5 pb-3.5 space-y-2">
                 <div className="flex items-center justify-between text-[#18122B]">
                   <div className="flex items-center gap-3">
@@ -2477,6 +3188,31 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
                     <MessageCircle className="h-4 w-4" aria-hidden="true" />
                     <Send className="h-4 w-4" aria-hidden="true" />
                   </div>
+
+                  {postType === 'carousel' && carouselSlides.length > 1 && (
+                    <div
+                      className="flex items-center gap-1.5"
+                      role="tablist"
+                      aria-label="Carousel slide indicators"
+                    >
+                      {carouselSlides.map((s, idx) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={idx === clampedActiveSlideIndex}
+                          aria-label={`Go to slide ${idx + 1}`}
+                          onClick={() => setActiveSlideIndex(idx)}
+                          className={`h-1.5 rounded-full transition-all ${
+                            idx === clampedActiveSlideIndex
+                              ? 'w-3.5 bg-[#6B1CD4]'
+                              : 'w-1.5 bg-[#D4CBE8] hover:bg-[#9D79E0]'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  )}
+
                   <Bookmark className="h-4 w-4" aria-hidden="true" />
                 </div>
 
@@ -2499,6 +3235,7 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
               </div>
             </div>
           </div>
+        </div>
         </div>
       </section>
 
@@ -2640,9 +3377,23 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
                       {post.posterHeadline}
                     </p>
 
-                    <p className="text-[11px] font-medium text-[#645E78] tabular-nums">
-                      {getPosterTemplateById(resolveRestoredPosterDesign(post).templateId).shortLabel} ·{' '}
-                      {post.posterAspect === '1:1' ? '1:1' : '4:5'}
+                    <p className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-[#645E78] tabular-nums">
+                      <span>
+                        {getPosterTemplateById(resolveRestoredPosterDesign(post).templateId).shortLabel} ·{' '}
+                        {post.posterAspect === '1:1' ? '1:1' : '4:5'}
+                      </span>
+                      {post.postType === 'carousel' && (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-[#DDD6FE] bg-[#F4EEFE] px-1.5 py-0.5 text-[10px] font-semibold text-[#6B1CD4]">
+                          <Layers className="h-2.5 w-2.5" aria-hidden="true" />
+                          <span>
+                            Carousel (
+                            {post.carouselConfig?.slideCount ||
+                              post.carouselConfig?.slides?.length ||
+                              0}
+                            )
+                          </span>
+                        </span>
+                      )}
                     </p>
 
                     <p className="line-clamp-2 text-[11px] text-[#645E78]">

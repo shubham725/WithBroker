@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   buildCombinedInstagramCaption,
+  executeOneClickInstagramCarouselPublish,
   executeOneClickInstagramPublish,
   getGrantedPublishPermission,
   hasInstagramPublishPermission,
@@ -1106,3 +1107,581 @@ test('migration 004_instagram_poster_design.sql is additive, idempotent, and pre
   assert.match(sql, /ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+poster_design\s+JSONB\s+NULL/i);
   assert.equal(/\b(DROP|TRUNCATE|DELETE|ALTER\s+COLUMN)\b/i.test(sql), false);
 });
+
+/* ==================== CAROUSEL PUBLISHING TESTS (TASK 07) ==================== */
+
+async function seedTestPoster(
+  storage: ReturnType<typeof createMemoryInstagramStorage>,
+  listingCode: string,
+  width: number,
+  height: number,
+  seedByte = 1
+): Promise<string> {
+  const id = crypto.randomUUID();
+  const base = makeMinimalJpeg(width, height);
+  // Append unique tail byte outside header so distinct slides have distinct SHA-256 hashes
+  const jpeg = Buffer.concat([base, Buffer.from([seedByte & 0xff])]);
+  await storage.savePoster({
+    id,
+    listingCode,
+    contentType: 'image/jpeg',
+    bytes: jpeg,
+    width,
+    height,
+    sizeBytes: jpeg.length,
+    sha256: crypto.createHash('sha256').update(jpeg).digest('hex'),
+    createdBy: 'admin@withbrokers.in',
+    createdAt: new Date().toISOString(),
+  });
+  return id;
+}
+
+test('POST /api/instagram/poster deduplicates identical JPEG bytes per listing via SHA-256', async () => {
+  const storage = createMemoryInstagramStorage();
+  const allowAuth = async () => ({ ok: true as const, uid: 'admin-1', email: 'admin@withbrokers.in' });
+  const jpegBase64 = makeMinimalJpeg(1080, 1350).toString('base64');
+
+  const firstRes = makeMockRes();
+  await handleInstagramRequest(
+    'poster',
+    {
+      method: 'POST',
+      headers: { authorization: 'Bearer valid' },
+      body: { imageBase64: jpegBase64, listingCode: 'WB-DEDUP-1' },
+    },
+    firstRes,
+    { verifyAdmin: allowAuth, storage, env: TEST_ENV }
+  );
+  assert.equal(firstRes.statusCode, 200);
+  const firstBody = firstRes.jsonBody as { ok: boolean; posterId: string; deduplicated: boolean };
+  assert.equal(firstBody.ok, true);
+  assert.equal(firstBody.deduplicated, false);
+
+  // Re-uploading the exact same image for the same listing returns the existing posterId
+  const secondRes = makeMockRes();
+  await handleInstagramRequest(
+    'poster',
+    {
+      method: 'POST',
+      headers: { authorization: 'Bearer valid' },
+      body: { imageBase64: jpegBase64, listingCode: 'WB-DEDUP-1' },
+    },
+    secondRes,
+    { verifyAdmin: allowAuth, storage, env: TEST_ENV }
+  );
+  assert.equal(secondRes.statusCode, 200);
+  const secondBody = secondRes.jsonBody as { ok: boolean; posterId: string; deduplicated: boolean };
+  assert.equal(secondBody.ok, true);
+  assert.equal(secondBody.deduplicated, true);
+  assert.equal(secondBody.posterId, firstBody.posterId);
+});
+
+test('carousel publish creates captionless children in exact order, parent CAROUSEL container, publishes once, and saves permalink', async () => {
+  const storage = createMemoryInstagramStorage();
+  await storage.saveConnection(makeStoredConnection());
+  const allowAuth = async () => ({ ok: true as const, uid: 'admin-1', email: 'admin@withbrokers.in' });
+
+  const slide1 = await seedTestPoster(storage, 'WB-CAR-1', 1080, 1350, 11);
+  const slide2 = await seedTestPoster(storage, 'WB-CAR-1', 1080, 1350, 22);
+  const slide3 = await seedTestPoster(storage, 'WB-CAR-1', 1080, 1350, 33);
+
+  const childCalls: URLSearchParams[] = [];
+  const captured: { parentCall: URLSearchParams | null } = { parentCall: null };
+  let publishCallCount = 0;
+
+  const fetchImpl = async (input: URL | RequestInfo, init?: RequestInit) => {
+    const url = getReqUrl(input);
+    const bodyStr = typeof init?.body === 'string' ? init.body : '';
+    const params = new URLSearchParams(bodyStr);
+
+    if (url.includes('/me/permissions')) {
+      return makeJsonResponse(200, {
+        data: [
+          { permission: 'instagram_basic', status: 'granted' },
+          { permission: 'instagram_content_publish', status: 'granted' },
+        ],
+      });
+    }
+    if (url.includes('/content_publishing_limit')) {
+      return makeJsonResponse(200, {
+        data: [{ quota_usage: 2, config: { quota_total: 50, quota_duration: 86400 } }],
+      });
+    }
+    if (url.endsWith('/media')) {
+      if (params.get('is_carousel_item') === 'true') {
+        childCalls.push(params);
+        const imgUrl = params.get('image_url') || '';
+        const idx = imgUrl.includes(slide1) ? 1 : imgUrl.includes(slide2) ? 2 : 3;
+        return makeJsonResponse(200, { id: `child_${idx}` });
+      }
+      if (params.get('media_type') === 'CAROUSEL') {
+        captured.parentCall = params;
+        return makeJsonResponse(200, { id: 'parent_carousel_99' });
+      }
+    }
+    if (url.includes('/child_') || url.includes('/parent_carousel_99')) {
+      return makeJsonResponse(200, { status_code: 'FINISHED' });
+    }
+    if (url.endsWith('/media_publish')) {
+      publishCallCount += 1;
+      assert.equal(params.get('creation_id'), 'parent_carousel_99');
+      return makeJsonResponse(200, { id: 'ig_carousel_media_777' });
+    }
+    if (url.includes('/ig_carousel_media_777')) {
+      return makeJsonResponse(200, {
+        id: 'ig_carousel_media_777',
+        permalink: 'https://www.instagram.com/p/WBCAR777/',
+        media_type: 'CAROUSEL_ALBUM',
+      });
+    }
+    return makeJsonResponse(404, {});
+  };
+
+  const res = makeMockRes();
+  await handleInstagramRequest(
+    'publish',
+    {
+      method: 'POST',
+      headers: { authorization: 'Bearer valid' },
+      body: {
+        postType: 'carousel',
+        postId: 'post-car-1',
+        idempotencyKey: 'idem-car-publish-001',
+        listingKind: 'property',
+        listingCode: 'WB-CAR-1',
+        listingTitle: '3BHK Spacious Flat in Wakad',
+        locality: 'Wakad',
+        monthlyRent: 38000,
+        deposit: 76000,
+        propertyType: '3BHK',
+        posterIds: [slide1, slide2, slide3],
+        carouselConfig: {
+          includeContactSlide: true,
+          slides: [
+            { id: 'cover', kind: 'cover', label: 'Cover Poster' },
+            { id: 'p1', kind: 'photo', photoUrl: 'https://images.example.com/living.jpg', label: 'Photo 1' },
+            { id: 'contact', kind: 'contact', label: 'Contact & Enquiry' },
+          ],
+        },
+        posterTheme: 'purple',
+        posterAspect: '4:5',
+        posterHeadline: '3BHK in Wakad',
+        posterSubheadline: 'Wakad · Fully Furnished',
+        posterBadgeText: 'Available Flat',
+        caption: 'Spacious 3BHK flat available in Wakad, Pune.',
+        hashtags: ['#WithBroker', '#WakadPune'],
+        expectedAccountHandle: '@with_brokers',
+      },
+    },
+    res,
+    { verifyAdmin: allowAuth, storage, fetchImpl, env: TEST_ENV }
+  );
+
+  assert.equal(res.statusCode, 200);
+  const body = res.jsonBody as {
+    ok: boolean;
+    postType: string;
+    mediaId: string;
+    containerId: string;
+    childContainerIds: string[];
+    permalink: string;
+    post: any;
+  };
+  assert.equal(body.ok, true);
+  assert.equal(body.postType, 'carousel');
+  assert.equal(body.mediaId, 'ig_carousel_media_777');
+  assert.equal(body.containerId, 'parent_carousel_99');
+  assert.deepEqual(body.childContainerIds, ['child_1', 'child_2', 'child_3']);
+  assert.equal(body.permalink, 'https://www.instagram.com/p/WBCAR777/');
+  assert.equal(body.post.postType, 'carousel');
+  assert.deepEqual(body.post.carouselConfig.childContainerIds, ['child_1', 'child_2', 'child_3']);
+  assert.equal(JSON.stringify(body).includes(TEST_ACCESS_TOKEN), false);
+
+  // Child containers MUST NOT carry captions
+  assert.equal(childCalls.length, 3);
+  for (const child of childCalls) {
+    assert.equal(child.get('is_carousel_item'), 'true');
+    assert.equal(child.get('caption'), null);
+  }
+  // Parent container MUST preserve exact slide order & caption
+  assert.ok(captured.parentCall);
+  assert.equal(captured.parentCall.get('media_type'), 'CAROUSEL');
+  assert.equal(captured.parentCall.get('children'), 'child_1,child_2,child_3');
+  assert.match(captured.parentCall.get('caption') || '', /Spacious 3BHK flat available in Wakad/);
+  assert.equal(publishCallCount, 1);
+
+  // Duplicate carousel publish for same listing must be blocked (409)
+  const dupRes = makeMockRes();
+  await handleInstagramRequest(
+    'publish',
+    {
+      method: 'POST',
+      headers: { authorization: 'Bearer valid' },
+      body: {
+        postType: 'carousel',
+        idempotencyKey: 'idem-car-publish-002',
+        listingKind: 'property',
+        listingCode: 'WB-CAR-1',
+        posterIds: [slide1, slide2],
+        caption: 'Attempting duplicate carousel.',
+        hashtags: ['#WithBroker'],
+      },
+    },
+    dupRes,
+    { verifyAdmin: allowAuth, storage, fetchImpl, env: TEST_ENV }
+  );
+  assert.equal(dupRes.statusCode, 409);
+  assert.equal((dupRes.jsonBody as { code: string }).code, 'DUPLICATE_LISTING');
+});
+
+test('carousel validation rejects <2 slides, >10 slides, mixed aspect ratios, and unauthorized callers', async () => {
+  const storage = createMemoryInstagramStorage();
+  await storage.saveConnection(makeStoredConnection());
+  const allowAuth = async () => ({ ok: true as const, uid: 'admin-1', email: 'admin@withbrokers.in' });
+  const denyAuth = async () => ({ ok: false as const, status: 403 as const, error: 'Admin only' });
+
+  const s1 = await seedTestPoster(storage, 'WB-VAL-1', 1080, 1350, 1);
+  const sSquare = await seedTestPoster(storage, 'WB-VAL-1', 1080, 1080, 2);
+
+  // 1. Unauthorized caller gets 403
+  const unauthRes = makeMockRes();
+  await handleInstagramRequest(
+    'publish',
+    {
+      method: 'POST',
+      headers: {},
+      body: { postType: 'carousel', idempotencyKey: 'idem-unauth-1', listingCode: 'WB-VAL-1', posterIds: [s1, sSquare] },
+    },
+    unauthRes,
+    { verifyAdmin: denyAuth, storage, env: TEST_ENV }
+  );
+  assert.equal(unauthRes.statusCode, 403);
+
+  // 2. Fewer than 2 slides rejected with 400
+  const tooFewRes = makeMockRes();
+  await handleInstagramRequest(
+    'publish',
+    {
+      method: 'POST',
+      headers: { authorization: 'Bearer valid' },
+      body: {
+        postType: 'carousel',
+        idempotencyKey: 'idem-toofew-1',
+        listingCode: 'WB-VAL-1',
+        posterIds: [s1],
+        caption: 'Too few slides.',
+      },
+    },
+    tooFewRes,
+    { verifyAdmin: allowAuth, storage, env: TEST_ENV }
+  );
+  assert.equal(tooFewRes.statusCode, 400);
+
+  // 3. More than 10 slides rejected with 400
+  const elevenIds = Array.from({ length: 11 }, () => crypto.randomUUID());
+  const tooManyRes = makeMockRes();
+  await handleInstagramRequest(
+    'publish',
+    {
+      method: 'POST',
+      headers: { authorization: 'Bearer valid' },
+      body: {
+        postType: 'carousel',
+        idempotencyKey: 'idem-toomany-1',
+        listingCode: 'WB-VAL-1',
+        posterIds: elevenIds,
+        caption: 'Too many slides.',
+      },
+    },
+    tooManyRes,
+    { verifyAdmin: allowAuth, storage, env: TEST_ENV }
+  );
+  assert.equal(tooManyRes.statusCode, 400);
+
+  // 4. Mixed 4:5 and 1:1 slides rejected with 400 CAROUSEL_ASPECT_MISMATCH
+  const mismatchRes = makeMockRes();
+  await handleInstagramRequest(
+    'publish',
+    {
+      method: 'POST',
+      headers: { authorization: 'Bearer valid' },
+      body: {
+        postType: 'carousel',
+        idempotencyKey: 'idem-mismatch-1',
+        listingCode: 'WB-VAL-1',
+        posterIds: [s1, sSquare],
+        caption: 'Mismatched aspect ratios.',
+      },
+    },
+    mismatchRes,
+    { verifyAdmin: allowAuth, storage, env: TEST_ENV }
+  );
+  assert.equal(mismatchRes.statusCode, 400);
+  assert.equal((mismatchRes.jsonBody as { code: string }).code, 'CAROUSEL_ASPECT_MISMATCH');
+});
+
+test('carousel handles partial child upload failure (retrySafe=true) and uncertain parent publish timeout (retrySafe=false)', async () => {
+  const storage = createMemoryInstagramStorage();
+  await storage.saveConnection(makeStoredConnection());
+  const s1 = await seedTestPoster(storage, 'WB-ERR-1', 1080, 1350, 5);
+  const s2 = await seedTestPoster(storage, 'WB-ERR-1', 1080, 1350, 6);
+
+  // A. Child #2 fails -> parent MUST NOT be created or published, retrySafe MUST be true
+  let parentCreated = false;
+  let publishCalled = false;
+  await assert.rejects(
+    () =>
+      executeOneClickInstagramCarouselPublish({
+        postId: 'post-car-partial-fail',
+        idempotencyKey: 'idem-car-partial-1',
+        listingKind: 'property',
+        listingCode: 'WB-ERR-1',
+        listingTitle: 'Partial Fail Test',
+        locality: 'Baner',
+        monthlyRent: 25000,
+        deposit: 50000,
+        propertyType: '2BHK',
+        posterIds: [s1, s2],
+        posterTheme: 'purple',
+        posterAspect: '4:5',
+        posterHeadline: '2BHK Baner',
+        posterSubheadline: 'Baner',
+        posterBadgeText: 'Available',
+        sourceImageUrl: 'https://images.example.com/1.jpg',
+        caption: 'Testing partial child upload failure.',
+        hashtags: ['#WithBroker'],
+        adminEmail: 'admin@withbrokers.in',
+        storage,
+        env: TEST_ENV,
+        containerPollDelayMs: 0,
+        fetchImpl: async (input: URL | RequestInfo, init?: RequestInit) => {
+          const url = getReqUrl(input);
+          const params = new URLSearchParams(typeof init?.body === 'string' ? init.body : '');
+          if (url.includes('/me/permissions')) {
+            return makeJsonResponse(200, {
+              data: [
+                { permission: 'instagram_basic', status: 'granted' },
+                { permission: 'instagram_content_publish', status: 'granted' },
+              ],
+            });
+          }
+          if (url.includes('/content_publishing_limit')) {
+            return makeJsonResponse(200, { data: [{ quota_usage: 0, config: { quota_total: 50 } }] });
+          }
+          if (url.endsWith('/media')) {
+            if (params.get('media_type') === 'CAROUSEL') {
+              parentCreated = true;
+              return makeJsonResponse(200, { id: 'should_not_happen' });
+            }
+            if ((params.get('image_url') || '').includes(s2)) {
+              return makeJsonResponse(400, {
+                error: { message: `Image could not be fetched (${TEST_ACCESS_TOKEN})`, code: 9004 },
+              });
+            }
+            return makeJsonResponse(200, { id: 'ok_child_1' });
+          }
+          if (url.endsWith('/media_publish')) {
+            publishCalled = true;
+          }
+          return makeJsonResponse(404, {});
+        },
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof InstagramPublishError);
+      assert.equal(err.retrySafe, true);
+      assert.match(err.message, /Slide 2/);
+      assert.equal(err.message.includes(TEST_ACCESS_TOKEN), false);
+      return true;
+    }
+  );
+  assert.equal(parentCreated, false);
+  assert.equal(publishCalled, false);
+  const partialRow = await storage.getPost('post-car-partial-fail');
+  assert.equal(partialRow?.status, 'failed');
+  assert.equal(partialRow?.retrySafe, true);
+
+  // B. Uncertain timeout during parent media_publish -> retrySafe MUST be false, never auto-retry
+  let parentPublishAttempts = 0;
+  await assert.rejects(
+    () =>
+      executeOneClickInstagramCarouselPublish({
+        postId: 'post-car-uncertain',
+        idempotencyKey: 'idem-car-uncertain-1',
+        listingKind: 'property',
+        listingCode: 'WB-ERR-2',
+        listingTitle: 'Uncertain Publish Test',
+        locality: 'Kothrud',
+        monthlyRent: 28000,
+        deposit: 56000,
+        propertyType: '2BHK',
+        posterIds: [s1, s2],
+        posterTheme: 'purple',
+        posterAspect: '4:5',
+        posterHeadline: '2BHK Kothrud',
+        posterSubheadline: 'Kothrud',
+        posterBadgeText: 'Available',
+        sourceImageUrl: 'https://images.example.com/1.jpg',
+        caption: 'Testing uncertain carousel publish timeout.',
+        hashtags: ['#WithBroker'],
+        adminEmail: 'admin@withbrokers.in',
+        storage,
+        env: TEST_ENV,
+        containerPollDelayMs: 0,
+        fetchImpl: async (input: URL | RequestInfo, init?: RequestInit) => {
+          const url = getReqUrl(input);
+          const params = new URLSearchParams(typeof init?.body === 'string' ? init.body : '');
+          if (url.includes('/me/permissions')) {
+            return makeJsonResponse(200, {
+              data: [
+                { permission: 'instagram_basic', status: 'granted' },
+                { permission: 'instagram_content_publish', status: 'granted' },
+              ],
+            });
+          }
+          if (url.includes('/content_publishing_limit')) {
+            return makeJsonResponse(200, { data: [{ quota_usage: 0, config: { quota_total: 50 } }] });
+          }
+          if (url.endsWith('/media')) {
+            if (params.get('media_type') === 'CAROUSEL') {
+              return makeJsonResponse(200, { id: 'parent_timeout_1' });
+            }
+            return makeJsonResponse(200, { id: `child_${crypto.randomUUID().slice(0, 6)}` });
+          }
+          if (url.includes('/child_') || url.includes('/parent_timeout_1')) {
+            return makeJsonResponse(200, { status_code: 'FINISHED' });
+          }
+          if (url.endsWith('/media_publish')) {
+            parentPublishAttempts += 1;
+            throw new Error(`network timeout token=${TEST_ACCESS_TOKEN}`);
+          }
+          return makeJsonResponse(404, {});
+        },
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof InstagramPublishError);
+      assert.equal(err.code, 'PUBLISH_OUTCOME_UNCERTAIN');
+      assert.equal(err.retrySafe, false);
+      assert.equal(err.message.includes(TEST_ACCESS_TOKEN), false);
+      return true;
+    }
+  );
+  assert.equal(parentPublishAttempts, 1);
+  const uncertainRow = await storage.getPost('post-car-uncertain');
+  assert.equal(uncertainRow?.status, 'failed');
+  assert.equal(uncertainRow?.retrySafe, false);
+});
+
+test('carousel draft save-and-restore preserves exact slide order, contact slide toggle, and cover design', async () => {
+  const storage = createMemoryInstagramStorage();
+  const allowAuth = async () => ({ ok: true as const, uid: 'admin-1', email: 'admin@withbrokers.in' });
+
+  const carouselConfig = {
+    includeContactSlide: true,
+    slides: [
+      { id: 'cover', kind: 'cover', label: 'Cover Poster' },
+      { id: 'photo-b', kind: 'photo', photoUrl: 'https://images.example.com/bedroom.jpg', label: 'Photo 2' },
+      { id: 'photo-a', kind: 'photo', photoUrl: 'https://images.example.com/living.jpg', label: 'Photo 1' },
+      { id: 'contact', kind: 'contact', label: 'Contact & Enquiry' },
+    ],
+  };
+
+  const design: StoredPosterDesign = {
+    templateId: 'luxury_black_gold',
+    brandColor: '#C9A227',
+    rentHighlightStyle: 'outlined',
+    fieldVisibility: {
+      showDeposit: true,
+      showPropertyType: true,
+      showFurnishing: true,
+      showLocation: true,
+      showListingId: true,
+      showAvailability: true,
+      showBrokerage: false,
+      showContact: true,
+    },
+  };
+
+  const saveRes = makeMockRes();
+  await handleInstagramRequest(
+    'posts',
+    {
+      method: 'POST',
+      headers: { authorization: 'Bearer valid' },
+      body: {
+        id: 'draft-carousel-roundtrip',
+        postType: 'carousel',
+        carouselConfig,
+        listingKind: 'property',
+        listingCode: 'WB-CAR-DRAFT',
+        listingTitle: 'Luxury 3BHK Koregaon Park',
+        locality: 'Koregaon Park',
+        monthlyRent: 65000,
+        deposit: 130000,
+        propertyType: '3BHK',
+        posterAspect: '1:1',
+        posterHeadline: 'Luxury 3BHK KP',
+        posterDesign: design,
+        imageUrl: 'https://images.example.com/bedroom.jpg',
+        caption: 'Carousel draft with custom slide ordering.',
+        hashtags: ['#WithBroker', '#KoregaonPark'],
+      },
+    },
+    saveRes,
+    { verifyAdmin: allowAuth, storage, env: TEST_ENV }
+  );
+  assert.equal(saveRes.statusCode, 200);
+
+  const listRes = makeMockRes();
+  await handleInstagramRequest(
+    'posts',
+    { method: 'GET', headers: { authorization: 'Bearer valid' } },
+    listRes,
+    { verifyAdmin: allowAuth, storage, env: TEST_ENV }
+  );
+  assert.equal(listRes.statusCode, 200);
+  const loaded = (listRes.jsonBody as { posts: any[] }).posts.find(
+    (p) => p.id === 'draft-carousel-roundtrip'
+  );
+  assert.ok(loaded);
+  assert.equal(loaded.postType, 'carousel');
+  assert.equal(loaded.posterAspect, '1:1');
+  assert.deepEqual(loaded.posterDesign, design);
+  assert.equal(loaded.carouselConfig.includeContactSlide, true);
+  assert.deepEqual(
+    loaded.carouselConfig.slides.map((s: any) => s.id),
+    ['cover', 'photo-b', 'photo-a', 'contact']
+  );
+
+  // Backward compatibility: saving a single-image draft sets postType='single' and carouselConfig=null
+  const singleRes = makeMockRes();
+  await handleInstagramRequest(
+    'posts',
+    {
+      method: 'POST',
+      headers: { authorization: 'Bearer valid' },
+      body: {
+        id: 'draft-single-compat',
+        listingCode: 'WB-SINGLE-1',
+        caption: 'Legacy single post without postType specified.',
+        hashtags: ['#WithBroker'],
+      },
+    },
+    singleRes,
+    { verifyAdmin: allowAuth, storage, env: TEST_ENV }
+  );
+  assert.equal(singleRes.statusCode, 200);
+  const singlePost = (singleRes.jsonBody as { post: any }).post;
+  assert.equal(singlePost.postType, 'single');
+  assert.equal(singlePost.carouselConfig, null);
+});
+
+test('migration 005_instagram_carousel.sql is additive, idempotent, and safe to execute', () => {
+  const migrationPath = path.resolve(process.cwd(), 'migrations', '005_instagram_carousel.sql');
+  assert.ok(fs.existsSync(migrationPath), 'Expected migrations/005_instagram_carousel.sql to exist');
+  const sql = fs.readFileSync(migrationPath, 'utf8');
+  assert.match(sql, /ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+post_type/i);
+  assert.match(sql, /ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+carousel_config\s+JSONB\s+NULL/i);
+  assert.match(sql, /CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+idx_crm_instagram_posters_listing_sha256/i);
+  assert.equal(/\b(DROP|TRUNCATE|DELETE|ALTER\s+COLUMN)\b/i.test(sql), false);
+});
+

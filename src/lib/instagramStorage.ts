@@ -3,6 +3,11 @@ import path from 'node:path';
 import { cert, getApps, initializeApp } from 'firebase-admin/app';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 import { Pool } from 'pg';
+import {
+  sanitizeCarouselConfig,
+  type CarouselConfig,
+  type InstagramPostType,
+} from '../utils/instagramCarousel.ts';
 
 export type InstagramStorageBackendMode = 'firestore' | 'postgres' | 'memory' | 'unconfigured';
 
@@ -197,11 +202,30 @@ function clonePosterDesign(design: StoredPosterDesign | null | undefined): Store
   };
 }
 
+function cloneCarouselConfig(
+  config: CarouselConfig | null | undefined
+): CarouselConfig | null {
+  if (!config) return null;
+  const sanitized = sanitizeCarouselConfig(config);
+  if (!sanitized) return null;
+  return {
+    ...sanitized,
+    slides: sanitized.slides.map((slide) => ({ ...slide })),
+    ...(sanitized.posterIds ? { posterIds: [...sanitized.posterIds] } : {}),
+    ...(sanitized.posterUrls ? { posterUrls: [...sanitized.posterUrls] } : {}),
+    ...(sanitized.childContainerIds
+      ? { childContainerIds: [...sanitized.childContainerIds] }
+      : {}),
+  };
+}
+
 function cloneStoredPost(post: StoredInstagramPost): StoredInstagramPost {
   return {
     ...post,
     hashtags: [...post.hashtags],
     posterDesign: clonePosterDesign(post.posterDesign),
+    postType: post.postType === 'carousel' ? 'carousel' : 'single',
+    carouselConfig: cloneCarouselConfig(post.carouselConfig),
   };
 }
 
@@ -223,6 +247,8 @@ export interface StoredInstagramPost {
   posterSubheadline: string;
   posterBadgeText: string;
   posterDesign?: StoredPosterDesign | null;
+  postType?: InstagramPostType;
+  carouselConfig?: CarouselConfig | null;
   sourceImageUrl: string;
   caption: string;
   hashtags: string[];
@@ -260,6 +286,7 @@ export interface InstagramStorageAdapter {
   deleteConnection(): Promise<void>;
   savePoster(poster: StoredInstagramPoster): Promise<void>;
   getPoster(id: string): Promise<StoredInstagramPoster | null>;
+  findPosterBySha256(listingCode: string, sha256: string): Promise<StoredInstagramPoster | null>;
   listPosts(): Promise<StoredInstagramPost[]>;
   getPost(id: string): Promise<StoredInstagramPost | null>;
   getPostByIdempotencyKey(key: string): Promise<StoredInstagramPost | null>;
@@ -301,6 +328,7 @@ declare global {
   var _wbInstagramPgSchemaReady: Promise<void> | undefined;
   var _wbInstagramPgPublishingSchemaReady: Promise<void> | undefined;
   var _wbInstagramPgPosterDesignReady: Promise<boolean> | undefined;
+  var _wbInstagramPgCarouselReady: Promise<boolean> | undefined;
 }
 
 export function isProductionEnvironment(
@@ -374,6 +402,14 @@ export function createMemoryInstagramStorage(initial?: Partial<MemoryInstagramSt
     async getPoster(id) {
       const found = store.posters.get(id);
       return found ? { ...found, bytes: Buffer.from(found.bytes) } : null;
+    },
+    async findPosterBySha256(listingCode, sha256) {
+      for (const found of store.posters.values()) {
+        if (found.listingCode === listingCode && found.sha256 === sha256) {
+          return { ...found, bytes: Buffer.from(found.bytes) };
+        }
+      }
+      return null;
     },
     async listPosts() {
       return Array.from(store.posts.values())
@@ -457,6 +493,18 @@ export function createMemoryInstagramStorage(initial?: Partial<MemoryInstagramSt
           patch.posterDesign !== undefined
             ? clonePosterDesign(patch.posterDesign)
             : clonePosterDesign(existing.posterDesign),
+        postType:
+          patch.postType !== undefined
+            ? patch.postType === 'carousel'
+              ? 'carousel'
+              : 'single'
+            : existing.postType === 'carousel'
+              ? 'carousel'
+              : 'single',
+        carouselConfig:
+          patch.carouselConfig !== undefined
+            ? cloneCarouselConfig(patch.carouselConfig)
+            : cloneCarouselConfig(existing.carouselConfig),
         updatedAt: new Date().toISOString(),
       };
       store.posts.set(id, updated);
@@ -591,6 +639,9 @@ function createFirestoreInstagramStorage(db: Firestore): InstagramStorageAdapter
       );
     },
     async getPoster() {
+      return null;
+    },
+    async findPosterBySha256() {
       return null;
     },
     async listPosts() {
@@ -737,6 +788,8 @@ async function ensurePostgresPublishingTables(pool: Pool): Promise<void> {
             poster_subheadline TEXT NOT NULL DEFAULT '',
             poster_badge_text TEXT NOT NULL DEFAULT '',
             poster_design JSONB NULL,
+            post_type TEXT NOT NULL DEFAULT 'single' CHECK (post_type IN ('single', 'carousel')),
+            carousel_config JSONB NULL,
             source_image_url TEXT NOT NULL DEFAULT '',
             caption TEXT NOT NULL,
             hashtags JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -802,6 +855,40 @@ async function ensurePosterDesignColumn(pool: Pool): Promise<boolean> {
   return globalThis._wbInstagramPgPosterDesignReady;
 }
 
+async function ensureCarouselColumns(pool: Pool): Promise<boolean> {
+  if (!globalThis._wbInstagramPgCarouselReady) {
+    globalThis._wbInstagramPgCarouselReady = (async () => {
+      try {
+        const colCheck = await pool.query<{ cnt: string }>(
+          `
+          SELECT COUNT(*)::text AS cnt
+          FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'crm_instagram_posts'
+            AND column_name IN ('post_type', 'carousel_config')
+          `
+        );
+        if (Number(colCheck.rows[0]?.cnt || 0) >= 2) {
+          return true;
+        }
+        await pool.query(
+          `ALTER TABLE crm_instagram_posts ADD COLUMN IF NOT EXISTS post_type TEXT NOT NULL DEFAULT 'single';`
+        );
+        await pool.query(
+          `ALTER TABLE crm_instagram_posts ADD COLUMN IF NOT EXISTS carousel_config JSONB NULL;`
+        );
+        return true;
+      } catch {
+        console.warn(
+          '[Instagram Storage] Carousel columns (post_type, carousel_config) are not yet present and could not be auto-added. Run migrations/005_instagram_carousel.sql in Neon SQL Editor.'
+        );
+        return false;
+      }
+    })();
+  }
+  return globalThis._wbInstagramPgCarouselReady;
+}
+
 interface PgPostRow {
   id: string;
   idempotency_key: string;
@@ -820,6 +907,8 @@ interface PgPostRow {
   poster_subheadline: string;
   poster_badge_text: string;
   poster_design?: StoredPosterDesign | null;
+  post_type?: InstagramPostType | null;
+  carousel_config?: CarouselConfig | null;
   source_image_url: string;
   caption: string;
   hashtags: string[];
@@ -866,6 +955,8 @@ function mapPgPostRow(row: PgPostRow): StoredInstagramPost {
     posterSubheadline: row.poster_subheadline || '',
     posterBadgeText: row.poster_badge_text || '',
     posterDesign: sanitizeStoredPosterDesign(row.poster_design),
+    postType: row.post_type === 'carousel' ? 'carousel' : 'single',
+    carouselConfig: sanitizeCarouselConfig(row.carousel_config),
     sourceImageUrl: row.source_image_url || '',
     caption: row.caption,
     hashtags: Array.isArray(row.hashtags) ? row.hashtags.filter((h) => typeof h === 'string') : [],
@@ -887,28 +978,48 @@ function mapPgPostRow(row: PgPostRow): StoredInstagramPost {
   };
 }
 
-const PG_POST_COLUMNS_LEGACY = `
-  id, idempotency_key, listing_kind, listing_code, listing_title, locality,
-  monthly_rent, deposit, property_type, poster_id, poster_url, poster_theme,
-  poster_aspect, poster_headline, poster_subheadline, poster_badge_text,
-  source_image_url, caption, hashtags, full_caption, status,
-  instagram_account_id, instagram_username, ig_container_id, ig_media_id,
-  permalink, failure_code, failure_reason, retry_safe, scheduled_for,
-  published_at, created_by, created_at, updated_at
-`;
-
-const PG_POST_COLUMNS_WITH_DESIGN = `
-  id, idempotency_key, listing_kind, listing_code, listing_title, locality,
-  monthly_rent, deposit, property_type, poster_id, poster_url, poster_theme,
-  poster_aspect, poster_headline, poster_subheadline, poster_badge_text,
-  poster_design, source_image_url, caption, hashtags, full_caption, status,
-  instagram_account_id, instagram_username, ig_container_id, ig_media_id,
-  permalink, failure_code, failure_reason, retry_safe, scheduled_for,
-  published_at, created_by, created_at, updated_at
-`;
-
-function getPostColumns(hasDesignCol: boolean): string {
-  return hasDesignCol ? PG_POST_COLUMNS_WITH_DESIGN : PG_POST_COLUMNS_LEGACY;
+function getPostColumns(options: { hasDesignCol: boolean; hasCarouselCols: boolean }): string {
+  const cols = [
+    'id',
+    'idempotency_key',
+    'listing_kind',
+    'listing_code',
+    'listing_title',
+    'locality',
+    'monthly_rent',
+    'deposit',
+    'property_type',
+    'poster_id',
+    'poster_url',
+    'poster_theme',
+    'poster_aspect',
+    'poster_headline',
+    'poster_subheadline',
+    'poster_badge_text',
+  ];
+  if (options.hasDesignCol) cols.push('poster_design');
+  if (options.hasCarouselCols) cols.push('post_type', 'carousel_config');
+  cols.push(
+    'source_image_url',
+    'caption',
+    'hashtags',
+    'full_caption',
+    'status',
+    'instagram_account_id',
+    'instagram_username',
+    'ig_container_id',
+    'ig_media_id',
+    'permalink',
+    'failure_code',
+    'failure_reason',
+    'retry_safe',
+    'scheduled_for',
+    'published_at',
+    'created_by',
+    'created_at',
+    'updated_at'
+  );
+  return cols.join(', ');
 }
 
 function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
@@ -1064,40 +1175,93 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
         createdAt: toIsoStringOrNull(row.created_at) || new Date().toISOString(),
       };
     },
+    async findPosterBySha256(listingCode, sha256) {
+      await ensurePostgresPublishingTables(pool);
+      const result = await pool.query<{
+        id: string;
+        listing_code: string;
+        content_type: 'image/jpeg';
+        bytes: Buffer;
+        width: number;
+        height: number;
+        size_bytes: number;
+        sha256: string;
+        created_by: string;
+        created_at: Date | string;
+      }>(
+        `
+        SELECT id, listing_code, content_type, bytes, width, height, size_bytes, sha256, created_by, created_at
+        FROM crm_instagram_posters
+        WHERE listing_code = $1 AND sha256 = $2
+        LIMIT 1
+        `,
+        [listingCode, sha256]
+      );
+      const row = result.rows[0];
+      if (!row) return null;
+      return {
+        id: row.id,
+        listingCode: row.listing_code,
+        contentType: row.content_type,
+        bytes: Buffer.isBuffer(row.bytes) ? row.bytes : Buffer.from(row.bytes),
+        width: Number(row.width),
+        height: Number(row.height),
+        sizeBytes: Number(row.size_bytes),
+        sha256: row.sha256,
+        createdBy: row.created_by,
+        createdAt: toIsoStringOrNull(row.created_at) || new Date().toISOString(),
+      };
+    },
     async listPosts() {
       await ensurePostgresPublishingTables(pool);
-      const hasDesignCol = await ensurePosterDesignColumn(pool);
+      const [hasDesignCol, hasCarouselCols] = await Promise.all([
+        ensurePosterDesignColumn(pool),
+        ensureCarouselColumns(pool),
+      ]);
       const result = await pool.query<PgPostRow>(
-        `SELECT ${getPostColumns(hasDesignCol)} FROM crm_instagram_posts ORDER BY updated_at DESC LIMIT 200`
+        `SELECT ${getPostColumns({ hasDesignCol, hasCarouselCols })} FROM crm_instagram_posts ORDER BY updated_at DESC LIMIT 200`
       );
       return result.rows.map(mapPgPostRow);
     },
     async getPost(id) {
       await ensurePostgresPublishingTables(pool);
-      const hasDesignCol = await ensurePosterDesignColumn(pool);
+      const [hasDesignCol, hasCarouselCols] = await Promise.all([
+        ensurePosterDesignColumn(pool),
+        ensureCarouselColumns(pool),
+      ]);
       const result = await pool.query<PgPostRow>(
-        `SELECT ${getPostColumns(hasDesignCol)} FROM crm_instagram_posts WHERE id = $1 LIMIT 1`,
+        `SELECT ${getPostColumns({ hasDesignCol, hasCarouselCols })} FROM crm_instagram_posts WHERE id = $1 LIMIT 1`,
         [id]
       );
       return result.rows[0] ? mapPgPostRow(result.rows[0]) : null;
     },
     async getPostByIdempotencyKey(key) {
       await ensurePostgresPublishingTables(pool);
-      const hasDesignCol = await ensurePosterDesignColumn(pool);
+      const [hasDesignCol, hasCarouselCols] = await Promise.all([
+        ensurePosterDesignColumn(pool),
+        ensureCarouselColumns(pool),
+      ]);
       const result = await pool.query<PgPostRow>(
-        `SELECT ${getPostColumns(hasDesignCol)} FROM crm_instagram_posts WHERE idempotency_key = $1 LIMIT 1`,
+        `SELECT ${getPostColumns({ hasDesignCol, hasCarouselCols })} FROM crm_instagram_posts WHERE idempotency_key = $1 LIMIT 1`,
         [key]
       );
       return result.rows[0] ? mapPgPostRow(result.rows[0]) : null;
     },
     async upsertPost(post) {
       await ensurePostgresPublishingTables(pool);
-      const hasDesignCol = await ensurePosterDesignColumn(pool);
-      const cols = getPostColumns(hasDesignCol);
+      const [hasDesignCol, hasCarouselCols] = await Promise.all([
+        ensurePosterDesignColumn(pool),
+        ensureCarouselColumns(pool),
+      ]);
+      const cols = getPostColumns({ hasDesignCol, hasCarouselCols });
       const cleanDesign = sanitizeStoredPosterDesign(post.posterDesign);
       const designParamJson = cleanDesign ? JSON.stringify(cleanDesign) : null;
+      const postType: InstagramPostType = post.postType === 'carousel' ? 'carousel' : 'single';
+      const cleanCarousel =
+        postType === 'carousel' ? sanitizeCarouselConfig(post.carouselConfig) : null;
+      const carouselParamJson = cleanCarousel ? JSON.stringify(cleanCarousel) : null;
 
-      const baseValues = [
+      const values: unknown[] = [
         post.id,
         post.idempotencyKey,
         post.listingKind,
@@ -1133,6 +1297,27 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
         post.createdAt,
       ];
 
+      let extraCols = '';
+      let extraPlaceholders = '';
+      let extraUpdate = '';
+
+      if (hasDesignCol) {
+        values.push(designParamJson);
+        extraCols += ', poster_design';
+        extraPlaceholders += `, $${values.length}::jsonb`;
+        extraUpdate += 'poster_design = EXCLUDED.poster_design,';
+      }
+      if (hasCarouselCols) {
+        values.push(postType);
+        const typeIdx = values.length;
+        values.push(carouselParamJson);
+        const cfgIdx = values.length;
+        extraCols += ', post_type, carousel_config';
+        extraPlaceholders += `, $${typeIdx}, $${cfgIdx}::jsonb`;
+        extraUpdate +=
+          'post_type = EXCLUDED.post_type, carousel_config = EXCLUDED.carousel_config,';
+      }
+
       const result = await pool.query<PgPostRow>(
         `
         INSERT INTO crm_instagram_posts (
@@ -1142,7 +1327,7 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
           source_image_url, caption, hashtags, full_caption, status,
           instagram_account_id, instagram_username, ig_container_id, ig_media_id,
           permalink, failure_code, failure_reason, retry_safe, scheduled_for,
-          published_at, created_by, created_at${hasDesignCol ? ', poster_design' : ''}, updated_at
+          published_at, created_by, created_at${extraCols}, updated_at
         ) VALUES (
           $1, $2, $3, $4, $5, $6,
           $7, $8, $9, $10, $11, $12,
@@ -1150,7 +1335,7 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
           $17, $18, $19::jsonb, $20, $21,
           $22, $23, $24, $25,
           $26, $27, $28, $29, $30,
-          $31, $32, $33${hasDesignCol ? ', $34::jsonb' : ''}, NOW()
+          $31, $32, $33${extraPlaceholders}, NOW()
         )
         ON CONFLICT (id) DO UPDATE SET
           listing_kind = EXCLUDED.listing_kind,
@@ -1167,7 +1352,7 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
           poster_headline = EXCLUDED.poster_headline,
           poster_subheadline = EXCLUDED.poster_subheadline,
           poster_badge_text = EXCLUDED.poster_badge_text,
-          ${hasDesignCol ? 'poster_design = EXCLUDED.poster_design,' : ''}
+          ${extraUpdate}
           source_image_url = EXCLUDED.source_image_url,
           caption = EXCLUDED.caption,
           hashtags = EXCLUDED.hashtags,
@@ -1180,16 +1365,23 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
           updated_at = NOW()
         RETURNING ${cols}
         `,
-        hasDesignCol ? [...baseValues, designParamJson] : baseValues
+        values
       );
       return mapPgPostRow(result.rows[0]);
     },
     async claimPostForPublishing({ post, allowDuplicateListing = false }) {
       await ensurePostgresPublishingTables(pool);
-      const hasDesignCol = await ensurePosterDesignColumn(pool);
-      const cols = getPostColumns(hasDesignCol);
+      const [hasDesignCol, hasCarouselCols] = await Promise.all([
+        ensurePosterDesignColumn(pool),
+        ensureCarouselColumns(pool),
+      ]);
+      const cols = getPostColumns({ hasDesignCol, hasCarouselCols });
       const cleanDesign = sanitizeStoredPosterDesign(post.posterDesign);
       const designParamJson = cleanDesign ? JSON.stringify(cleanDesign) : null;
+      const postType: InstagramPostType = post.postType === 'carousel' ? 'carousel' : 'single';
+      const cleanCarousel =
+        postType === 'carousel' ? sanitizeCarouselConfig(post.carouselConfig) : null;
+      const carouselParamJson = cleanCarousel ? JSON.stringify(cleanCarousel) : null;
 
       const client = await pool.connect();
       try {
@@ -1255,7 +1447,7 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
           }
         }
 
-        const baseValues = [
+        const values: unknown[] = [
           post.id,
           post.idempotencyKey,
           post.listingKind,
@@ -1282,6 +1474,27 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
           post.createdAt,
         ];
 
+        let extraCols = '';
+        let extraPlaceholders = '';
+        let extraUpdate = '';
+
+        if (hasDesignCol) {
+          values.push(designParamJson);
+          extraCols += ', poster_design';
+          extraPlaceholders += `, $${values.length}::jsonb`;
+          extraUpdate += 'poster_design = EXCLUDED.poster_design,';
+        }
+        if (hasCarouselCols) {
+          values.push(postType);
+          const typeIdx = values.length;
+          values.push(carouselParamJson);
+          const cfgIdx = values.length;
+          extraCols += ', post_type, carousel_config';
+          extraPlaceholders += `, $${typeIdx}, $${cfgIdx}::jsonb`;
+          extraUpdate +=
+            'post_type = EXCLUDED.post_type, carousel_config = EXCLUDED.carousel_config,';
+        }
+
         const upserted = await client.query<PgPostRow>(
           `
           INSERT INTO crm_instagram_posts (
@@ -1291,7 +1504,7 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
             source_image_url, caption, hashtags, full_caption, status,
             instagram_account_id, instagram_username, ig_container_id, ig_media_id,
             permalink, failure_code, failure_reason, retry_safe, scheduled_for,
-            published_at, created_by, created_at${hasDesignCol ? ', poster_design' : ''}, updated_at
+            published_at, created_by, created_at${extraCols}, updated_at
           ) VALUES (
             $1, $2, $3, $4, $5, $6,
             $7, $8, $9, $10, $11, $12,
@@ -1299,7 +1512,7 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
             $17, $18, $19::jsonb, $20, 'publishing',
             $21, $22, NULL, NULL,
             NULL, NULL, NULL, FALSE, NULL,
-            NULL, $23, $24${hasDesignCol ? ', $25::jsonb' : ''}, NOW()
+            NULL, $23, $24${extraPlaceholders}, NOW()
           )
           ON CONFLICT (id) DO UPDATE SET
             idempotency_key = EXCLUDED.idempotency_key,
@@ -1310,7 +1523,7 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
             poster_headline = EXCLUDED.poster_headline,
             poster_subheadline = EXCLUDED.poster_subheadline,
             poster_badge_text = EXCLUDED.poster_badge_text,
-            ${hasDesignCol ? 'poster_design = EXCLUDED.poster_design,' : ''}
+            ${extraUpdate}
             source_image_url = EXCLUDED.source_image_url,
             caption = EXCLUDED.caption,
             hashtags = EXCLUDED.hashtags,
@@ -1325,7 +1538,7 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
           WHERE crm_instagram_posts.status IN ('draft', 'failed', 'scheduled')
           RETURNING ${cols}
           `,
-          hasDesignCol ? [...baseValues, designParamJson] : baseValues
+          values
         );
 
         await client.query('COMMIT');
@@ -1354,7 +1567,10 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
     },
     async updatePost(id, patch) {
       await ensurePostgresPublishingTables(pool);
-      const hasDesignCol = await ensurePosterDesignColumn(pool);
+      const [hasDesignCol, hasCarouselCols] = await Promise.all([
+        ensurePosterDesignColumn(pool),
+        ensureCarouselColumns(pool),
+      ]);
       const sets: string[] = [];
       const vals: unknown[] = [];
       const push = (col: string, val: unknown, cast = '') => {
@@ -1368,6 +1584,13 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
       if (patch.posterDesign !== undefined && hasDesignCol) {
         const cleanDesign = sanitizeStoredPosterDesign(patch.posterDesign);
         push('poster_design', cleanDesign ? JSON.stringify(cleanDesign) : null, '::jsonb');
+      }
+      if (patch.postType !== undefined && hasCarouselCols) {
+        push('post_type', patch.postType === 'carousel' ? 'carousel' : 'single');
+      }
+      if (patch.carouselConfig !== undefined && hasCarouselCols) {
+        const cleanCarousel = sanitizeCarouselConfig(patch.carouselConfig);
+        push('carousel_config', cleanCarousel ? JSON.stringify(cleanCarousel) : null, '::jsonb');
       }
       if (patch.instagramAccountId !== undefined) push('instagram_account_id', patch.instagramAccountId);
       if (patch.instagramUsername !== undefined) push('instagram_username', patch.instagramUsername);
@@ -1388,7 +1611,7 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
       sets.push('updated_at = NOW()');
       vals.push(id);
       const result = await pool.query<PgPostRow>(
-        `UPDATE crm_instagram_posts SET ${sets.join(', ')} WHERE id = $${vals.length} RETURNING ${getPostColumns(hasDesignCol)}`,
+        `UPDATE crm_instagram_posts SET ${sets.join(', ')} WHERE id = $${vals.length} RETURNING ${getPostColumns({ hasDesignCol, hasCarouselCols })}`,
         vals
       );
       return result.rows[0] ? mapPgPostRow(result.rows[0]) : null;

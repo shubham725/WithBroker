@@ -1,4 +1,8 @@
 import { resolveFirestorePhotoUrl } from '../lib/firestoreRepo';
+import {
+  buildCarouselSlideFilename,
+  type CarouselSlideItem,
+} from './instagramCarousel';
 import { hexToRgba, type PosterSpec } from './instagramPosterSpec';
 
 export interface RenderedInstagramPoster {
@@ -13,7 +17,9 @@ export interface RenderedInstagramPoster {
 }
 
 const MAX_POSTER_BYTES = 2_350_000; // Stay comfortably under Neon 2.5 MB CHECK constraint
+const MAX_CAROUSEL_SLIDE_BYTES = 650_000; // Keep 2-10 slide carousels lightweight on Neon Free Tier
 const HD_QUALITY_LADDER = [0.95, 0.9, 0.84, 0.76, 0.68];
+const CAROUSEL_QUALITY_LADDER = [0.86, 0.8, 0.74, 0.68, 0.6];
 
 const SANS_STACK = '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif';
 const SERIF_STACK = '"Georgia", "Times New Roman", serif';
@@ -1352,4 +1358,322 @@ export function downloadPosterBlob(blob: Blob, filename: string) {
   anchor.click();
   document.body.removeChild(anchor);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/**
+ * Renders an ORIGINAL property photograph at consistent carousel aspect ratio
+ * (1080×1350 or 1080×1080) with zero AI modifications, zero filters, and zero text overlays.
+ */
+export async function drawOriginalPhotoSlideToCanvas(
+  canvas: HTMLCanvasElement,
+  photoUrl: string,
+  spec: PosterSpec,
+  options: { authToken?: string | null } = {}
+): Promise<boolean> {
+  const { width, height } = spec.dimensions;
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Could not initialize 2D canvas context for carousel photo slide.');
+  }
+
+  ctx.clearRect(0, 0, width, height);
+  const photoImg = photoUrl ? await loadSafeCanvasImage(photoUrl, options.authToken) : null;
+  if (!photoImg) {
+    drawPlaceholderPhoto(ctx, 0, 0, width, height, spec);
+    return false;
+  }
+
+  // Neutral dark matte background for instant paint, then crisp edge-to-edge cover crop
+  ctx.fillStyle = '#0F0B18';
+  ctx.fillRect(0, 0, width, height);
+  drawImageCover(ctx, photoImg, 0, 0, width, height);
+  return true;
+}
+
+/**
+ * Renders the optional final branded WithBroker Contact & Enquiry slide matching
+ * the exact selected poster template palette and custom brand color.
+ */
+export async function drawContactSlideToCanvas(
+  canvas: HTMLCanvasElement,
+  spec: PosterSpec,
+  options: { authToken?: string | null } = {}
+): Promise<void> {
+  const { width, height } = spec.dimensions;
+  const isSquare = width === height;
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Could not initialize 2D canvas context for contact slide.');
+  }
+
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    try {
+      await document.fonts.ready;
+    } catch {
+      // Fallback system font stack
+    }
+  }
+
+  const logoImg = await loadSafeCanvasImage(spec.logoPath, options.authToken);
+  ctx.clearRect(0, 0, width, height);
+
+  const isLuxury = spec.templateId === 'luxury_black_gold';
+  const isLight = spec.templateId === 'minimal_clean_white';
+  const isModern = spec.templateId === 'modern_real_estate';
+  const isRoommate = spec.templateId === 'roommate_special';
+  const accent = isLuxury && spec.accentColor === '#6B1CD4' ? '#D4AF37' : spec.accentColor;
+
+  if (isLuxury) {
+    ctx.fillStyle = '#0C0A09';
+    ctx.fillRect(0, 0, width, height);
+    ctx.strokeStyle = hexToRgba(accent, 0.58);
+    ctx.lineWidth = 2;
+    ctx.strokeRect(32, 32, width - 64, height - 64);
+  } else if (isLight) {
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = accent;
+    ctx.fillRect(0, 0, width, 12);
+    ctx.strokeStyle = '#E8E2F2';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(40, 44, width - 80, height - 84);
+  } else if (isModern) {
+    ctx.fillStyle = '#0F172A';
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = accent;
+    ctx.fillRect(0, 0, width, 10);
+    const glow = ctx.createRadialGradient(width * 0.82, height * 0.16, 10, width * 0.82, height * 0.16, 480);
+    glow.addColorStop(0, hexToRgba(accent, 0.35));
+    glow.addColorStop(1, 'rgba(15,23,42,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, width, height);
+  } else if (isRoommate) {
+    const bg = ctx.createLinearGradient(0, 0, width, height);
+    bg.addColorStop(0, '#FDF8FF');
+    bg.addColorStop(1, '#EFE5FA');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = accent;
+    ctx.fillRect(0, 0, 16, height);
+  } else {
+    const bg = ctx.createLinearGradient(0, 0, width, height);
+    bg.addColorStop(0, accent);
+    bg.addColorStop(0.55, '#2E0D64');
+    bg.addColorStop(1, '#140826');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, width, height);
+    const glow = ctx.createRadialGradient(width * 0.2, height * 0.12, 20, width * 0.2, height * 0.12, 460);
+    glow.addColorStop(0, 'rgba(255,255,255,0.20)');
+    glow.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  const darkSurface = !isLight && !isRoommate;
+  const textPrimary = darkSurface ? '#FFFFFF' : '#18122B';
+  const textMuted = darkSurface ? (isLuxury ? '#CEC2A8' : 'rgba(255,255,255,0.78)') : '#645E78';
+  const cardBg = darkSurface ? (isLuxury ? 'rgba(255,255,255,0.04)' : 'rgba(255,255,255,0.09)') : '#F7F4FC';
+  const cardBorder = darkSurface
+    ? isLuxury
+      ? hexToRgba(accent, 0.42)
+      : 'rgba(255,255,255,0.18)'
+    : '#E4DAF3';
+
+  const padX = 86;
+  const innerW = width - padX * 2;
+  const centerX = width / 2;
+
+  // Brand logo centered at top
+  const logoW = 240;
+  const logoH = 68;
+  drawLogoMark(
+    ctx,
+    logoImg,
+    centerX - logoW / 2,
+    isSquare ? 78 : 126,
+    logoW,
+    logoH,
+    isLight ? 'transparent' : 'rgba(255,255,255,0.97)',
+    isLuxury ? hexToRgba(accent, 0.55) : null,
+    14
+  );
+
+  // Eyebrow
+  let y = isSquare ? 205 : 272;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = isLuxury ? accent : darkSurface ? '#DDD6FE' : accent;
+  ctx.font = `800 18px ${SANS_STACK}`;
+  ctx.fillText(spec.isRoommate ? 'FIND YOUR NEXT FLAT' : 'BOOK A PROPERTY VISIT', centerX, y);
+
+  // Primary CTA Headline
+  y += 42;
+  ctx.fillStyle = textPrimary;
+  ctx.font = `900 ${isSquare ? 54 : 62}px ${isLuxury ? SERIF_STACK : SANS_STACK}`;
+  const headlineLines = wrapCanvasText(
+    ctx,
+    spec.isRoommate ? 'Interested in this Room?' : 'Interested in this Home?',
+    innerW,
+    2
+  );
+  for (const line of headlineLines) {
+    ctx.fillText(line, centerX, y);
+    y += isSquare ? 66 : 76;
+  }
+
+  // Subcopy
+  y += 12;
+  ctx.fillStyle = textMuted;
+  ctx.font = `500 26px ${SANS_STACK}`;
+  const subCopy = wrapCanvasText(
+    ctx,
+    'Call or WhatsApp WithBroker directly to schedule a viewing or get more details.',
+    innerW - 40,
+    2
+  );
+  for (const line of subCopy) {
+    ctx.fillText(line, centerX, y);
+    y += 38;
+  }
+
+  // Contact Card
+  const cardY = y + (isSquare ? 42 : 68);
+  const cardH = isSquare ? 290 : 340;
+  drawRoundedRect(ctx, padX, cardY, innerW, cardH, 28);
+  ctx.fillStyle = cardBg;
+  ctx.fill();
+  ctx.lineWidth = 1.8;
+  ctx.strokeStyle = cardBorder;
+  ctx.stroke();
+
+  let cy = cardY + (isSquare ? 44 : 58);
+  ctx.fillStyle = textMuted;
+  ctx.font = `700 17px ${SANS_STACK}`;
+  ctx.fillText('CALL / WHATSAPP ENQUIRY', centerX, cy);
+
+  cy += 38;
+  ctx.fillStyle = textPrimary;
+  ctx.font = `900 ${isSquare ? 48 : 54}px ${SANS_STACK}`;
+  ctx.fillText(spec.enquiryPhone, centerX, cy);
+
+  // Subtle horizontal rule
+  cy += isSquare ? 82 : 98;
+  ctx.beginPath();
+  ctx.moveTo(padX + 64, cy);
+  ctx.lineTo(width - padX - 64, cy);
+  ctx.strokeStyle = cardBorder;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Listing ID + Rent summary row
+  cy += isSquare ? 28 : 34;
+  const metaParts: string[] = [];
+  if (spec.propertyCode) metaParts.push(`ID: ${spec.propertyCode}`);
+  if (spec.monthlyRentAmountLabel) metaParts.push(`${spec.monthlyRentAmountLabel}/mo`);
+  if (spec.locationLabel) metaParts.push(spec.locationLabel);
+  ctx.fillStyle = darkSurface ? (isLuxury ? accent : '#FFFFFF') : accent;
+  ctx.font = `800 24px ${SANS_STACK}`;
+  const metaLines = wrapCanvasText(ctx, metaParts.join('  ·  '), innerW - 80, 1);
+  if (metaLines[0]) {
+    ctx.fillText(metaLines[0], centerX, cy);
+  }
+
+  // Website CTA pill button
+  const btnW = 360;
+  const btnH = 74;
+  const btnY = cardY + cardH + (isSquare ? 48 : 74);
+  drawRoundedRect(ctx, centerX - btnW / 2, btnY, btnW, btnH, 18);
+  ctx.fillStyle = isLight || isRoommate ? accent : isLuxury ? accent : '#FFFFFF';
+  ctx.fill();
+  ctx.fillStyle =
+    isLight || isRoommate || isLuxury
+      ? isLuxury
+        ? '#14110B'
+        : spec.accentTextColor
+      : '#2E0D64';
+  ctx.font = `800 28px ${SANS_STACK}`;
+  ctx.textBaseline = 'middle';
+  ctx.fillText(spec.brandDomain, centerX, btnY + btnH / 2 + 1);
+
+  // Footer micro-line
+  ctx.fillStyle = textMuted;
+  ctx.font = `600 19px ${SANS_STACK}`;
+  ctx.textBaseline = 'bottom';
+  ctx.fillText('Save & share with someone searching in Pune', centerX, height - (isSquare ? 52 : 84));
+}
+
+/**
+ * Shared canvas renderer for any slide in a carousel (cover poster, original photo, or contact slide).
+ * Guarantees 100% parity between live swipeable preview, individual download, and Meta publishing.
+ */
+export async function drawCarouselSlideToCanvas(
+  canvas: HTMLCanvasElement,
+  slide: CarouselSlideItem,
+  spec: PosterSpec,
+  options: { authToken?: string | null } = {}
+): Promise<void> {
+  if (slide.kind === 'cover') {
+    await drawInstagramPosterToCanvas(canvas, spec, options);
+    return;
+  }
+  if (slide.kind === 'contact') {
+    await drawContactSlideToCanvas(canvas, spec, options);
+    return;
+  }
+  await drawOriginalPhotoSlideToCanvas(canvas, slide.photoUrl || '', spec, options);
+}
+
+/**
+ * Renders any carousel slide to an optimized JPEG sized for fast uploads
+ * and low Neon Free Tier storage usage (~150-650 KB per slide).
+ */
+export async function renderCarouselSlideJpeg(
+  slide: CarouselSlideItem,
+  slideIndex: number,
+  spec: PosterSpec,
+  options: { authToken?: string | null } = {}
+): Promise<RenderedInstagramPoster> {
+  if (typeof document === 'undefined') {
+    throw new Error('Carousel slide rendering requires a browser canvas context.');
+  }
+
+  const canvas = document.createElement('canvas');
+  await drawCarouselSlideToCanvas(canvas, slide, spec, options);
+
+  let chosenBlob: Blob | null = null;
+  let chosenQuality = CAROUSEL_QUALITY_LADDER[0];
+  for (const quality of CAROUSEL_QUALITY_LADDER) {
+    const blob = await canvasToJpegBlob(canvas, quality);
+    chosenBlob = blob;
+    chosenQuality = quality;
+    if (blob.size <= MAX_CAROUSEL_SLIDE_BYTES) break;
+  }
+
+  if (!chosenBlob) {
+    throw new Error(`Could not generate JPEG for slide ${slideIndex + 1}.`);
+  }
+
+  const base64 = await blobToBase64(chosenBlob);
+  return {
+    blob: chosenBlob,
+    base64,
+    width: spec.dimensions.width,
+    height: spec.dimensions.height,
+    sizeBytes: chosenBlob.size,
+    quality: chosenQuality,
+    filename: buildCarouselSlideFilename(
+      spec.propertyCode || 'listing',
+      spec.aspectRatio,
+      slideIndex,
+      slide.kind,
+      spec.templateId
+    ),
+    objectUrl: URL.createObjectURL(chosenBlob),
+  };
 }

@@ -16,6 +16,7 @@ import {
 import {
   buildCombinedInstagramCaption,
   buildPublicPosterUrl,
+  executeOneClickInstagramCarouselPublish,
   executeOneClickInstagramPublish,
   fetchExternalImageSafely,
   InstagramPublishError,
@@ -24,6 +25,11 @@ import {
   resolvePublicMediaOrigin,
   validatePosterJpegBuffer,
 } from './instagramPublishing.ts';
+import {
+  MAX_CAROUSEL_SLIDES,
+  MIN_CAROUSEL_SLIDES,
+  sanitizeCarouselConfig,
+} from '../utils/instagramCarousel.ts';
 import {
   deriveLegacyPosterTheme,
   InstagramStorageConfigError,
@@ -127,6 +133,8 @@ function mapStoredPostToApiPost(post: StoredInstagramPost) {
     posterTheme: post.posterTheme,
     posterAspect: post.posterAspect,
     posterDesign: post.posterDesign ?? null,
+    postType: post.postType === 'carousel' ? 'carousel' : 'single',
+    carouselConfig: post.carouselConfig ?? null,
     posterId: post.posterId,
     posterUrl: post.posterUrl,
     igContainerId: post.igContainerId,
@@ -588,10 +596,29 @@ export async function handleInstagramRequest(
       const buffer = Buffer.from(stripped, 'base64');
       const meta = validatePosterJpegBuffer(buffer);
       const storage = deps.storage ?? (await resolveVerifiedInstagramStorageAdapter(env));
+      const cleanListingCode = listingCode || 'listing';
+      const mediaOrigin = resolvePublicMediaOrigin(env);
+
+      // Deduplicate identical JPEG bytes per listing to protect Neon Free Tier storage
+      const existingPoster = await storage.findPosterBySha256(cleanListingCode, meta.sha256);
+      if (existingPoster) {
+        res.status(200).json({
+          ok: true,
+          posterId: existingPoster.id,
+          posterUrl: buildPublicPosterUrl(existingPoster.id, mediaOrigin.origin),
+          width: existingPoster.width,
+          height: existingPoster.height,
+          sizeBytes: existingPoster.sizeBytes,
+          deduplicated: true,
+          publicMediaReachable: mediaOrigin.reachable,
+        });
+        return;
+      }
+
       const posterId = crypto.randomUUID();
       await storage.savePoster({
         id: posterId,
-        listingCode: listingCode || 'listing',
+        listingCode: cleanListingCode,
         contentType: 'image/jpeg',
         bytes: buffer,
         width: meta.width,
@@ -601,7 +628,6 @@ export async function handleInstagramRequest(
         createdBy: authCheck.email,
         createdAt: new Date().toISOString(),
       });
-      const mediaOrigin = resolvePublicMediaOrigin(env);
       const posterUrl = buildPublicPosterUrl(posterId, mediaOrigin.origin);
       res.status(200).json({
         ok: true,
@@ -610,6 +636,7 @@ export async function handleInstagramRequest(
         width: meta.width,
         height: meta.height,
         sizeBytes: meta.sizeBytes,
+        deduplicated: false,
         publicMediaReachable: mediaOrigin.reachable,
       });
       return;
@@ -717,6 +744,9 @@ export async function handleInstagramRequest(
         const posterTheme = deriveLegacyPosterTheme(posterDesign?.templateId, body.posterTheme);
         const posterAspect = body.posterAspect === '1:1' ? '1:1' : '4:5';
         const listingKind = body.listingKind === 'roommate' ? 'roommate' : 'property';
+        const postType = body.postType === 'carousel' ? 'carousel' : 'single';
+        const carouselConfig =
+          postType === 'carousel' ? sanitizeCarouselConfig(body.carouselConfig) : null;
 
         const saved = await storage.upsertPost({
           id: requestedId,
@@ -736,6 +766,8 @@ export async function handleInstagramRequest(
           posterSubheadline: typeof body.posterSubheadline === 'string' ? body.posterSubheadline.trim().slice(0, 200) : '',
           posterBadgeText: typeof body.posterBadgeText === 'string' ? body.posterBadgeText.trim().slice(0, 60) : '',
           posterDesign,
+          postType,
+          carouselConfig,
           sourceImageUrl: typeof body.imageUrl === 'string' ? body.imageUrl.trim().slice(0, 1000) : '',
           caption,
           hashtags,
@@ -803,8 +835,12 @@ export async function handleInstagramRequest(
       return;
     }
     const body = readJsonBody(req);
+    const postType = body.postType === 'carousel' ? 'carousel' : 'single';
     const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
     const posterId = typeof body.posterId === 'string' ? body.posterId.trim() : '';
+    const rawPosterIds = Array.isArray(body.posterIds)
+      ? body.posterIds.filter((id): id is string => typeof id === 'string').map((id) => id.trim())
+      : [];
     const listingCode = typeof body.listingCode === 'string' ? body.listingCode.trim() : '';
     const listingTitle = typeof body.listingTitle === 'string' ? body.listingTitle.trim() : '';
 
@@ -816,7 +852,20 @@ export async function handleInstagramRequest(
       });
       return;
     }
-    if (!isValidPosterId(posterId)) {
+    if (postType === 'carousel') {
+      if (
+        rawPosterIds.length < MIN_CAROUSEL_SLIDES ||
+        rawPosterIds.length > MAX_CAROUSEL_SLIDES ||
+        rawPosterIds.some((id) => !isValidPosterId(id))
+      ) {
+        res.status(400).json({
+          code: 'INVALID_CAROUSEL_POSTER_IDS',
+          error: `Provide between ${MIN_CAROUSEL_SLIDES} and ${MAX_CAROUSEL_SLIDES} valid uploaded JPEG slide IDs to publish a carousel.`,
+          retrySafe: true,
+        });
+        return;
+      }
+    } else if (!isValidPosterId(posterId)) {
       res.status(400).json({
         code: 'INVALID_POSTER_ID',
         error: 'A valid uploaded JPEG poster ID is required.',
@@ -837,19 +886,18 @@ export async function handleInstagramRequest(
       const storage = deps.storage ?? (await resolveVerifiedInstagramStorageAdapter(env));
       const posterDesign = sanitizeStoredPosterDesign(body.posterDesign);
       const posterTheme = deriveLegacyPosterTheme(posterDesign?.templateId, body.posterTheme);
-      const result = await executeOneClickInstagramPublish({
+      const commonInput = {
         postId: typeof body.postId === 'string' && body.postId.trim() ? body.postId.trim() : undefined,
         idempotencyKey,
-        listingKind: body.listingKind === 'roommate' ? 'roommate' : 'property',
+        listingKind: (body.listingKind === 'roommate' ? 'roommate' : 'property') as 'property' | 'roommate',
         listingCode: listingCode.slice(0, 64),
         listingTitle: listingTitle.slice(0, 200) || listingCode,
         locality: typeof body.locality === 'string' ? body.locality.trim().slice(0, 120) : '',
         monthlyRent: typeof body.monthlyRent === 'number' && Number.isFinite(body.monthlyRent) ? body.monthlyRent : 0,
         deposit: typeof body.deposit === 'number' && Number.isFinite(body.deposit) ? body.deposit : null,
         propertyType: typeof body.propertyType === 'string' ? body.propertyType.trim().slice(0, 80) : '',
-        posterId,
         posterTheme,
-        posterAspect: body.posterAspect === '1:1' ? '1:1' : '4:5',
+        posterAspect: (body.posterAspect === '1:1' ? '1:1' : '4:5') as '4:5' | '1:1',
         posterHeadline: typeof body.posterHeadline === 'string' ? body.posterHeadline.trim().slice(0, 160) : listingTitle.slice(0, 160),
         posterSubheadline: typeof body.posterSubheadline === 'string' ? body.posterSubheadline.trim().slice(0, 200) : '',
         posterBadgeText: typeof body.posterBadgeText === 'string' ? body.posterBadgeText.trim().slice(0, 60) : '',
@@ -867,10 +915,35 @@ export async function handleInstagramRequest(
         config,
         fetchImpl: deps.fetchImpl,
         env,
+      };
+
+      if (postType === 'carousel') {
+        const result = await executeOneClickInstagramCarouselPublish({
+          ...commonInput,
+          posterIds: rawPosterIds,
+          carouselConfig: sanitizeCarouselConfig(body.carouselConfig),
+        });
+        res.status(200).json({
+          ok: true,
+          postType: 'carousel',
+          post: mapStoredPostToApiPost(result.post),
+          mediaId: result.mediaId,
+          containerId: result.containerId,
+          childContainerIds: result.childContainerIds,
+          permalink: result.permalink,
+          quota: result.quota,
+        });
+        return;
+      }
+
+      const result = await executeOneClickInstagramPublish({
+        ...commonInput,
+        posterId,
       });
 
       res.status(200).json({
         ok: true,
+        postType: 'single',
         post: mapStoredPostToApiPost(result.post),
         mediaId: result.mediaId,
         containerId: result.containerId,

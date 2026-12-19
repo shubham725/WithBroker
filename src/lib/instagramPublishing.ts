@@ -20,6 +20,12 @@ import type {
   StoredInstagramPoster,
   StoredPosterDesign,
 } from './instagramStorage.ts';
+import {
+  MAX_CAROUSEL_SLIDES,
+  MIN_CAROUSEL_SLIDES,
+  sanitizeCarouselConfig,
+  type CarouselConfig,
+} from '../utils/instagramCarousel.ts';
 
 export const PRODUCTION_PUBLIC_MEDIA_ORIGIN = 'https://www.withbrokers.in';
 export const MAX_POSTER_JPEG_BYTES = 2_621_440; // 2.5 MB (well under Meta 8 MB & Vercel 4.5 MB limits)
@@ -33,6 +39,8 @@ const PUBLISH_FETCH_TIMEOUT_MS = 15000;
 const SOURCE_IMAGE_TIMEOUT_MS = 7000;
 const DEFAULT_MAX_CONTAINER_POLLS = 8;
 const DEFAULT_CONTAINER_POLL_DELAY_MS = 1500;
+const CAROUSEL_POLL_BUDGET_MS = 42_000;
+const CAROUSEL_CHILD_CONCURRENCY = 3;
 
 export class InstagramPublishError extends Error {
   readonly code: string;
@@ -477,6 +485,7 @@ export async function waitForInstagramContainerReady(params: {
   fetchImpl?: FetchLike;
   maxAttempts?: number;
   pollDelayMs?: number;
+  deadlineMs?: number;
 }): Promise<{ statusCode: string }> {
   const fetchImpl = params.fetchImpl ?? fetch;
   const graphVersion = sanitizeGraphVersion(params.graphVersion);
@@ -484,6 +493,10 @@ export async function waitForInstagramContainerReady(params: {
   const pollDelayMs = params.pollDelayMs ?? DEFAULT_CONTAINER_POLL_DELAY_MS;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    if (params.deadlineMs && Date.now() >= params.deadlineMs) {
+      break;
+    }
+
     const { status, data } = await fetchJsonWithTimeout(
       fetchImpl,
       `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(params.containerId)}?fields=status_code,status`,
@@ -526,6 +539,9 @@ export async function waitForInstagramContainerReady(params: {
     }
 
     if (attempt < maxAttempts && pollDelayMs > 0) {
+      if (params.deadlineMs && Date.now() + pollDelayMs > params.deadlineMs) {
+        break;
+      }
       await sleep(pollDelayMs);
     }
   }
@@ -536,6 +552,124 @@ export async function waitForInstagramContainerReady(params: {
     'Instagram is still processing this image. Please check Instagram before retrying to avoid duplicate posts.',
     { retrySafe: false }
   );
+}
+
+export async function createInstagramCarouselChildContainer(params: {
+  igUserId: string;
+  imageUrl: string;
+  accessToken: string;
+  graphVersion?: string;
+  fetchImpl?: FetchLike;
+  slideNumber?: number;
+}): Promise<{ containerId: string }> {
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const graphVersion = sanitizeGraphVersion(params.graphVersion);
+  // Child carousel items MUST include is_carousel_item=true and MUST NOT carry a caption.
+  const body = new URLSearchParams({
+    image_url: params.imageUrl,
+    is_carousel_item: 'true',
+  });
+
+  const { status, data } = await fetchJsonWithTimeout(
+    fetchImpl,
+    `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(params.igUserId)}/media`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
+      body: body.toString(),
+    }
+  );
+
+  const parsed = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+  if (status < 200 || status >= 300 || typeof parsed.id !== 'string' || !parsed.id.trim()) {
+    const classified = classifyMetaApiFailure(parsed, status, [params.accessToken]);
+    const isRateLimited =
+      status === 429 ||
+      classified.code === 4 ||
+      classified.code === 17 ||
+      classified.code === 32 ||
+      classified.code === 613;
+    const label = params.slideNumber ? `Slide ${params.slideNumber}` : 'Carousel slide';
+    throw new InstagramPublishError(
+      isRateLimited
+        ? 'META_RATE_LIMIT'
+        : classified.statusLabel === 'Expired' || classified.statusLabel === 'Revoked'
+          ? 'TOKEN_INVALID'
+          : 'CAROUSEL_CHILD_FAILED',
+      isRateLimited ? 429 : status === 401 ? 401 : 400,
+      `${label} upload to Meta failed: ${classified.safeMessage}`,
+      { retrySafe: !isRateLimited && status !== 401 }
+    );
+  }
+
+  return { containerId: parsed.id.trim() };
+}
+
+export async function createInstagramCarouselParentContainer(params: {
+  igUserId: string;
+  childrenIds: string[];
+  caption: string;
+  accessToken: string;
+  graphVersion?: string;
+  fetchImpl?: FetchLike;
+}): Promise<{ containerId: string }> {
+  if (params.childrenIds.length < MIN_CAROUSEL_SLIDES || params.childrenIds.length > MAX_CAROUSEL_SLIDES) {
+    throw new InstagramPublishError(
+      'INVALID_CAROUSEL_COUNT',
+      400,
+      `Instagram carousels require between ${MIN_CAROUSEL_SLIDES} and ${MAX_CAROUSEL_SLIDES} slides.`,
+      { retrySafe: true }
+    );
+  }
+
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const graphVersion = sanitizeGraphVersion(params.graphVersion);
+  const body = new URLSearchParams({
+    media_type: 'CAROUSEL',
+    children: params.childrenIds.join(','),
+    caption: params.caption,
+  });
+
+  const { status, data } = await fetchJsonWithTimeout(
+    fetchImpl,
+    `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(params.igUserId)}/media`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
+      body: body.toString(),
+    }
+  );
+
+  const parsed = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+  if (status < 200 || status >= 300 || typeof parsed.id !== 'string' || !parsed.id.trim()) {
+    const classified = classifyMetaApiFailure(parsed, status, [params.accessToken]);
+    const isRateLimited =
+      status === 429 ||
+      classified.code === 4 ||
+      classified.code === 17 ||
+      classified.code === 32 ||
+      classified.code === 613;
+    throw new InstagramPublishError(
+      isRateLimited
+        ? 'META_RATE_LIMIT'
+        : classified.statusLabel === 'Expired' || classified.statusLabel === 'Revoked'
+          ? 'TOKEN_INVALID'
+          : 'CAROUSEL_PARENT_FAILED',
+      isRateLimited ? 429 : status === 401 ? 401 : 400,
+      `Could not create Instagram carousel container: ${classified.safeMessage}`,
+      { retrySafe: !isRateLimited && status !== 401 }
+    );
+  }
+
+  return { containerId: parsed.id.trim() };
 }
 
 export async function publishInstagramMediaContainer(params: {
@@ -980,6 +1114,495 @@ export async function executeOneClickInstagramPublish(
     await input.storage.updatePost(postId, {
       status: 'failed',
       igContainerId: containerId || null,
+      failureCode: code,
+      failureReason: safeMsg,
+      retrySafe,
+    });
+    if (err instanceof InstagramPublishError) {
+      throw err;
+    }
+    throw new InstagramPublishError(code, 500, safeMsg, { retrySafe });
+  }
+}
+
+export interface ExecuteCarouselPublishInput {
+  postId?: string;
+  idempotencyKey: string;
+  listingKind: 'property' | 'roommate';
+  listingCode: string;
+  listingTitle: string;
+  locality: string;
+  monthlyRent: number;
+  deposit: number | null;
+  propertyType: string;
+  posterIds: string[];
+  posterTheme: 'purple' | 'midnight' | 'light';
+  posterAspect: '4:5' | '1:1';
+  posterHeadline: string;
+  posterSubheadline: string;
+  posterBadgeText: string;
+  posterDesign?: StoredPosterDesign | null;
+  carouselConfig?: CarouselConfig | null;
+  sourceImageUrl: string;
+  caption: string;
+  hashtags: string[];
+  expectedAccountHandle?: string | null;
+  allowDuplicateListing?: boolean;
+  adminEmail: string;
+  storage: InstagramStorageAdapter;
+  config?: MetaInstagramRuntimeConfig;
+  fetchImpl?: FetchLike;
+  env?: Record<string, string | undefined>;
+  maxContainerPolls?: number;
+  containerPollDelayMs?: number;
+  pollBudgetMs?: number;
+}
+
+export async function executeOneClickInstagramCarouselPublish(
+  input: ExecuteCarouselPublishInput
+): Promise<{
+  post: StoredInstagramPost;
+  mediaId: string;
+  containerId: string;
+  childContainerIds: string[];
+  permalink: string | null;
+  quota: InstagramPublishingQuota | null;
+}> {
+  const env = input.env ?? process.env;
+  const cfg = input.config ?? getMetaInstagramConfig({ env });
+  const fetchImpl = input.fetchImpl ?? fetch;
+
+  // 1. Validate caption, hashtags, and slide count (2..10)
+  const cleanCaption = String(input.caption || '').trim();
+  if (cleanCaption.length < 5) {
+    throw new InstagramPublishError('INVALID_CAPTION', 400, 'Caption must be at least 5 characters.', {
+      retrySafe: true,
+    });
+  }
+  const fullCaption = buildCombinedInstagramCaption(cleanCaption, input.hashtags);
+  if (fullCaption.length > MAX_CAPTION_CHARS) {
+    throw new InstagramPublishError(
+      'CAPTION_TOO_LONG',
+      400,
+      `Combined caption and hashtags exceed Instagram's ${MAX_CAPTION_CHARS}-character limit.`,
+      { retrySafe: true }
+    );
+  }
+  if ((input.hashtags || []).length > MAX_HASHTAGS_COUNT) {
+    throw new InstagramPublishError(
+      'TOO_MANY_HASHTAGS',
+      400,
+      `Instagram allows at most ${MAX_HASHTAGS_COUNT} hashtags per post.`,
+      { retrySafe: true }
+    );
+  }
+
+  const posterIds = Array.isArray(input.posterIds)
+    ? input.posterIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : [];
+  if (posterIds.length < MIN_CAROUSEL_SLIDES || posterIds.length > MAX_CAROUSEL_SLIDES) {
+    throw new InstagramPublishError(
+      'INVALID_CAROUSEL_COUNT',
+      400,
+      `Instagram carousels require between ${MIN_CAROUSEL_SLIDES} and ${MAX_CAROUSEL_SLIDES} slides. Received ${posterIds.length}.`,
+      { retrySafe: true }
+    );
+  }
+
+  // 2. Verify public HTTPS media URL origin
+  const mediaOrigin = resolvePublicMediaOrigin(env);
+  if (!mediaOrigin.reachable) {
+    throw new InstagramPublishError(
+      'PUBLIC_MEDIA_URL_UNAVAILABLE',
+      400,
+      'Meta cannot fetch carousel images from localhost or private URLs. Publish from https://www.withbrokers.in (or configure INSTAGRAM_PUBLIC_MEDIA_ORIGIN).',
+      { retrySafe: true }
+    );
+  }
+
+  // 3. Load ALL slide posters in exact order and enforce uniform aspect ratio
+  const posters: StoredInstagramPoster[] = [];
+  for (let i = 0; i < posterIds.length; i += 1) {
+    const poster = await input.storage.getPoster(posterIds[i]);
+    if (!poster) {
+      throw new InstagramPublishError(
+        'POSTER_NOT_FOUND',
+        400,
+        `Carousel slide ${i + 1} image was not found on the server. Please rebuild and retry.`,
+        { retrySafe: true }
+      );
+    }
+    if (
+      i > 0 &&
+      (poster.width !== posters[0].width || poster.height !== posters[0].height)
+    ) {
+      throw new InstagramPublishError(
+        'CAROUSEL_ASPECT_MISMATCH',
+        400,
+        `All carousel slides must share the same aspect ratio. Slide 1 is ${posters[0].width}×${posters[0].height}, but Slide ${i + 1} is ${poster.width}×${poster.height}.`,
+        { retrySafe: true }
+      );
+    }
+    posters.push(poster);
+  }
+  const posterUrls = posters.map((p) => buildPublicPosterUrl(p.id, mediaOrigin.origin));
+
+  // 4. Verify connected Instagram account & restrict to allowed username
+  const connection: StoredInstagramConnection | null = await input.storage.getConnection();
+  if (!connection || connection.connectionStatus !== 'Connected' || !connection.encryptedAccessToken) {
+    throw new InstagramPublishError(
+      'INSTAGRAM_NOT_CONNECTED',
+      400,
+      'No active Instagram Business account is connected. Click Connect Instagram first.',
+      { retrySafe: true }
+    );
+  }
+  if (
+    connection.expiresAt &&
+    Number.isFinite(new Date(connection.expiresAt).getTime()) &&
+    new Date(connection.expiresAt).getTime() <= Date.now()
+  ) {
+    throw new InstagramPublishError(
+      'TOKEN_EXPIRED',
+      401,
+      'Instagram authorization has expired. Please reconnect your Instagram account.',
+      { retrySafe: true }
+    );
+  }
+
+  const allowedUsernameEnv = env.INSTAGRAM_ALLOWED_USERNAME?.trim().replace(/^@/, '').toLowerCase() || '';
+  const connectedUsernameClean = connection.username.replace(/^@/, '').toLowerCase();
+  if (allowedUsernameEnv && connectedUsernameClean !== allowedUsernameEnv) {
+    throw new InstagramPublishError(
+      'ACCOUNT_RESTRICTED',
+      403,
+      `Publishing is restricted to @${allowedUsernameEnv}. Currently connected: @${connectedUsernameClean}.`,
+      { retrySafe: true }
+    );
+  }
+  if (input.expectedAccountHandle) {
+    const expectedClean = input.expectedAccountHandle.replace(/^@/, '').toLowerCase();
+    if (expectedClean && expectedClean !== connectedUsernameClean) {
+      throw new InstagramPublishError(
+        'ACCOUNT_MISMATCH',
+        409,
+        `Connected Instagram account changed to @${connectedUsernameClean}. Refresh the dashboard before publishing.`,
+        { retrySafe: true }
+      );
+    }
+  }
+
+  // 5. Decrypt token server-side ONLY
+  const accessToken = decryptSecretToken(connection.encryptedAccessToken, env);
+
+  // 6. Verify LIVE publishing permission via Meta Graph API /me/permissions
+  let livePermissions: { granted: string[]; declined: string[] };
+  try {
+    livePermissions = await inspectGrantedPermissions({
+      accessToken,
+      graphVersion: cfg.graphVersion,
+      fetchImpl,
+    });
+  } catch (err) {
+    const isAuthErr = err instanceof InstagramOAuthError && err.httpStatus === 401;
+    throw new InstagramPublishError(
+      isAuthErr ? 'TOKEN_INVALID' : 'PERMISSIONS_CHECK_FAILED',
+      isAuthErr ? 401 : 400,
+      sanitizeMetaError(err, [accessToken, cfg.appSecret]),
+      { retrySafe: true }
+    );
+  }
+
+  const publishPerm = getGrantedPublishPermission(livePermissions.granted);
+  if (!publishPerm) {
+    await input.storage.saveConnection({
+      ...connection,
+      grantedPermissions: livePermissions.granted,
+      declinedPermissions: livePermissions.declined,
+      lastVerifiedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    throw new InstagramPublishError(
+      'PUBLISH_PERMISSION_MISSING',
+      403,
+      'Missing Meta publishing permission (instagram_content_publish or instagram_business_content_publish). Add it to Facebook Login for Business Configuration 851853104689809 in Meta Developer Dashboard, then click Reconnect Instagram.',
+      {
+        retrySafe: true,
+        details: {
+          requiredPermissions: [...UNIFIED_PUBLISH_PERMISSIONS],
+          grantedPermissions: livePermissions.granted,
+        },
+      }
+    );
+  }
+
+  // 7. Check Meta 24-hour organic publishing quota (a carousel counts as 1 published post)
+  const quota = await checkInstagramPublishingQuota({
+    igUserId: connection.instagramAccountId,
+    accessToken,
+    graphVersion: cfg.graphVersion,
+    fetchImpl,
+  });
+  if (quota && quota.usage >= quota.total) {
+    throw new InstagramPublishError(
+      'DAILY_QUOTA_REACHED',
+      429,
+      `Meta 24-hour publishing limit reached (${quota.usage}/${quota.total} posts). Please wait for the rolling quota window to reset.`,
+      { retrySafe: true, details: { quota } }
+    );
+  }
+
+  // 8. Atomic idempotency & duplicate claim BEFORE creating any Meta containers
+  const nowIso = new Date().toISOString();
+  const postId = input.postId?.trim() || `ig-${crypto.randomUUID()}`;
+  const baseCarousel = sanitizeCarouselConfig(input.carouselConfig) || {
+    slides: [],
+    includeContactSlide: false,
+    slideCount: posters.length,
+  };
+  const carouselConfig: CarouselConfig = {
+    ...baseCarousel,
+    slideCount: posters.length,
+    posterIds: posters.map((p) => p.id),
+    posterUrls,
+  };
+
+  const claimDraft: StoredInstagramPost = {
+    id: postId,
+    idempotencyKey: input.idempotencyKey,
+    listingKind: input.listingKind,
+    listingCode: input.listingCode,
+    listingTitle: input.listingTitle,
+    locality: input.locality,
+    monthlyRent: input.monthlyRent,
+    deposit: input.deposit,
+    propertyType: input.propertyType,
+    posterId: posters[0].id,
+    posterUrl: posterUrls[0],
+    posterTheme: input.posterTheme,
+    posterAspect: input.posterAspect,
+    posterHeadline: input.posterHeadline,
+    posterSubheadline: input.posterSubheadline,
+    posterBadgeText: input.posterBadgeText,
+    posterDesign: input.posterDesign ?? null,
+    postType: 'carousel',
+    carouselConfig,
+    sourceImageUrl: input.sourceImageUrl,
+    caption: cleanCaption,
+    hashtags: input.hashtags,
+    fullCaption,
+    status: 'publishing',
+    instagramAccountId: connection.instagramAccountId,
+    instagramUsername: `@${connection.username.replace(/^@/, '')}`,
+    igContainerId: null,
+    igMediaId: null,
+    permalink: null,
+    failureCode: null,
+    failureReason: null,
+    retrySafe: false,
+    scheduledFor: null,
+    publishedAt: null,
+    createdBy: input.adminEmail,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  const claim = await input.storage.claimPostForPublishing({
+    post: claimDraft,
+    allowDuplicateListing: input.allowDuplicateListing,
+  });
+  if (claim.claimed === false) {
+    const messages: Record<typeof claim.reason, string> = {
+      already_published: `This carousel was already published to Instagram${claim.existing.igMediaId ? ` (Media ID: ${claim.existing.igMediaId})` : ''}.`,
+      already_publishing: 'This carousel is currently being published. Please wait for it to finish to avoid duplicates.',
+      idempotency_conflict: 'A publish request with this idempotency key already exists.',
+      duplicate_listing: `${input.listingCode} was already published to Instagram. Enable "Publish again as a new post" only if you intentionally want a second post for this listing.`,
+    };
+    throw new InstagramPublishError(
+      claim.reason.toUpperCase(),
+      409,
+      messages[claim.reason],
+      {
+        retrySafe: false,
+        details: { existingPost: claim.existing },
+      }
+    );
+  }
+
+  // 9. Create Child Containers -> Poll Children -> Create Parent CAROUSEL -> Poll Parent -> Publish -> Permalink
+  const childContainerIds: string[] = new Array(posters.length).fill('');
+  let parentContainerId = '';
+  let parentPublishStarted = false;
+  const deadlineMs = Date.now() + (input.pollBudgetMs ?? CAROUSEL_POLL_BUDGET_MS);
+
+  try {
+    // 9a. Create child containers in bounded batches to stay fast & polite to Meta rate limits
+    for (let start = 0; start < posterUrls.length; start += CAROUSEL_CHILD_CONCURRENCY) {
+      const batch = posterUrls.slice(start, start + CAROUSEL_CHILD_CONCURRENCY);
+      const batchResults = await Promise.allSettled(
+        batch.map((url, offset) =>
+          createInstagramCarouselChildContainer({
+            igUserId: connection.instagramAccountId,
+            imageUrl: url,
+            accessToken,
+            graphVersion: cfg.graphVersion,
+            fetchImpl,
+            slideNumber: start + offset + 1,
+          })
+        )
+      );
+      for (let offset = 0; offset < batchResults.length; offset += 1) {
+        const res = batchResults[offset];
+        if (res.status === 'fulfilled') {
+          childContainerIds[start + offset] = res.value.containerId;
+        }
+      }
+      const firstRejected = batchResults.findIndex((r) => r.status === 'rejected');
+      if (firstRejected >= 0) {
+        const rej = batchResults[firstRejected] as PromiseRejectedResult;
+        const slideNum = start + firstRejected + 1;
+        const reason = sanitizeMetaError(rej.reason, [accessToken, cfg.appSecret]);
+        throw new InstagramPublishError(
+          rej.reason instanceof InstagramPublishError ? rej.reason.code : 'CAROUSEL_CHILD_FAILED',
+          rej.reason instanceof InstagramPublishError ? rej.reason.httpStatus : 400,
+          reason.startsWith('Slide ') ? reason : `Slide ${slideNum} failed during upload: ${reason}`,
+          { retrySafe: true }
+        );
+      }
+    }
+
+    carouselConfig.childContainerIds = [...childContainerIds];
+    await input.storage.updatePost(postId, { carouselConfig });
+
+    // 9b. Wait for all child containers to finish processing in parallel within shared deadline
+    const pollResults = await Promise.allSettled(
+      childContainerIds.map((cid) =>
+        waitForInstagramContainerReady({
+          containerId: cid,
+          accessToken,
+          graphVersion: cfg.graphVersion,
+          fetchImpl,
+          maxAttempts: input.maxContainerPolls,
+          pollDelayMs: input.containerPollDelayMs,
+          deadlineMs,
+        })
+      )
+    );
+    const failedPollIdx = pollResults.findIndex((r) => r.status === 'rejected');
+    if (failedPollIdx >= 0) {
+      const rej = pollResults[failedPollIdx] as PromiseRejectedResult;
+      const reason = sanitizeMetaError(rej.reason, [accessToken, cfg.appSecret]);
+      throw new InstagramPublishError(
+        rej.reason instanceof InstagramPublishError ? rej.reason.code : 'CAROUSEL_CHILD_PROCESSING_FAILED',
+        rej.reason instanceof InstagramPublishError ? rej.reason.httpStatus : 400,
+        `Slide ${failedPollIdx + 1} failed during Meta processing: ${reason}`,
+        { retrySafe: true }
+      );
+    }
+
+    // 9c. Create parent CAROUSEL container referencing ordered children
+    const parent = await createInstagramCarouselParentContainer({
+      igUserId: connection.instagramAccountId,
+      childrenIds: childContainerIds,
+      caption: fullCaption,
+      accessToken,
+      graphVersion: cfg.graphVersion,
+      fetchImpl,
+    });
+    parentContainerId = parent.containerId;
+    await input.storage.updatePost(postId, {
+      igContainerId: parentContainerId,
+      carouselConfig,
+    });
+
+    // 9d. Poll parent CAROUSEL container readiness
+    await waitForInstagramContainerReady({
+      containerId: parentContainerId,
+      accessToken,
+      graphVersion: cfg.graphVersion,
+      fetchImpl,
+      maxAttempts: input.maxContainerPolls,
+      pollDelayMs: input.containerPollDelayMs,
+      deadlineMs,
+    });
+
+    // 9e. Publish parent carousel — past this point, any uncertain error MUST set retrySafe=false!
+    parentPublishStarted = true;
+    const published = await publishInstagramMediaContainer({
+      igUserId: connection.instagramAccountId,
+      containerId: parentContainerId,
+      accessToken,
+      graphVersion: cfg.graphVersion,
+      fetchImpl,
+    });
+
+    const publishedAt = new Date().toISOString();
+    let finalRecord =
+      (await input.storage.updatePost(postId, {
+        status: 'published',
+        igContainerId: parentContainerId,
+        igMediaId: published.mediaId,
+        carouselConfig,
+        publishedAt,
+        failureCode: null,
+        failureReason: null,
+        retrySafe: false,
+      })) || claim.record;
+
+    const permalinkInfo = await fetchInstagramMediaPermalink({
+      mediaId: published.mediaId,
+      accessToken,
+      graphVersion: cfg.graphVersion,
+      fetchImpl,
+    });
+    if (permalinkInfo.permalink) {
+      finalRecord =
+        (await input.storage.updatePost(postId, {
+          permalink: permalinkInfo.permalink,
+        })) || finalRecord;
+    }
+
+    await input.storage
+      .saveConnection({
+        ...connection,
+        grantedPermissions: livePermissions.granted,
+        declinedPermissions: livePermissions.declined,
+        mediaCount:
+          typeof connection.mediaCount === 'number'
+            ? connection.mediaCount + 1
+            : connection.mediaCount,
+        lastVerifiedAt: publishedAt,
+        updatedAt: publishedAt,
+      })
+      .catch(() => undefined);
+
+    return {
+      post: finalRecord,
+      mediaId: published.mediaId,
+      containerId: parentContainerId,
+      childContainerIds,
+      permalink: permalinkInfo.permalink,
+      quota: quota ? { ...quota, usage: quota.usage + 1 } : null,
+    };
+  } catch (err) {
+    const safeMsg = sanitizeMetaError(err, [accessToken, cfg.appSecret]);
+    const code = err instanceof InstagramPublishError ? err.code : 'CAROUSEL_PUBLISH_FAILED';
+    // Before parent media_publish is attempted, failures are safe to retry because nothing is published!
+    const retrySafe = parentPublishStarted
+      ? err instanceof InstagramPublishError
+        ? err.retrySafe
+        : false
+      : err instanceof InstagramPublishError
+        ? err.retrySafe
+        : true;
+    const partialChildren = childContainerIds.filter(Boolean);
+    await input.storage.updatePost(postId, {
+      status: 'failed',
+      igContainerId: parentContainerId || null,
+      carouselConfig: {
+        ...carouselConfig,
+        ...(partialChildren.length > 0 ? { childContainerIds: partialChildren } : {}),
+      },
       failureCode: code,
       failureReason: safeMsg,
       retrySafe,
