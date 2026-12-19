@@ -375,6 +375,9 @@ export function buildSitemapXml(options: BuildSitemapOptions): string {
   pushUrl(`${CANONICAL_ORIGIN}/about`, 'monthly', '0.8', today);
   pushUrl(`${CANONICAL_ORIGIN}/contact`, 'monthly', '0.8', today);
   pushUrl(`${CANONICAL_ORIGIN}/faq`, 'monthly', '0.8', today);
+  pushUrl(`${CANONICAL_ORIGIN}/privacy-policy`, 'monthly', '0.6', today);
+  pushUrl(`${CANONICAL_ORIGIN}/terms`, 'monthly', '0.6', today);
+  pushUrl(`${CANONICAL_ORIGIN}/data-deletion`, 'monthly', '0.6', today);
   pushUrl(`${CANONICAL_ORIGIN}/owner-add-property`, 'weekly', '0.8', today);
 
   // 2. High-intent Pune category, roommate & owner acquisition hubs

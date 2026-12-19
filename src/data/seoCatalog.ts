@@ -92,6 +92,21 @@ export type SeoLandingMatch =
       type: 'faq';
       path: string;
       canonicalPath: '/faq';
+    }
+  | {
+      type: 'privacy-policy';
+      path: string;
+      canonicalPath: '/privacy-policy';
+    }
+  | {
+      type: 'terms';
+      path: string;
+      canonicalPath: '/terms';
+    }
+  | {
+      type: 'data-deletion';
+      path: string;
+      canonicalPath: '/data-deletion';
     };
 
 export const CORE_PUNE_TARGET_AREA_SLUGS = [
@@ -204,6 +219,341 @@ export const FAQ_PAGE_META = {
     'Clear answers to common questions about renting 1RK, 1BHK, 2BHK & 3BHK flats, finding roommates, free property listing, and official contact channels on WithBroker Pune.',
   intro:
     'Everything tenants, students, working professionals, flatmates, and property owners need to know about using WithBroker Pune (www.withbrokers.in).',
+};
+
+export interface LegalPageSection {
+  id: string;
+  heading: string;
+  paragraphs: string[];
+  bullets?: string[];
+}
+
+export const PRIVACY_POLICY_PAGE_META: {
+  path: '/privacy-policy';
+  h1: string;
+  title: string;
+  description: string;
+  intro: string;
+  effectiveLabel: string;
+  sections: LegalPageSection[];
+} = {
+  path: '/privacy-policy',
+  h1: 'Privacy Policy — WithBroker Pune',
+  title: 'Privacy Policy | WithBroker Pune (www.withbrokers.in)',
+  description:
+    'Read how WithBroker Pune collects, uses, encrypts, and protects data across property listings, Roommate Connect, Firebase Authentication, CRM enquiries, and Meta Instagram integration.',
+  intro:
+    'WithBroker Pune (https://www.withbrokers.in/) operates a property rental and roommate discovery platform serving Pune, Maharashtra, India. This Privacy Policy accurately explains what information is collected, how it is stored and protected (including AES-256-GCM encryption for Meta Instagram tokens in Neon PostgreSQL), which third-party services are used, and how you can manage or delete your data.',
+  effectiveLabel: 'Updated: December 2026',
+  sections: [
+    {
+      id: 'information-collected',
+      heading: '1. Information We Collect and How We Use It',
+      paragraphs: [
+        'We collect only the information needed to operate property rental discovery, roommate matching, owner submissions, enquiry follow-ups, and authorized platform administration.',
+      ],
+      bullets: [
+        'Property Submissions: Property title, type (1RK/1BHK/2BHK/3BHK), locality, sub-locality, rent, security deposit, brokerage status, furnishing, facilities, photos, and submitter contact details submitted through our listing form so submissions can be reviewed and published.',
+        'Roommate Connect Listings: Room type, per-person rent, deposit, preferred gender, joining date, area/building note, description, photos, and contact preferences submitted for roommate discovery. Personal phone numbers are protected from public scraping.',
+        'Enquiries and CRM Records: Contact details (such as name and phone number), housing requirements, enquiry messages, site-visit notes, and follow-up history submitted via public enquiry forms or messaging integrations.',
+        'First-Party Analytics (Consent-Gated): When visitors allow privacy-safe first-party analytics via our on-site notice bar, WithBroker records basic platform usage events (such as page views and listing interactions) to improve Pune rental discovery. Visitors may opt out at any time using the notice bar.',
+        'Administrator Portal Credentials: Access to the WithBroker Admin Dashboard is restricted strictly to authorized administrator accounts verified through Firebase Authentication.',
+      ],
+    },
+    {
+      id: 'firebase-auth',
+      heading: '2. Firebase Authentication',
+      paragraphs: [
+        'WithBroker uses Google Firebase Authentication (Google Sign-In) for two specific purposes: allowing Roommate Connect posters to manage their own listings via My Roommate Listings, and authenticating authorized WithBroker administrators for the Admin Dashboard.',
+        'Standard browsing of rental flats, location pages, guides, and public FAQs does not require creating an account. Submitting a rental property through the owner form also does not require login.',
+        'Administrative access is enforced strictly by verified administrator email checks on both Firestore security rules and protected backend API endpoints.',
+      ],
+    },
+    {
+      id: 'listings-crm-data',
+      heading: '3. Property Listings and CRM Data Storage',
+      paragraphs: [
+        'Published property listings, pending property submissions, roommate listings and moderation reports, CRM operational records, and consent-gated analytics events are stored in Google Cloud Firestore.',
+      ],
+      bullets: [
+        'Publicly visible listings display rental details (rent, deposit, locality, furnishing, brokerage status, photos) while hiding private submitter contact numbers from public listing payloads.',
+        'Internal CRM collections (including crm_leads, crm_contacts, crm_requirements, crm_public_enquiries, crm_tasks, crm_site_visits, crm_deals, crm_expenses, crm_conversations, crm_messages, crm_audit_logs, and crm_analytics_events) are restricted to authenticated WithBroker administrators via Firestore security rules, except for validated write-only public enquiry and consent-gated analytics event creation.',
+      ],
+    },
+    {
+      id: 'instagram-meta-api',
+      heading: '4. Instagram and Meta API Integration',
+      paragraphs: [
+        'WithBroker includes an internal Instagram Marketing module in the Admin Dashboard that connects the official WithBroker Instagram Professional account via Meta Unified Login (Facebook Login for Business, Graph API v22.0).',
+        'This integration is strictly limited to authorized WithBroker administrators. Public website visitors and Roommate Connect users are never asked to connect an Instagram or Facebook account.',
+        'Automated publishing to Instagram is currently disabled. The integration currently connects only for account verification and read-only status/profile discovery inside the Admin Dashboard.',
+      ],
+    },
+    {
+      id: 'oauth-permissions-tokens',
+      heading: '5. OAuth Permissions and Access Token Handling',
+      paragraphs: [
+        'When an authorized administrator links the WithBroker Instagram account using Meta Unified Login, our backend requests and inspects basic account permissions required to verify and identify the connected Instagram Professional account.',
+      ],
+      bullets: [
+        'Permissions Used: instagram_business_basic or instagram_basic for account identity and profile discovery. Publishing permissions (such as instagram_business_content_publish) are not used for automatic posting at this time.',
+        'OAuth State Security: Every login attempt generates a cryptographically random, single-use OAuth state value whose SHA-256 hash is stored server-side with a strict 10-minute expiration, bound to an HttpOnly, Secure, SameSite=None browser cookie to prevent CSRF and replay attacks.',
+        'No Client Exposure: Meta App Secret, OAuth authorization codes, and Instagram/Meta access tokens are processed exclusively on the server and are never exposed to frontend JavaScript, browser storage, URLs, or application logs.',
+      ],
+    },
+    {
+      id: 'encrypted-neon-storage',
+      heading: '6. AES-256-GCM Encrypted Token Storage in Neon PostgreSQL',
+      paragraphs: [
+        'WithBroker stores Meta/Instagram OAuth integration data in a dedicated serverless Neon PostgreSQL database using strict encryption and access controls:',
+      ],
+      bullets: [
+        'Encrypted Connection Store (crm_instagram_connections): Access tokens and connection credentials are encrypted server-side using AES-256-GCM authenticated encryption (with a random initialization vector, authentication tag, and server-only encryption key) before being persisted.',
+        'Single-Use OAuth State Table (crm_instagram_oauth_states): Stores only SHA-256 hashes of OAuth state values and browser nonces with timestamps and atomic consumption flags. Records expire after 10 minutes.',
+        'Fail-Closed Production Policy: In production, the backend requires persistent Neon PostgreSQL storage and the server encryption key, and does not fall back to in-memory storage.',
+        'Only sanitized status metadata (such as connection state, Instagram handle, account type, granted permission names, and timestamps) is returned to the authenticated Admin Dashboard.',
+      ],
+    },
+    {
+      id: 'retention-deletion',
+      heading: '7. Data Retention and Deletion Practices',
+      paragraphs: [
+        'WithBroker aims to keep data only as long as operationally needed for active listings, enquiries, platform security, and legal compliance. We do not publish an unverified fixed retention period for property listings, roommate posts, CRM records, or analytics events at this time.',
+      ],
+      bullets: [
+        'Instagram OAuth States: Expire automatically after 10 minutes and are single-use.',
+        'Instagram Connection Tokens: Deleted immediately from Neon PostgreSQL (crm_instagram_connections) when an administrator clicks Disconnect Instagram in the Admin Dashboard, accompanied by a DELETE /me/permissions revocation request to Meta.',
+        'Roommate Connect Posts: Authenticated posters can edit details or mark listings as Fulfilled at any time from My Roommate Listings.',
+        'Manual Deletion Requests: You can request deletion of property submissions, roommate posts, CRM enquiries, or stored personal/integration data through our Data Deletion Instructions page (/data-deletion) or via our WhatsApp helpdesk (+91 9834626078).',
+      ],
+    },
+    {
+      id: 'third-party-services',
+      heading: '8. Third-Party Services',
+      paragraphs: [
+        'WithBroker relies on the following third-party providers and optional integrations to run the platform:',
+      ],
+      bullets: [
+        'Google Firebase (Authentication & Cloud Firestore): User/admin sign-in and primary application database for listings, roommate posts, CRM records, and consent-gated analytics.',
+        'Meta Platforms (Facebook Login for Business / Instagram Graph API): Admin-only Instagram account connection and permission management.',
+        'Neon PostgreSQL: Serverless PostgreSQL storage for hashed OAuth states and AES-256-GCM encrypted Instagram connection tokens.',
+        'Vercel: Production hosting, edge routing, and serverless API execution.',
+        'WhatsApp: Click-to-chat helpdesk links (+91 9834626078), community group link, and an optional webhook endpoint (/api/webhooks/whatsapp) when configured with Meta WhatsApp Business credentials.',
+        'Telegram (Optional): Admin alert notifications and optional webhook endpoint (/api/webhooks/telegram) only when configured via server environment variables.',
+        'Google Maps Platform (Optional): Interactive location maps and location picker when a Maps API key is configured.',
+      ],
+    },
+    {
+      id: 'user-rights',
+      heading: '9. Your Privacy Rights and Choices',
+      paragraphs: [
+        'Depending on how you interact with WithBroker Pune, you have the following controls and rights:',
+      ],
+      bullets: [
+        'Access and Correction: Request confirmation of personal data associated with your listing or enquiry, or ask us to update inaccurate details.',
+        'Analytics Opt-Out: Choose Opt Out in our on-site privacy notice bar to prevent first-party analytics event tracking.',
+        'Listing Control: Update or mark your own Roommate Connect listing as Fulfilled anytime using My Roommate Listings.',
+        'Instagram Revocation: Administrators can disconnect inside WithBroker Admin Dashboard and/or remove app permissions directly inside Meta/Facebook Business Integrations settings.',
+        'Deletion: Submit a deletion request as described at https://www.withbrokers.in/data-deletion.',
+      ],
+    },
+    {
+      id: 'contact',
+      heading: '10. Contact Information',
+      paragraphs: [
+        'For privacy questions, corrections, or data deletion requests relating to WithBroker Pune, please contact us through our verified official channels:',
+      ],
+      bullets: [
+        'Platform: WithBroker Pune (https://www.withbrokers.in/)',
+        'Service Location: Pune, Maharashtra, India',
+        'WhatsApp Helpdesk / Phone: +91 9834626078',
+        'Official Instagram: @with_broker (https://www.instagram.com/with_broker/)',
+        'Contact Page: https://www.withbrokers.in/contact',
+      ],
+    },
+  ],
+};
+
+export const TERMS_PAGE_META: {
+  path: '/terms';
+  h1: string;
+  title: string;
+  description: string;
+  intro: string;
+  effectiveLabel: string;
+  sections: LegalPageSection[];
+} = {
+  path: '/terms',
+  h1: 'Terms of Service — WithBroker Pune',
+  title: 'Terms of Service | WithBroker Pune (www.withbrokers.in)',
+  description:
+    'Review the Terms of Service for using WithBroker Pune (www.withbrokers.in), including listing guidelines, Roommate Connect usage, acceptable conduct, and Meta Instagram integration terms.',
+  intro:
+    'By accessing or using WithBroker Pune (https://www.withbrokers.in/), you agree to these Terms of Service. These terms govern rental property discovery, free property submissions, Roommate Connect, enquiries, and authorized administrative integrations across Pune, Maharashtra, India.',
+  effectiveLabel: 'Updated: December 2026',
+  sections: [
+    {
+      id: 'platform-scope',
+      heading: '1. Platform Overview and Scope',
+      paragraphs: [
+        'WithBroker Pune is an independent property rental and roommate discovery platform operating at https://www.withbrokers.in/. The platform helps tenants, students, working professionals, flat owners, and brokers share and browse 1RK, 1BHK, 2BHK, and 3BHK rental listings and roommate vacancies across Pune, Maharashtra, India.',
+        'WithBroker Pune does not act as a bank, escrow service, or signatory to lease agreements between tenants, roommates, owners, or brokers.',
+      ],
+    },
+    {
+      id: 'accounts-access',
+      heading: '2. Accounts and Authorized Access',
+      paragraphs: [
+        'Browsing public rental listings and submitting a free property listing do not require login. Google Sign-In via Firebase Authentication is used for managing your own Roommate Connect listings and for authorized WithBroker administrator access.',
+        'You are responsible for maintaining control of your signed-in Google account. Unauthorized attempts to access the Admin Dashboard, CRM records, or protected API endpoints are strictly prohibited.',
+      ],
+    },
+    {
+      id: 'listings-moderation',
+      heading: '3. Listings, Accuracy, and Moderation',
+      paragraphs: [
+        'Property owners, brokers, and roommate posters are responsible for ensuring that all submitted details—including rent, security deposit, brokerage applicability, furnishing, location, availability date, and photos—are truthful, current, and authorized for publication.',
+      ],
+      bullets: [
+        'Submissions may be reviewed and moderated before appearing publicly on WithBroker Pune.',
+        'WithBroker reserves the right to edit formatting, decline incomplete or misleading posts, mark listings as Rented Out or Fulfilled, or remove listings reported as inaccurate or fraudulent.',
+        'Please notify our WhatsApp helpdesk (+91 9834626078) or update My Roommate Listings promptly once a property or roommate opening is filled.',
+      ],
+    },
+    {
+      id: 'acceptable-use',
+      heading: '4. Acceptable Use and Prohibited Conduct',
+      paragraphs: [
+        'When using WithBroker Pune, you agree not to:',
+      ],
+      bullets: [
+        'Post false, deceptive, duplicate, illegal, or unauthorized listings or photographs.',
+        'Scrape, harvest, or misuse personal contact details, listing data, or protected API endpoints.',
+        'Impersonate WithBroker Pune, property owners, tenants, or any third party.',
+        'Interfere with platform security, OAuth flows, rate limits, or database access controls.',
+        'Harass, spam, or send unlawful communications to users or our support team.',
+      ],
+    },
+    {
+      id: 'meta-instagram-integration',
+      heading: '5. Meta and Instagram Integration Terms',
+      paragraphs: [
+        'The Instagram Marketing integration inside the WithBroker Admin Dashboard uses Meta Unified Login (Facebook Login for Business) and is strictly restricted to authorized WithBroker administrators.',
+        'Use of Meta and Instagram APIs is also subject to Meta Platform Terms and Developer Policies. Automated publishing is currently disabled on WithBroker. Administrators may disconnect the linked Instagram account and revoke permissions at any time as outlined in our Data Deletion Instructions (/data-deletion).',
+      ],
+    },
+    {
+      id: 'third-party-links',
+      heading: '6. Third-Party Services and External Links',
+      paragraphs: [
+        'WithBroker Pune links to or integrates with third-party platforms including WhatsApp, Instagram, Google Maps, Google Firebase, Neon PostgreSQL, and Vercel. Your interactions on external websites or messaging services are governed by those providers’ own terms and privacy policies.',
+      ],
+    },
+    {
+      id: 'disclaimers-liability',
+      heading: '7. Verification Disclaimer and Limitation of Liability',
+      paragraphs: [
+        'While WithBroker Pune reviews submissions to improve listing quality, we do not guarantee the legal title, physical condition, safety, pricing, or conduct of any property, owner, broker, tenant, or roommate.',
+        'Users are strongly advised to physically inspect properties, confirm ownership or authorization, review written leave-and-license/rental agreements, and verify identities before making any payment or deposit.',
+        'To the extent permitted by applicable law, WithBroker Pune is provided on an “as is” and “as available” basis without warranties of uninterrupted availability, and WithBroker shall not be liable for indirect or consequential losses arising from off-platform rental arrangements or third-party service outages.',
+      ],
+    },
+    {
+      id: 'updates-contact',
+      heading: '8. Changes to These Terms and Contact',
+      paragraphs: [
+        'We may update these Terms of Service to reflect platform improvements, legal requirements, or integration updates. Continued use of https://www.withbrokers.in/ after changes are published constitutes acceptance of the updated terms.',
+        'For questions regarding these terms or to report a listing issue, contact WithBroker Pune via WhatsApp helpdesk (+91 9834626078) or visit https://www.withbrokers.in/contact.',
+      ],
+    },
+  ],
+};
+
+export const DATA_DELETION_PAGE_META: {
+  path: '/data-deletion';
+  h1: string;
+  title: string;
+  description: string;
+  intro: string;
+  effectiveLabel: string;
+  sections: LegalPageSection[];
+} = {
+  path: '/data-deletion',
+  h1: 'User Data Deletion Instructions — WithBroker Pune',
+  title: 'Data Deletion Instructions | WithBroker Pune (www.withbrokers.in)',
+  description:
+    'Step-by-step instructions to disconnect Instagram, revoke Meta permissions, remove Roommate Connect posts, and request deletion of personal or integration data on WithBroker Pune.',
+  intro:
+    'WithBroker Pune (https://www.withbrokers.in/) provides clear controls to disconnect linked Instagram accounts, revoke Meta permissions, manage your roommate listings, and request deletion of any personal, listing, enquiry, or integration data stored by our platform.',
+  effectiveLabel: 'Updated: December 2026',
+  sections: [
+    {
+      id: 'disconnect-instagram',
+      heading: '1. Disconnect Instagram Inside WithBroker Admin Dashboard',
+      paragraphs: [
+        'Authorized WithBroker administrators who have linked an Instagram Professional account through Meta Unified Login can disconnect it immediately from inside the CRM:',
+      ],
+      bullets: [
+        'Sign in to https://www.withbrokers.in/admin using your authorized administrator account.',
+        'Open the Instagram Marketing section from the left navigation menu.',
+        'Click Disconnect Instagram.',
+        'Confirming this action immediately deletes the encrypted token record from crm_instagram_connections in our Neon PostgreSQL database and sends a DELETE /me/permissions revocation request to Meta.',
+      ],
+    },
+    {
+      id: 'revoke-meta-permissions',
+      heading: '2. Revoke Permissions in Meta / Facebook Settings',
+      paragraphs: [
+        'You can independently revoke WithBroker CRM’s access directly inside your Facebook / Meta account at any time:',
+      ],
+      bullets: [
+        'Log in to the Facebook account used during Meta Unified Login.',
+        'Open Settings & Privacy, then choose Settings.',
+        'Go to Security and Login → Business Integrations (or search for Business Integrations in Meta Account settings).',
+        'Locate WithBroker CRM and select Remove.',
+        'Confirm removal to revoke all granted OAuth permissions on Meta’s side. Any temporary single-use OAuth states stored by WithBroker expire automatically after 10 minutes.',
+      ],
+    },
+    {
+      id: 'manage-roommate-posts',
+      heading: '3. Manage or Close Your Roommate Connect Post',
+      paragraphs: [
+        'If you created a roommate vacancy using Google Sign-In, you can manage it directly without contacting support:',
+      ],
+      bullets: [
+        'Visit https://www.withbrokers.in/my-roommates (or open My Roommate Listings from the site navigation) and sign in with the same Google account.',
+        'Edit listing details or mark your listing as Fulfilled so it is no longer shown as an open vacancy.',
+        'To permanently erase the underlying listing record and photos from our database, submit a deletion request as explained in Section 4 below.',
+      ],
+    },
+    {
+      id: 'request-data-deletion',
+      heading: '4. Request Deletion of Personal, Listing, CRM, or Integration Data',
+      paragraphs: [
+        'If you would like WithBroker Pune to delete property submission details, Roommate Connect records, CRM enquiry data, or any remaining Meta/Instagram integration data associated with you, submit a request through our verified WhatsApp helpdesk:',
+      ],
+      bullets: [
+        'Contact WithBroker Pune on WhatsApp at +91 9834626078 (also available at https://www.withbrokers.in/contact).',
+        'State clearly that you are submitting a Data Deletion Request.',
+        'Include enough information for us to locate and verify ownership of the records — such as your listing code (for example, WB-1001 or WB-RM-1001), the phone number or Google account email used for submission, or the linked Instagram username (for admin integration records).',
+        'Specify whether you want a single listing, enquiry record, or all associated personal/integration data deleted.',
+        'Do NOT send passwords, OTPs, Meta App Secrets, or access tokens in your request message.',
+      ],
+    },
+    {
+      id: 'what-happens-next',
+      heading: '5. Verification and What Gets Deleted',
+      paragraphs: [
+        'To protect users from unauthorized removals by third parties, we verify ownership before deleting personal or listing data. Once verified, we remove the requested active records from Cloud Firestore and/or Neon PostgreSQL and confirm completion through the same contact channel.',
+      ],
+      bullets: [
+        'Immediate on Disconnect: Encrypted Instagram access tokens in crm_instagram_connections are deleted right away when Disconnect Instagram is clicked in the Admin Dashboard.',
+        'Automatic Expiry: Cryptographic OAuth state hashes in crm_instagram_oauth_states are single-use and expire automatically after 10 minutes.',
+        'On Verified Request: Property submissions, roommate posts, uploaded images referenced by removed listings, and associated enquiry/CRM contact fields are deleted once ownership is confirmed.',
+        'Analytics Preference: To stop future first-party analytics collection in your browser, select Opt Out on our privacy notice bar or clear site storage in your browser settings.',
+      ],
+    },
+  ],
 };
 
 export const PUNE_SEO_AREAS: PuneSeoArea[] = [
@@ -1505,6 +1855,30 @@ export function resolveSeoLandingRoute(pathname: string): SeoLandingMatch | null
       type: 'faq',
       path: clean,
       canonicalPath: '/faq',
+    };
+  }
+
+  if (clean === '/privacy-policy' || clean === '/privacy') {
+    return {
+      type: 'privacy-policy',
+      path: clean,
+      canonicalPath: '/privacy-policy',
+    };
+  }
+
+  if (clean === '/terms' || clean === '/terms-of-service') {
+    return {
+      type: 'terms',
+      path: clean,
+      canonicalPath: '/terms',
+    };
+  }
+
+  if (clean === '/data-deletion' || clean === '/user-data-deletion') {
+    return {
+      type: 'data-deletion',
+      path: clean,
+      canonicalPath: '/data-deletion',
     };
   }
 

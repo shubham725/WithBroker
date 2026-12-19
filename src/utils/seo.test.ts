@@ -538,3 +538,94 @@ test('Node 22.x engine, Firestore 403 vs 404/503 classification, locality noinde
   }
 });
 
+test('Meta compliance legal pages (/privacy-policy, /terms, /data-deletion) resolve, render SSR SEO HTML, appear in sitemap, and have Vercel rewrites', () => {
+  const cases = [
+    {
+      path: '/privacy-policy',
+      alias: '/privacy/',
+      type: 'privacy-policy',
+      canonical: 'https://www.withbrokers.in/privacy-policy',
+      requiredTerms: [
+        'Firebase Authentication',
+        'AES-256-GCM',
+        'Neon PostgreSQL',
+        'crm_instagram_connections',
+        'crm_instagram_oauth_states',
+        'instagram_business_basic',
+        '10-minute',
+        '+91 9834626078',
+      ],
+    },
+    {
+      path: '/terms',
+      alias: '/terms-of-service',
+      type: 'terms',
+      canonical: 'https://www.withbrokers.in/terms',
+      requiredTerms: [
+        'Terms of Service',
+        'Roommate Connect',
+        'Meta Unified Login',
+        'WithBroker Pune',
+      ],
+    },
+    {
+      path: '/data-deletion',
+      alias: '/user-data-deletion',
+      type: 'data-deletion',
+      canonical: 'https://www.withbrokers.in/data-deletion',
+      requiredTerms: [
+        'Disconnect Instagram',
+        'DELETE /me/permissions',
+        'Business Integrations',
+        'crm_instagram_connections',
+        '+91 9834626078',
+      ],
+    },
+  ] as const;
+
+  const vercelCfg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'vercel.json'), 'utf8')) as {
+    rewrites?: Array<{ source?: string; destination?: string }>;
+  };
+  const sitemapXml = buildSitemapXml({ today: '2026-12-18', properties: [], roommates: [] });
+
+  for (const item of cases) {
+    const resolved = resolveSeoLandingRoute(item.path);
+    assert.equal(resolved?.type, item.type);
+    assert.equal(resolved?.canonicalPath, item.path);
+
+    const aliasResolved = resolveSeoLandingRoute(item.alias);
+    assert.equal(aliasResolved?.type, item.type);
+    assert.equal(aliasResolved?.canonicalPath, item.path);
+
+    const parsed = parseAppRoute(item.path, '', '');
+    assert.equal(parsed.view, 'public');
+    assert.equal(parsed.isUnknownRoute, false);
+    assert.equal(parsed.seoPage?.type, item.type);
+
+    const clientMeta = buildClientPageMetadata(null, 'public', 'https://www.withbrokers.in', null, resolved);
+    assert.equal(clientMeta.canonicalUrl, item.canonical);
+    assert.ok(clientMeta.title.includes('WithBroker'));
+
+    const ssrHtml = injectSeoLandingIntoHtml(MOCK_HTML, item.path, 'https://preview.vercel.app');
+    assert.ok(ssrHtml, `SSR HTML must be generated for ${item.path}`);
+    assert.ok(ssrHtml.includes(`<link rel="canonical" href="${item.canonical}" />`));
+    assert.ok(ssrHtml.includes('<meta name="robots" content="index, follow, max-image-preview:large" />'));
+    assert.ok(!ssrHtml.includes('admin@withbrokers.in'), `Must not expose fallback placeholder email on ${item.path}`);
+    for (const term of item.requiredTerms) {
+      assert.ok(ssrHtml.includes(term), `${item.path} SSR HTML must include "${term}"`);
+    }
+
+    assert.ok(
+      sitemapXml.includes(`<loc>${item.canonical}</loc>`),
+      `sitemap.xml must include ${item.canonical}`
+    );
+    assert.ok(
+      vercelCfg.rewrites?.some(
+        (r) => r.source === item.path && r.destination === `/api/seo-page?path=${item.path}`
+      ),
+      `vercel.json must rewrite ${item.path} to /api/seo-page?path=${item.path}`
+    );
+  }
+});
+
+

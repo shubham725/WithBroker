@@ -13,8 +13,9 @@ import {
   type FetchLike,
 } from './instagramOAuth.ts';
 import {
+  InstagramStorageConfigError,
   parseCookies,
-  resolveInstagramStorageAdapter,
+  resolveVerifiedInstagramStorageAdapter,
   type InstagramStorageAdapter,
 } from './instagramStorage.ts';
 
@@ -195,7 +196,6 @@ export async function handleInstagramRequest(
   deps: InstagramHandlerDeps = {}
 ): Promise<void> {
   const verifyAdmin = deps.verifyAdmin ?? verifySoleAdminFirebaseToken;
-  const storage = deps.storage ?? resolveInstagramStorageAdapter();
   const env = deps.env ?? process.env;
   const method = String(req?.method || 'GET').toUpperCase();
 
@@ -228,6 +228,7 @@ export async function handleInstagramRequest(
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
 
     try {
+      const storage = deps.storage ?? (await resolveVerifiedInstagramStorageAdapter(env));
       const connection = await completeInstagramOAuthCallback({
         code,
         state,
@@ -251,10 +252,13 @@ export async function handleInstagramRequest(
     } catch (err) {
       const safeError = sanitizeMetaError(err, [config.appSecret, code]);
       const statusCode =
-        err instanceof InstagramOAuthError
+        err instanceof InstagramOAuthError || err instanceof InstagramStorageConfigError
           ? Math.min(500, Math.max(400, err.httpStatus))
           : 500;
-      const errCode = err instanceof InstagramOAuthError ? err.code : 'OAUTH_CALLBACK_FAILED';
+      const errCode =
+        err instanceof InstagramOAuthError || err instanceof InstagramStorageConfigError
+          ? err.code
+          : 'OAUTH_CALLBACK_FAILED';
       console.error('[Instagram OAuth callback] Failed:', errCode, safeError);
       res.status(statusCode).send(
         renderCallbackHtml({
@@ -283,6 +287,7 @@ export async function handleInstagramRequest(
 
     const verifyLive = readQueryParam(req, 'verify') === 'true';
     try {
+      const storage = deps.storage ?? (await resolveVerifiedInstagramStorageAdapter(env));
       const connection = verifyLive
         ? await verifyStoredInstagramConnection({
             storage,
@@ -302,6 +307,17 @@ export async function handleInstagramRequest(
       return;
     } catch (err) {
       const safeError = sanitizeMetaError(err, [config.appSecret]);
+      if (err instanceof InstagramStorageConfigError) {
+        res.status(200).json(
+          buildPublicInstagramStatus({
+            connection: null,
+            config: { ...config, oauthConfigured: false },
+            storageMode: 'unconfigured',
+            storageError: safeError,
+          })
+        );
+        return;
+      }
       console.error('[Instagram OAuth status] Error:', safeError);
       res.status(500).json({ error: safeError });
       return;
@@ -327,11 +343,13 @@ export async function handleInstagramRequest(
     }
 
     try {
+      const storage = deps.storage ?? (await resolveVerifiedInstagramStorageAdapter(env));
       const challenge = await createOAuthSessionChallenge({
         adminEmail: authCheck.email,
         adminUid: authCheck.uid,
         redirectUri: config.redirectUri,
         storage,
+        env,
       });
 
       const authorizeUrl = buildMetaUnifiedAuthorizeUrl({
@@ -352,6 +370,13 @@ export async function handleInstagramRequest(
       return;
     } catch (err) {
       const safeError = sanitizeMetaError(err, [config.appSecret]);
+      if (err instanceof InstagramStorageConfigError) {
+        res.status(500).json({
+          code: err.code,
+          error: safeError,
+        });
+        return;
+      }
       console.error('[Instagram OAuth connect] Failed to initialize OAuth challenge:', safeError);
       res.status(500).json({ error: safeError });
       return;
@@ -366,6 +391,7 @@ export async function handleInstagramRequest(
     }
 
     try {
+      const storage = deps.storage ?? (await resolveVerifiedInstagramStorageAdapter(env));
       const { revokedAtMeta } = await disconnectStoredInstagramConnection({
         storage,
         config,
@@ -385,6 +411,13 @@ export async function handleInstagramRequest(
       return;
     } catch (err) {
       const safeError = sanitizeMetaError(err, [config.appSecret]);
+      if (err instanceof InstagramStorageConfigError) {
+        res.status(500).json({
+          code: err.code,
+          error: safeError,
+        });
+        return;
+      }
       console.error('[Instagram OAuth disconnect] Failed:', safeError);
       res.status(500).json({ error: safeError });
       return;

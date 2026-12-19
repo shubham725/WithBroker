@@ -308,9 +308,10 @@ export async function createOAuthSessionChallenge(options: {
   adminUid: string;
   redirectUri: string;
   storage?: InstagramStorageAdapter;
+  env?: Record<string, string | undefined>;
   nowMs?: number;
 }): Promise<{ state: string; nonce: string; expiresAt: number }> {
-  const storage = options.storage ?? resolveInstagramStorageAdapter();
+  const storage = options.storage ?? resolveInstagramStorageAdapter(options.env);
   const state = crypto.randomBytes(32).toString('hex');
   const nonce = crypto.randomBytes(32).toString('hex');
   const nowMs = options.nowMs ?? Date.now();
@@ -335,6 +336,7 @@ export async function validateAndConsumeOAuthChallenge(options: {
   state: string;
   nonce: string;
   storage?: InstagramStorageAdapter;
+  env?: Record<string, string | undefined>;
   nowMs?: number;
 }): Promise<StoredInstagramOAuthState> {
   const state = (options.state || '').trim();
@@ -347,7 +349,7 @@ export async function validateAndConsumeOAuthChallenge(options: {
     );
   }
 
-  const storage = options.storage ?? resolveInstagramStorageAdapter();
+  const storage = options.storage ?? resolveInstagramStorageAdapter(options.env);
   const nowMs = options.nowMs ?? Date.now();
   const consumed = await storage.consumeOAuthState(sha256Hex(state), nowMs);
   if (!consumed) {
@@ -832,11 +834,12 @@ export async function completeInstagramOAuthCallback(options: {
     );
   }
 
-  const storage = options.storage ?? resolveInstagramStorageAdapter();
+  const storage = options.storage ?? resolveInstagramStorageAdapter(options.env);
   const challenge = await validateAndConsumeOAuthChallenge({
     state: options.state || '',
     nonce: options.nonce || '',
     storage,
+    env: options.env,
   });
 
   const cfg = options.config ?? getMetaInstagramConfig({ env: options.env });
@@ -910,7 +913,7 @@ export async function verifyStoredInstagramConnection(options?: {
   fetchImpl?: FetchLike;
   env?: Record<string, string | undefined>;
 }): Promise<StoredInstagramConnection | null> {
-  const storage = options?.storage ?? resolveInstagramStorageAdapter();
+  const storage = options?.storage ?? resolveInstagramStorageAdapter(options?.env);
   const cfg = options?.config ?? getMetaInstagramConfig({ env: options?.env });
   const existing = await storage.getConnection();
   if (!existing) return null;
@@ -991,7 +994,7 @@ export async function disconnectStoredInstagramConnection(options?: {
   fetchImpl?: FetchLike;
   env?: Record<string, string | undefined>;
 }): Promise<{ revokedAtMeta: boolean }> {
-  const storage = options?.storage ?? resolveInstagramStorageAdapter();
+  const storage = options?.storage ?? resolveInstagramStorageAdapter(options?.env);
   const cfg = options?.config ?? getMetaInstagramConfig({ env: options?.env });
   const fetchImpl = options?.fetchImpl ?? fetch;
   const existing = await storage.getConnection();
@@ -1029,9 +1032,11 @@ export function buildPublicInstagramStatus(options: {
   connection: StoredInstagramConnection | null;
   config: MetaInstagramRuntimeConfig;
   storageMode: InstagramStorageBackendMode;
+  storageError?: string | null;
 }): InstagramPublicStatusResponse {
-  const { connection, config, storageMode } = options;
-  const persistentStorageConfigured = storageMode !== 'memory';
+  const { connection, config, storageMode, storageError } = options;
+  const persistentStorageConfigured = storageMode !== 'memory' && storageMode !== 'unconfigured';
+  const effectiveOauthConfigured = config.oauthConfigured && storageMode !== 'unconfigured';
 
   if (connection) {
     const isExpiredByTime =
@@ -1067,7 +1072,7 @@ export function buildPublicInstagramStatus(options: {
       facebookPageName: connection.facebookPageName,
       grantedPermissions: connection.grantedPermissions,
       declinedPermissions: connection.declinedPermissions,
-      oauthConfigured: config.oauthConfigured,
+      oauthConfigured: effectiveOauthConfigured,
       hasAppSecret: config.hasAppSecret,
       hasEncryptionKey: config.hasEncryptionKey,
       persistentStorageConfigured,
@@ -1087,14 +1092,19 @@ export function buildPublicInstagramStatus(options: {
   const missingParts: string[] = [];
   if (!config.hasAppSecret) missingParts.push('META_APP_SECRET');
   if (!config.encryptionReady) missingParts.push('INSTAGRAM_TOKEN_ENCRYPTION_KEY');
+  if (storageMode === 'unconfigured') {
+    missingParts.push('Persistent Storage (FIREBASE_SERVICE_ACCOUNT_JSON or PostgreSQL)');
+  }
 
-  const statusLabel: InstagramPublicStatusResponse['statusLabel'] = config.oauthConfigured
+  const statusLabel: InstagramPublicStatusResponse['statusLabel'] = effectiveOauthConfigured
     ? 'Disconnected'
     : 'Not configured';
 
-  const reason = config.oauthConfigured
+  const reason = effectiveOauthConfigured
     ? 'Meta Unified Login is configured. Click Connect Instagram to link your Instagram Business account.'
-    : `Missing server environment configuration (${missingParts.join(', ')}). Configure secrets to enable Meta Unified Login.`;
+    : storageError
+      ? storageError
+      : `Missing server environment configuration (${missingParts.join(', ')}). Configure secrets to enable Meta Unified Login.`;
 
   return {
     connected: false,
@@ -1109,7 +1119,7 @@ export function buildPublicInstagramStatus(options: {
     facebookPageName: null,
     grantedPermissions: [],
     declinedPermissions: [],
-    oauthConfigured: config.oauthConfigured,
+    oauthConfigured: effectiveOauthConfigured,
     hasAppSecret: config.hasAppSecret,
     hasEncryptionKey: config.hasEncryptionKey,
     persistentStorageConfigured,
@@ -1121,7 +1131,7 @@ export function buildPublicInstagramStatus(options: {
     expiresAt: null,
     lastVerifiedAt: null,
     reason,
-    error: null,
+    error: storageError || null,
     autoPublishingEnabled: false,
   };
 }

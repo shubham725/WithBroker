@@ -10,8 +10,11 @@ import {
 import {
   ABOUT_PAGE_META,
   CONTACT_PAGE_META,
+  DATA_DELETION_PAGE_META,
   FAQ_PAGE_META,
   OFFICIAL_FAQ_ITEMS,
+  PRIVACY_POLICY_PAGE_META,
+  TERMS_PAGE_META,
   type SeoLandingMatch,
   buildLocationSeoCopy,
   extractPropertyCodeFromSlug,
@@ -602,6 +605,55 @@ export function buildClientPageMetadata(
               { name: 'FAQ', url: canonicalUrl },
             ]),
             buildFaqPageSchema(OFFICIAL_FAQ_ITEMS),
+          ],
+        },
+      };
+    }
+
+    if (
+      seoPage.type === 'privacy-policy' ||
+      seoPage.type === 'terms' ||
+      seoPage.type === 'data-deletion'
+    ) {
+      const legalMeta =
+        seoPage.type === 'privacy-policy'
+          ? PRIVACY_POLICY_PAGE_META
+          : seoPage.type === 'terms'
+            ? TERMS_PAGE_META
+            : DATA_DELETION_PAGE_META;
+      const crumbLabel =
+        seoPage.type === 'privacy-policy'
+          ? 'Privacy Policy'
+          : seoPage.type === 'terms'
+            ? 'Terms of Service'
+            : 'Data Deletion Instructions';
+      return {
+        title: legalMeta.title,
+        description: legalMeta.description,
+        ogTitle: legalMeta.title,
+        ogDescription: legalMeta.description,
+        ogImage: defaultImage,
+        ogImageAlt: legalMeta.h1,
+        ogUrl: canonicalUrl,
+        ogType: 'website',
+        canonicalUrl,
+        jsonLd: {
+          '@context': 'https://schema.org',
+          '@graph': [
+            ...coreEntityGraph,
+            {
+              '@type': 'WebPage',
+              name: legalMeta.h1,
+              description: legalMeta.description,
+              url: canonicalUrl,
+              inLanguage: 'en-IN',
+              isPartOf: { '@id': `${cleanOrigin}/#website` },
+              publisher: { '@id': `${cleanOrigin}/#organization` },
+            },
+            buildBreadcrumbList([
+              { name: 'Home', url: `${cleanOrigin}/` },
+              { name: crumbLabel, url: canonicalUrl },
+            ]),
           ],
         },
       };

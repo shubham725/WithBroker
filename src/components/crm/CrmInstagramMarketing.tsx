@@ -747,7 +747,9 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
                 title={
                   connection.oauthConfigured
                     ? 'Connect Instagram Business Account using Meta Unified Login'
-                    : 'Configure server Meta OAuth environment variables first'
+                    : connection.storageMode === 'unconfigured'
+                      ? 'Configure persistent server storage (Firebase Admin or PostgreSQL) first'
+                      : 'Configure server Meta OAuth environment variables first'
                 }
                 className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#6B1CD4] bg-[#F4EEFE] px-3.5 text-xs font-semibold text-[#6B1CD4] transition-colors hover:bg-[#EAE0FD] disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0"
               >
@@ -808,8 +810,21 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
                 <ShieldCheck className="h-4 w-4 text-[#6B1CD4]" aria-hidden="true" />
                 <span>Meta Unified Login Configuration</span>
               </p>
-              <span className="text-[11px] font-medium text-[#645E78]">
-                Token Storage: {connection.storageMode || 'server'} (AES-256-GCM encrypted)
+              <span
+                className={`text-[11px] font-medium ${
+                  connection.storageMode === 'unconfigured'
+                    ? 'text-red-700'
+                    : !connection.persistentStorageConfigured
+                      ? 'text-amber-700'
+                      : 'text-[#645E78]'
+                }`}
+              >
+                Token Storage:{' '}
+                {connection.storageMode === 'unconfigured'
+                  ? 'Not configured (persistent DB required)'
+                  : connection.storageMode === 'memory'
+                    ? 'Preview in-memory only (AES-256-GCM)'
+                    : `${connection.storageMode || 'server'} (AES-256-GCM encrypted)`}
               </span>
             </div>
 
@@ -825,7 +840,9 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
               <div>
                 <span className="font-semibold text-[#18122B]">App Secret &amp; Encryption:</span>{' '}
                 <span>
-                  {connection.oauthConfigured ? 'Configured on server' : 'Missing server secret env'}
+                  {connection.hasAppSecret && connection.hasEncryptionKey
+                    ? 'Configured on server'
+                    : 'Missing server secret env'}
                 </span>
               </div>
             </div>
@@ -834,6 +851,14 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
               <span className="font-semibold text-[#18122B]">OAuth Callback URL:</span>{' '}
               {connection.redirectUri || 'https://www.withbrokers.in/api/instagram/callback'}
             </p>
+
+            {typeof window !== 'undefined' &&
+              connection.redirectUri &&
+              !connection.redirectUri.startsWith(window.location.origin) && (
+                <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+                  The active OAuth Callback URL ({connection.redirectUri}) points to a different origin than this preview ({window.location.origin}). For preview testing, register {window.location.origin}/api/instagram/callback in Meta Login Valid OAuth Redirect URIs or set META_INSTAGRAM_REDIRECT_URI per environment.
+                </p>
+              )}
 
             {connection.grantedPermissions && connection.grantedPermissions.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 pt-1">

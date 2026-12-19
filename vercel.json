@@ -195,6 +195,18 @@
       "destination": "/api/seo-page?path=/faq"
     },
     {
+      "source": "/privacy-policy",
+      "destination": "/api/seo-page?path=/privacy-policy"
+    },
+    {
+      "source": "/terms",
+      "destination": "/api/seo-page?path=/terms"
+    },
+    {
+      "source": "/data-deletion",
+      "destination": "/api/seo-page?path=/data-deletion"
+    },
+    {
       "source": "/guides",
       "destination": "/api/seo-page?path=/guides"
     },

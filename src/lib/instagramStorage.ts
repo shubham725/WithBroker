@@ -4,7 +4,7 @@ import { cert, getApps, initializeApp } from 'firebase-admin/app';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 import { Pool } from 'pg';
 
-export type InstagramStorageBackendMode = 'firestore' | 'postgres' | 'memory';
+export type InstagramStorageBackendMode = 'firestore' | 'postgres' | 'memory' | 'unconfigured';
 
 export interface StoredInstagramOAuthState {
   stateHash: string;
@@ -50,6 +50,16 @@ export interface InstagramStorageAdapter {
   deleteConnection(): Promise<void>;
 }
 
+export class InstagramStorageConfigError extends Error {
+  readonly code = 'STORAGE_NOT_CONFIGURED';
+  readonly httpStatus = 500;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'InstagramStorageConfigError';
+  }
+}
+
 const FIRESTORE_STATES_COLLECTION = 'crm_instagram_oauth_states';
 const FIRESTORE_CONNECTIONS_COLLECTION = 'crm_private_integrations';
 const FIRESTORE_CONNECTION_DOC_ID = 'instagram';
@@ -65,6 +75,12 @@ declare global {
   var _wbInstagramMemoryStore: MemoryInstagramStore | undefined;
   var _wbInstagramPgPool: Pool | undefined;
   var _wbInstagramPgSchemaReady: Promise<void> | undefined;
+}
+
+export function isProductionEnvironment(
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  return env.VERCEL === '1' || env.NODE_ENV === 'production';
 }
 
 function getMemoryStore(): MemoryInstagramStore {
@@ -86,7 +102,6 @@ export function createMemoryInstagramStorage(initial?: Partial<MemoryInstagramSt
   return {
     mode: 'memory',
     async saveOAuthState(state) {
-      // Prune expired or consumed entries when approaching bound
       if (store.states.size >= MAX_MEMORY_STATES) {
         const now = Date.now();
         for (const [key, item] of store.states.entries()) {
@@ -150,10 +165,12 @@ function loadFirebaseAppletConfig(): FirebaseAppletConfig | null {
   return null;
 }
 
-function parseServiceAccountFromEnv(): Record<string, unknown> | null {
+function parseServiceAccountFromEnv(
+  env: Record<string, string | undefined> = process.env
+): Record<string, unknown> | null {
   const raw =
-    process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim() ||
-    process.env.RENTAL_FIREBASE_CREDENTIALS?.trim() ||
+    env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim() ||
+    env.RENTAL_FIREBASE_CREDENTIALS?.trim() ||
     '';
   if (!raw) return null;
   try {
@@ -171,8 +188,10 @@ function parseServiceAccountFromEnv(): Record<string, unknown> | null {
   }
 }
 
-function getConfiguredFirestoreAdmin(): Firestore | null {
-  const serviceAccount = parseServiceAccountFromEnv();
+function getConfiguredFirestoreAdmin(
+  env: Record<string, string | undefined> = process.env
+): Firestore | null {
+  const serviceAccount = parseServiceAccountFromEnv(env);
   const appletConfig = loadFirebaseAppletConfig();
   if (!serviceAccount || !appletConfig?.projectId) return null;
   if (serviceAccount.project_id !== appletConfig.projectId) return null;
@@ -236,30 +255,30 @@ function createFirestoreInstagramStorage(db: Firestore): InstagramStorageAdapter
   };
 }
 
-function hasPostgresEnv(): boolean {
-  if (process.env.DATABASE_URL?.trim()) return true;
+function hasPostgresEnv(env: Record<string, string | undefined> = process.env): boolean {
+  if (env.DATABASE_URL?.trim()) return true;
   return Boolean(
-    process.env.SQL_HOST?.trim() &&
-      process.env.SQL_USER?.trim() &&
-      process.env.SQL_PASSWORD?.trim() &&
-      process.env.SQL_DB_NAME?.trim()
+    env.SQL_HOST?.trim() &&
+      env.SQL_USER?.trim() &&
+      env.SQL_PASSWORD?.trim() &&
+      env.SQL_DB_NAME?.trim()
   );
 }
 
-function getPostgresPool(): Pool {
+function getPostgresPool(env: Record<string, string | undefined> = process.env): Pool {
   if (!globalThis._wbInstagramPgPool) {
-    globalThis._wbInstagramPgPool = process.env.DATABASE_URL?.trim()
+    globalThis._wbInstagramPgPool = env.DATABASE_URL?.trim()
       ? new Pool({
-          connectionString: process.env.DATABASE_URL.trim(),
+          connectionString: env.DATABASE_URL.trim(),
           max: 5,
           connectionTimeoutMillis: 15000,
           idleTimeoutMillis: 30000,
         })
       : new Pool({
-          host: process.env.SQL_HOST,
-          user: process.env.SQL_USER,
-          password: process.env.SQL_PASSWORD,
-          database: process.env.SQL_DB_NAME,
+          host: env.SQL_HOST,
+          user: env.SQL_USER,
+          password: env.SQL_PASSWORD,
+          database: env.SQL_DB_NAME,
           max: 5,
           connectionTimeoutMillis: 15000,
           idleTimeoutMillis: 30000,
@@ -271,25 +290,39 @@ function getPostgresPool(): Pool {
 async function ensurePostgresInstagramTables(pool: Pool): Promise<void> {
   if (!globalThis._wbInstagramPgSchemaReady) {
     globalThis._wbInstagramPgSchemaReady = (async () => {
-      await pool.query(`
-        CREATE TABLE IF NOT EXISTS crm_instagram_oauth_states (
-          state_hash TEXT PRIMARY KEY,
-          nonce_hash TEXT NOT NULL,
-          admin_email TEXT NOT NULL,
-          admin_uid TEXT NOT NULL,
-          redirect_uri TEXT NOT NULL,
-          created_at BIGINT NOT NULL,
-          expires_at BIGINT NOT NULL,
-          consumed_at BIGINT NULL
+      try {
+        const regCheck = await pool.query<{ s: string | null; c: string | null }>(
+          `SELECT to_regclass('public.crm_instagram_oauth_states') AS s, to_regclass('public.crm_instagram_connections') AS c`
         );
-      `);
-      await pool.query(`
-        CREATE TABLE IF NOT EXISTS crm_instagram_connections (
-          id TEXT PRIMARY KEY,
-          payload JSONB NOT NULL,
-          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        if (regCheck.rows[0]?.s && regCheck.rows[0]?.c) {
+          return;
+        }
+        await pool.query(`
+          CREATE TABLE IF NOT EXISTS crm_instagram_oauth_states (
+            state_hash TEXT PRIMARY KEY,
+            nonce_hash TEXT NOT NULL,
+            admin_email TEXT NOT NULL,
+            admin_uid TEXT NOT NULL,
+            redirect_uri TEXT NOT NULL,
+            created_at BIGINT NOT NULL,
+            expires_at BIGINT NOT NULL,
+            consumed_at BIGINT NULL
+          );
+        `);
+        await pool.query(`
+          CREATE TABLE IF NOT EXISTS crm_instagram_connections (
+            id TEXT PRIMARY KEY,
+            payload JSONB NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          );
+        `);
+      } catch (err) {
+        globalThis._wbInstagramPgSchemaReady = undefined;
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new InstagramStorageConfigError(
+          `PostgreSQL Instagram storage tables are missing and could not be auto-created (${msg}). Apply migrations/002_instagram_unified_login.sql or configure FIREBASE_SERVICE_ACCOUNT_JSON.`
         );
-      `);
+      }
     })();
   }
   return globalThis._wbInstagramPgSchemaReady;
@@ -395,15 +428,54 @@ function createPostgresInstagramStorage(pool: Pool): InstagramStorageAdapter {
  * Resolves the server-side storage adapter using existing WithBroker backends:
  * 1. Existing Firebase Firestore project via Admin SDK (when service account JSON env is present)
  * 2. Existing PostgreSQL database (when SQL_* or DATABASE_URL env is present)
- * 3. Process-memory fallback for local dev/testing (never persisted unencrypted to disk)
+ * 3. Strictly NO in-memory fallback in production (VERCEL=1 or NODE_ENV=production).
  */
-export function resolveInstagramStorageAdapter(): InstagramStorageAdapter {
-  const firestoreDb = getConfiguredFirestoreAdmin();
+export function resolveInstagramStorageAdapter(
+  env: Record<string, string | undefined> = process.env
+): InstagramStorageAdapter {
+  const firestoreDb = getConfiguredFirestoreAdmin(env);
   if (firestoreDb) {
     return createFirestoreInstagramStorage(firestoreDb);
   }
-  if (hasPostgresEnv()) {
-    return createPostgresInstagramStorage(getPostgresPool());
+  if (hasPostgresEnv(env)) {
+    return createPostgresInstagramStorage(getPostgresPool(env));
+  }
+  if (isProductionEnvironment(env)) {
+    throw new InstagramStorageConfigError(
+      'Persistent encrypted token storage is not configured (FIREBASE_SERVICE_ACCOUNT_JSON or PostgreSQL DATABASE_URL required). In-memory storage fallback is disabled in production.'
+    );
+  }
+  return createMemoryInstagramStorage(getMemoryStore());
+}
+
+/**
+ * Async variant that also verifies PostgreSQL table availability in non-production preview
+ * so a least-privilege dev DB without CREATE TABLE grants safely falls back to memory ONLY
+ * in non-production, while failing closed in production.
+ */
+export async function resolveVerifiedInstagramStorageAdapter(
+  env: Record<string, string | undefined> = process.env
+): Promise<InstagramStorageAdapter> {
+  const firestoreDb = getConfiguredFirestoreAdmin(env);
+  if (firestoreDb) {
+    return createFirestoreInstagramStorage(firestoreDb);
+  }
+  if (hasPostgresEnv(env)) {
+    const pool = getPostgresPool(env);
+    try {
+      await ensurePostgresInstagramTables(pool);
+      return createPostgresInstagramStorage(pool);
+    } catch (err) {
+      if (isProductionEnvironment(env)) {
+        throw err;
+      }
+      return createMemoryInstagramStorage(getMemoryStore());
+    }
+  }
+  if (isProductionEnvironment(env)) {
+    throw new InstagramStorageConfigError(
+      'Persistent encrypted token storage is not configured (FIREBASE_SERVICE_ACCOUNT_JSON or PostgreSQL DATABASE_URL required). In-memory storage fallback is disabled in production.'
+    );
   }
   return createMemoryInstagramStorage(getMemoryStore());
 }

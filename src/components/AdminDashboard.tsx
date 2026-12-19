@@ -205,7 +205,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // CRM Dataset & Workspace Shell State
   const [crmData, setCrmData] = useState<CrmFullDataset>(EMPTY_CRM_DATASET);
-  const [activeSection, setActiveSection] = useState<CrmNavSection>('dashboard');
+  const [activeSection, setActiveSection] = useState<CrmNavSection>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('ig_oauth')) {
+        return 'instagram-marketing';
+      }
+    }
+    return 'dashboard';
+  });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [dateRange, setDateRange] = useState<CrmDateRange>({ preset: '30d' });

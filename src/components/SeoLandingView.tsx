@@ -10,15 +10,18 @@ import {
   ChevronRight,
   Clock,
   ExternalLink,
+  FileText,
   Globe,
   HelpCircle,
   Home,
   Instagram,
+  Lock,
   MapPin,
   MessageSquareText,
   PhoneCall,
   PlusCircle,
   ShieldCheck,
+  Trash2,
   Users,
 } from 'lucide-react';
 import {
@@ -32,13 +35,16 @@ import {
   ABOUT_PAGE_META,
   CONTACT_PAGE_META,
   CORE_PUNE_TARGET_AREA_SLUGS,
+  DATA_DELETION_PAGE_META,
   FAQ_PAGE_META,
   OFFICIAL_FAQ_ITEMS,
+  PRIVACY_POLICY_PAGE_META,
   PUNE_SEO_AREAS,
   PUNE_SEO_AREA_MAP,
   SEO_CATEGORY_MAP,
   SEO_CATEGORY_PAGES,
   SEO_GUIDES,
+  TERMS_PAGE_META,
   type SeoFaqItem,
   type SeoLandingMatch,
   buildLocationSeoCopy,
@@ -626,6 +632,233 @@ export const SeoLandingView: React.FC<SeoLandingViewProps> = ({
                 className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[#6B1CD4]/25 bg-white px-4 py-2 text-xs font-semibold text-[#140A29] hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
               >
                 <span>Pune Rental Guides</span>
+              </a>
+            </div>
+          </section>
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // 0D. LEGAL & META COMPLIANCE PAGES (/privacy-policy, /terms, /data-deletion)
+  // =========================================================================
+  if (
+    match.type === 'privacy-policy' ||
+    match.type === 'terms' ||
+    match.type === 'data-deletion'
+  ) {
+    const isPrivacy = match.type === 'privacy-policy';
+    const isTerms = match.type === 'terms';
+    const legalMeta = isPrivacy
+      ? PRIVACY_POLICY_PAGE_META
+      : isTerms
+        ? TERMS_PAGE_META
+        : DATA_DELETION_PAGE_META;
+    const breadcrumbLabel = isPrivacy
+      ? 'Privacy Policy'
+      : isTerms
+        ? 'Terms of Service'
+        : 'Data Deletion Instructions';
+    const eyebrowLabel = isPrivacy
+      ? 'Privacy & Security Disclosures · WithBroker Pune'
+      : isTerms
+        ? 'Platform Usage Terms · WithBroker Pune'
+        : 'Meta & Account Data Removal · WithBroker Pune';
+    const EyebrowIcon = isPrivacy ? ShieldCheck : isTerms ? FileText : Trash2;
+    const whatsappHref = buildGeneralWhatsAppUrl(
+      isPrivacy
+        ? 'Hi WithBroker Pune, I have a privacy question about my listing or data.'
+        : isTerms
+          ? 'Hi WithBroker Pune, I have a question regarding the Terms of Service.'
+          : 'Hi WithBroker Pune, I would like to submit a Data Deletion Request.'
+    );
+    const legalNavItems = [
+      { path: '/privacy-policy', label: 'Privacy Policy' },
+      { path: '/terms', label: 'Terms of Service' },
+      { path: '/data-deletion', label: 'Data Deletion' },
+    ];
+
+    return (
+      <div className="bg-[#F9F7FD] pb-16">
+        <div className="border-b border-[#6B1CD4]/10 bg-gradient-to-br from-[#F7F3FF] via-[#F2ECFE] to-[#EAE0FC]">
+          <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6 sm:py-12">
+            <nav
+              aria-label="Breadcrumb"
+              className="mb-4 flex flex-wrap items-center gap-1.5 text-xs text-[#544E66]"
+            >
+              <a href="/" onClick={(e) => handleLinkClick(e, '/')} className="hover:text-[#6B1CD4]">
+                Home
+              </a>
+              <ChevronRight className="h-3.5 w-3.5 text-[#9B8FB8]" aria-hidden="true" />
+              <span className="font-semibold text-[#140A29]">{breadcrumbLabel}</span>
+            </nav>
+
+            <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#6B1CD4]">
+              <EyebrowIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{eyebrowLabel}</span>
+            </p>
+            <h1 className="mt-2 font-display text-2xl font-bold tracking-[-0.02em] text-[#140A29] sm:text-4xl">
+              {legalMeta.h1}
+            </h1>
+            <p className="mt-3 max-w-3xl text-sm leading-relaxed text-[#4E4A5E] sm:text-base">
+              {legalMeta.intro}
+            </p>
+            <p className="mt-3 text-xs font-medium text-[#544E66]">
+              {legalMeta.effectiveLabel} · Applies to {WEBSITE_URL}
+            </p>
+
+            <div className="mt-6 flex flex-wrap items-center gap-2.5">
+              {legalNavItems.map((item) => {
+                const isActive = item.path === match.canonicalPath;
+                return (
+                  <a
+                    key={item.path}
+                    href={item.path}
+                    onClick={(e) => handleLinkClick(e, item.path)}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={
+                      isActive
+                        ? 'inline-flex min-h-[40px] items-center rounded-xl bg-gradient-to-r from-[#7C2AE8] to-[#5F18C8] px-4 py-2 text-xs font-semibold text-white'
+                        : 'inline-flex min-h-[40px] items-center rounded-xl border border-[#6B1CD4]/25 bg-white px-4 py-2 text-xs font-semibold text-[#140A29] transition-colors hover:border-[#6B1CD4] hover:text-[#6B1CD4]'
+                    }
+                  >
+                    {item.label}
+                  </a>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div className="mx-auto max-w-4xl space-y-6 px-4 pt-8 sm:space-y-8 sm:px-6 sm:pt-10">
+          {!isPrivacy && !isTerms && (
+            <section
+              aria-label="Quick data deletion summary"
+              className="grid grid-cols-1 gap-3 sm:grid-cols-3"
+            >
+              <div className="rounded-2xl border border-[#6B1CD4]/14 bg-white p-4">
+                <div className="flex items-center gap-2 text-xs font-bold text-[#6B1CD4]">
+                  <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Step 1 · Admin CRM</span>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#4E4A5E]">
+                  Click <strong>Disconnect Instagram</strong> inside Admin Dashboard to delete stored
+                  encrypted tokens immediately.
+                </p>
+              </div>
+              <div className="rounded-2xl border border-[#6B1CD4]/14 bg-white p-4">
+                <div className="flex items-center gap-2 text-xs font-bold text-[#6B1CD4]">
+                  <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Step 2 · Meta Settings</span>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#4E4A5E]">
+                  Remove <strong>WithBroker CRM</strong> inside Facebook Settings → Business
+                  Integrations to revoke Meta permissions.
+                </p>
+              </div>
+              <div className="rounded-2xl border border-[#6B1CD4]/14 bg-white p-4">
+                <div className="flex items-center gap-2 text-xs font-bold text-[#6B1CD4]">
+                  <PhoneCall className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Step 3 · Full Removal</span>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#4E4A5E]">
+                  Message WhatsApp <strong>{WHATSAPP_NUMBER_DISPLAY}</strong> with your listing code
+                  or identifier to remove stored data.
+                </p>
+              </div>
+            </section>
+          )}
+
+          <nav
+            aria-label="Page contents"
+            className="rounded-2xl border border-[#6B1CD4]/12 bg-white p-5 sm:p-6"
+          >
+            <h2 className="font-display text-sm font-bold text-[#140A29]">On This Page</h2>
+            <ul className="mt-3 grid grid-cols-1 gap-2 text-xs sm:grid-cols-2 sm:text-[13px]">
+              {legalMeta.sections.map((section) => (
+                <li key={section.id}>
+                  <a
+                    href={`#${section.id}`}
+                    className="inline-flex items-start gap-1.5 text-[#544E66] transition-colors hover:text-[#6B1CD4] hover:underline"
+                  >
+                    <ChevronRight
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#9B8FB8]"
+                      aria-hidden="true"
+                    />
+                    <span>{section.heading}</span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </nav>
+
+          <article className="space-y-8 rounded-2xl border border-[#6B1CD4]/12 bg-white p-5 sm:p-9">
+            {legalMeta.sections.map((section) => (
+              <section key={section.id} id={section.id} className="scroll-mt-24">
+                <h2 className="font-display text-lg font-bold text-[#140A29] sm:text-xl">
+                  {section.heading}
+                </h2>
+                <div className="mt-2.5 space-y-3 text-sm leading-relaxed text-[#4E4A5E] sm:text-[15px]">
+                  {section.paragraphs.map((p) => (
+                    <p key={p}>{p}</p>
+                  ))}
+                </div>
+                {section.bullets && section.bullets.length > 0 && (
+                  <ul className="mt-3.5 space-y-2.5 text-sm leading-relaxed text-[#140A29]">
+                    {section.bullets.map((b) => (
+                      <li key={b} className="flex items-start gap-2.5">
+                        <CheckCircle2
+                          className="mt-0.5 h-4 w-4 shrink-0 text-[#6B1CD4]"
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 break-words">{b}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            ))}
+          </article>
+
+          <section
+            aria-label="Privacy and data support contact"
+            className="rounded-2xl border border-[#6B1CD4]/14 bg-white p-5 sm:p-8"
+          >
+            <h2 className="font-display text-lg font-bold text-[#140A29]">
+              Need Help With Privacy or Data Removal?
+            </h2>
+            <p className="mt-1.5 text-sm leading-relaxed text-[#544E66]">
+              Reach WithBroker Pune (Pune, Maharashtra, India) directly on our official WhatsApp
+              helpdesk or visit our contact page. Never share passwords, OTPs, or Meta access tokens
+              over chat.
+            </p>
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <a
+                href={whatsappHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-gradient-to-r from-[#7C2AE8] to-[#5F18C8] px-5 py-2.5 text-xs font-semibold text-white transition-colors hover:from-[#6B1CD4] hover:to-[#4E11A8]"
+              >
+                <WhatsAppIcon className="h-4 w-4 shrink-0" />
+                <span>WhatsApp {WHATSAPP_NUMBER_DISPLAY}</span>
+                <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              </a>
+              <a
+                href="/contact"
+                onClick={(e) => handleLinkClick(e, '/contact')}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#6B1CD4]/25 bg-white px-4 py-2 text-xs font-semibold text-[#140A29] transition-colors hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
+              >
+                <span>Contact Page</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </a>
+              <a
+                href="/"
+                onClick={(e) => handleLinkClick(e, '/')}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#6B1CD4]/25 bg-white px-4 py-2 text-xs font-semibold text-[#140A29] transition-colors hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
+              >
+                <Home className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Back to Home</span>
               </a>
             </div>
           </section>

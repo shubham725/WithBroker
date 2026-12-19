@@ -22,7 +22,13 @@ import {
   validateAndConsumeOAuthChallenge,
   verifyStoredInstagramConnection,
 } from './instagramOAuth.ts';
-import { createMemoryInstagramStorage, parseCookies } from './instagramStorage.ts';
+import {
+  createMemoryInstagramStorage,
+  InstagramStorageConfigError,
+  parseCookies,
+  resolveInstagramStorageAdapter,
+  resolveVerifiedInstagramStorageAdapter,
+} from './instagramStorage.ts';
 import { handleInstagramRequest } from './instagramHttpHandler.ts';
 
 function createMockRes() {
@@ -536,4 +542,83 @@ test('HTTP handler enforces admin auth on status/connect/disconnect and sets Htt
   assert.equal(badCallbackRes.statusCode, 400);
   assert.ok(badCallbackRes.text.includes('WB_INSTAGRAM_OAUTH_RESULT'));
   assert.ok(badCallbackRes.text.includes('"ok":false'));
+});
+
+test('disallows in-memory storage fallback in production and fails closed cleanly across endpoints', async () => {
+  const prodNoDbEnv = {
+    ...TEST_ENV,
+    NODE_ENV: 'production',
+    VERCEL: '1',
+  };
+
+  assert.throws(
+    () => resolveInstagramStorageAdapter(prodNoDbEnv),
+    (err: unknown) => err instanceof InstagramStorageConfigError && err.code === 'STORAGE_NOT_CONFIGURED'
+  );
+
+  await assert.rejects(
+    resolveVerifiedInstagramStorageAdapter(prodNoDbEnv),
+    (err: unknown) => err instanceof InstagramStorageConfigError && err.code === 'STORAGE_NOT_CONFIGURED'
+  );
+
+  // Non-production dev preview without DB still allows ephemeral memory mode
+  const devStorage = resolveInstagramStorageAdapter({ NODE_ENV: 'development' });
+  assert.equal(devStorage.mode, 'memory');
+
+  const allowVerify = async () => ({
+    ok: true as const,
+    email: 'yogeshbkumbhar0.2@gmail.com',
+    uid: 'admin-uid-1',
+  });
+
+  // Production status without persistent DB reports unconfigured honestly
+  const statusRes = createMockRes();
+  await handleInstagramRequest(
+    'status',
+    { method: 'GET', headers: { authorization: 'Bearer valid-admin-id-token' } },
+    statusRes,
+    { verifyAdmin: allowVerify, env: prodNoDbEnv }
+  );
+  assert.equal(statusRes.statusCode, 200);
+  const statusBody = statusRes.body as Record<string, unknown>;
+  assert.equal(statusBody.statusLabel, 'Not configured');
+  assert.equal(statusBody.storageMode, 'unconfigured');
+  assert.equal(statusBody.persistentStorageConfigured, false);
+  assert.equal(statusBody.oauthConfigured, false);
+  assert.equal(statusBody.autoPublishingEnabled, false);
+
+  // Production connect/disconnect/callback without persistent DB MUST fail closed (500), never memory fallback
+  const connectRes = createMockRes();
+  await handleInstagramRequest(
+    'connect',
+    { method: 'POST', headers: { authorization: 'Bearer valid-admin-id-token' } },
+    connectRes,
+    { verifyAdmin: allowVerify, env: prodNoDbEnv }
+  );
+  assert.equal(connectRes.statusCode, 500);
+  assert.equal((connectRes.body as { code?: string }).code, 'STORAGE_NOT_CONFIGURED');
+
+  const disconnectRes = createMockRes();
+  await handleInstagramRequest(
+    'disconnect',
+    { method: 'POST', headers: { authorization: 'Bearer valid-admin-id-token' } },
+    disconnectRes,
+    { verifyAdmin: allowVerify, env: prodNoDbEnv }
+  );
+  assert.equal(disconnectRes.statusCode, 500);
+  assert.equal((disconnectRes.body as { code?: string }).code, 'STORAGE_NOT_CONFIGURED');
+
+  const callbackRes = createMockRes();
+  await handleInstagramRequest(
+    'callback',
+    {
+      method: 'GET',
+      headers: { cookie: `${OAUTH_COOKIE_NAME}=${'a'.repeat(64)}` },
+      query: { code: 'TEST_CODE', state: 'b'.repeat(64) },
+    },
+    callbackRes,
+    { verifyAdmin: allowVerify, env: prodNoDbEnv }
+  );
+  assert.equal(callbackRes.statusCode, 500);
+  assert.ok(callbackRes.text.includes('STORAGE_NOT_CONFIGURED'));
 });

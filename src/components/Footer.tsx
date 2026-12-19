@@ -337,9 +337,34 @@ export const Footer: React.FC<FooterProps> = ({
         </div>
 
         {/* Bottom Legal & Tagline Strip */}
-        <div className="mt-8 border-t border-white/12 pt-5 pb-14 text-xs text-[#B6A5DB] sm:flex sm:items-center sm:justify-between sm:pb-0">
-          <p>© 2026 WithBroker Pune (www.withbrokers.in). All Rights Reserved.</p>
-          <p className="mt-2 font-medium tracking-wider text-[#E4D9F7] sm:mt-0">
+        <div className="mt-8 border-t border-white/12 pt-5 pb-14 text-xs text-[#B6A5DB] sm:flex sm:flex-wrap sm:items-center sm:justify-between sm:gap-4 sm:pb-0">
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-5 sm:gap-y-2">
+            <p>© 2026 WithBroker Pune (www.withbrokers.in). All Rights Reserved.</p>
+            <nav aria-label="Legal and compliance" className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[#D6CBEB]">
+              <a
+                href="/privacy-policy"
+                onClick={(e) => handlePathLink(e, '/privacy-policy')}
+                className="transition-colors hover:text-white hover:underline"
+              >
+                Privacy Policy
+              </a>
+              <a
+                href="/terms"
+                onClick={(e) => handlePathLink(e, '/terms')}
+                className="transition-colors hover:text-white hover:underline"
+              >
+                Terms of Service
+              </a>
+              <a
+                href="/data-deletion"
+                onClick={(e) => handlePathLink(e, '/data-deletion')}
+                className="transition-colors hover:text-white hover:underline"
+              >
+                Data Deletion
+              </a>
+            </nav>
+          </div>
+          <p className="mt-3 font-medium tracking-wider text-[#E4D9F7] sm:mt-0">
             RENT · SEARCH · CONNECT
           </p>
         </div>

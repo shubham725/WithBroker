@@ -78,7 +78,7 @@ export interface InstagramConnectionState {
   hasAppSecret?: boolean;
   hasEncryptionKey?: boolean;
   persistentStorageConfigured?: boolean;
-  storageMode?: 'firestore' | 'postgres' | 'memory';
+  storageMode?: 'firestore' | 'postgres' | 'memory' | 'unconfigured';
   appId?: string;
   configId?: string;
   redirectUri?: string;

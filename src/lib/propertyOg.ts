@@ -15,11 +15,14 @@ import {
   ABOUT_PAGE_META,
   CONTACT_PAGE_META,
   CORE_PUNE_TARGET_AREA_SLUGS,
+  DATA_DELETION_PAGE_META,
   FAQ_PAGE_META,
   OFFICIAL_FAQ_ITEMS,
+  PRIVACY_POLICY_PAGE_META,
   PUNE_SEO_AREAS,
   SEO_CATEGORY_PAGES,
   SEO_GUIDES,
+  TERMS_PAGE_META,
   buildLocationSeoCopy,
   extractPropertyCodeFromSlug,
   extractRoommateCodeFromSlug,
@@ -1353,6 +1356,64 @@ export function injectSeoLandingIntoHtml(
         itemListElement: [
           { '@type': 'ListItem', position: 1, name: 'Home', item: `${DEFAULT_CANONICAL_ORIGIN}/` },
           { '@type': 'ListItem', position: 2, name: 'FAQ', item: canonicalUrl },
+        ],
+      }
+    );
+  } else if (
+    match.type === 'privacy-policy' ||
+    match.type === 'terms' ||
+    match.type === 'data-deletion'
+  ) {
+    const legalMeta =
+      match.type === 'privacy-policy'
+        ? PRIVACY_POLICY_PAGE_META
+        : match.type === 'terms'
+          ? TERMS_PAGE_META
+          : DATA_DELETION_PAGE_META;
+    const crumbLabel =
+      match.type === 'privacy-policy'
+        ? 'Privacy Policy'
+        : match.type === 'terms'
+          ? 'Terms of Service'
+          : 'Data Deletion Instructions';
+    title = legalMeta.title;
+    description = legalMeta.description;
+    h1 = legalMeta.h1;
+    intro = legalMeta.intro;
+    extraBodyHtml = `<p><em>${escapeHtmlAttr(legalMeta.effectiveLabel)}</em></p>${legalMeta.sections
+      .map(
+        (s) =>
+          `<section id="${escapeHtmlAttr(s.id)}"><h2>${escapeHtmlAttr(s.heading)}</h2>${s.paragraphs
+            .map((p) => `<p>${escapeHtmlAttr(p)}</p>`)
+            .join('')}${
+            s.bullets
+              ? `<ul>${s.bullets.map((b) => `<li>${escapeHtmlAttr(b)}</li>`).join('')}</ul>`
+              : ''
+          }</section>`
+      )
+      .join('')}`;
+    extraLinks = [
+      { href: '/privacy-policy', label: 'Privacy Policy' },
+      { href: '/terms', label: 'Terms of Service' },
+      { href: '/data-deletion', label: 'User Data Deletion Instructions' },
+      { href: '/contact', label: 'Contact WithBroker Pune' },
+      { href: '/about', label: 'About WithBroker Pune' },
+    ].filter((l) => l.href !== match.canonicalPath);
+    graph.push(
+      {
+        '@type': 'WebPage',
+        name: h1,
+        description,
+        url: canonicalUrl,
+        inLanguage: 'en-IN',
+        isPartOf: { '@id': `${DEFAULT_CANONICAL_ORIGIN}/#website` },
+        publisher: { '@id': `${DEFAULT_CANONICAL_ORIGIN}/#organization` },
+      },
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Home', item: `${DEFAULT_CANONICAL_ORIGIN}/` },
+          { '@type': 'ListItem', position: 2, name: crumbLabel, item: canonicalUrl },
         ],
       }
     );
