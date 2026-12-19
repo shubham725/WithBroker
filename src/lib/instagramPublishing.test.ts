@@ -162,7 +162,7 @@ test('poster spec supports 4:5 and 1:1 dimensions and all 3 WithBroker themes wi
   assert.equal(spec45.depositLabel, 'Deposit: ₹60,000');
   assert.equal(spec45.brandDomain, 'withbrokers.in');
   assert.match(spec45.ctaText, /\+91 9834626078/);
-  assert.equal(spec45.filename, 'withbroker-wb-101-1080x1350.jpg');
+  assert.equal(spec45.filename, 'withbroker-wb-101-luxury-black-gold-1080x1350.jpg');
 
   const specMinimal = buildPosterSpec(
     {
@@ -179,7 +179,7 @@ test('poster spec supports 4:5 and 1:1 dimensions and all 3 WithBroker themes wi
   assert.equal(specMinimal.depositLabel, '');
   assert.equal(specMinimal.monthlyRentLabel, '');
   assert.equal(specMinimal.furnishingLabel, '');
-  assert.equal(specMinimal.filename, 'withbroker-rm-9-1080x1080.jpg');
+  assert.equal(specMinimal.filename, 'withbroker-rm-9-roommate-special-1080x1080.jpg');
 
   const lines = wrapTextLines('Spacious sunlit 2BHK apartment near Balewadi High Street in Pune', 22, 2);
   assert.equal(lines.length, 2);

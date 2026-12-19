@@ -25,6 +25,9 @@ export interface InstagramSelectableListing {
   locality: string;
   monthlyRent: number;
   deposit: number | null;
+  brokerageStatus?: string;
+  brokerageAmount?: number | null;
+  description?: string;
   furnishing: string;
   availableFrom: string;
   badgeText: string;
@@ -184,6 +187,11 @@ export function getEligibleInstagramListings(
         locality: p.locality,
         monthlyRent: p.monthlyRent,
         deposit: p.securityDeposit ?? null,
+        brokerageStatus: brokerage,
+        brokerageAmount: p.brokerageAmount ?? null,
+        description: [p.shortDescription, p.fullDescription, p.additionalNotes]
+          .filter(Boolean)
+          .join(' '),
         furnishing: p.furnishing,
         availableFrom: p.availableFrom || 'Immediate',
         badgeText: p.brokerageStatus === 'No Brokerage' ? 'No Brokerage' : 'Available Flat',
@@ -200,11 +208,12 @@ export function getEligibleInstagramListings(
       const listingKindLabel = r.listingType === 'have_room' ? 'Room Available' : 'Roommate Needed';
       const genderLabel =
         r.preferredGender === 'Any' ? 'Any Gender' : `${r.preferredGender} Preferred`;
+      const brokerageLabel = r.brokerage === 0 ? 'Zero Brokerage' : `Brokerage ${formatINR(r.brokerage)}`;
       const highlights: string[] = [
         r.roomType,
         r.furnishing,
         genderLabel,
-        r.brokerage === 0 ? 'Zero Brokerage' : `Brokerage ${formatINR(r.brokerage)}`,
+        brokerageLabel,
       ].filter(Boolean);
 
       return {
@@ -217,6 +226,9 @@ export function getEligibleInstagramListings(
         locality: r.location,
         monthlyRent: r.rent,
         deposit: r.deposit ?? null,
+        brokerageStatus: brokerageLabel,
+        brokerageAmount: r.brokerage ?? null,
+        description: r.description || '',
         furnishing: r.furnishing,
         availableFrom: r.availableFrom || 'Immediate',
         badgeText: listingKindLabel,
@@ -251,31 +263,81 @@ export function filterSelectableListings(
   });
 }
 
+function formatCaptionDateNatural(raw?: string | null): string {
+  const cleaned = String(raw ?? '').trim();
+  if (!cleaned) return '';
+  if (/^immediate(ly)?$/i.test(cleaned)) return 'Immediate';
+  if (/^\d{4}-\d{2}-\d{2}/.test(cleaned)) {
+    const parsed = new Date(cleaned.length === 10 ? `${cleaned}T00:00:00Z` : cleaned);
+    if (!Number.isNaN(parsed.getTime())) {
+      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      return `${parsed.getUTCDate()} ${months[parsed.getUTCMonth()]} ${parsed.getUTCFullYear()}`;
+    }
+  }
+  const fallback = new Date(cleaned);
+  if (!Number.isNaN(fallback.getTime()) && /\d{4}/.test(cleaned)) {
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return `${fallback.getDate()} ${months[fallback.getMonth()]} ${fallback.getFullYear()}`;
+  }
+  return cleaned;
+}
+
+function formatLocationPune(locality: string): string {
+  const loc = String(locality || '').trim();
+  if (!loc) return 'Pune';
+  return /pune/i.test(loc) ? loc : `${loc}, Pune`;
+}
+
+/**
+ * Generates a short, attractive, scannable real estate Instagram caption using ONLY
+ * verified listing fields. Removes repeated titles/locations and formats dates naturally.
+ */
 export function generateInstagramCaption(listing: InstagramSelectableListing): string {
-  const rentStr = `${formatINR(listing.monthlyRent)}/month`;
+  const rentStr =
+    Number.isFinite(listing.monthlyRent) && listing.monthlyRent > 0
+      ? `${formatINR(listing.monthlyRent)}/month`
+      : '';
   const depositStr =
     listing.deposit !== null && listing.deposit > 0
-      ? `Deposit: ${formatINR(listing.deposit)}`
+      ? formatINR(listing.deposit)
       : listing.deposit === 0
-        ? 'Deposit: Zero'
-        : null;
+        ? 'Zero'
+        : '';
+  const locationLabel = formatLocationPune(listing.locality);
+  const availStr = formatCaptionDateNatural(listing.availableFrom);
+
+  const typeLabel = (listing.propertyType || '').trim();
+  const header =
+    listing.kind === 'roommate'
+      ? `🤝 ${listing.badgeText} – ${typeLabel ? `${typeLabel} · ` : ''}${locationLabel}`
+      : `🏠 ${typeLabel ? `${typeLabel} Flat ` : 'Flat '}Available for Rent – ${locationLabel}`;
+
+  const detailLines: string[] = [];
+  if (rentStr) detailLines.push(`💰 Rent: ${rentStr}`);
+  if (depositStr) detailLines.push(`🔐 Deposit: ${depositStr}`);
+  detailLines.push(`📍 Location: ${locationLabel}`);
+  if (listing.furnishing && listing.furnishing.trim()) {
+    detailLines.push(`🛋️ Furnishing: ${listing.furnishing.trim()}`);
+  }
+  if (availStr && availStr !== 'Immediate') {
+    detailLines.push(`📅 Available from: ${availStr}`);
+  }
+  if (
+    listing.brokerageStatus &&
+    /(no brokerage|zero brokerage)/i.test(listing.brokerageStatus)
+  ) {
+    detailLines.push(`✨ Brokerage: Zero Brokerage`);
+  }
 
   const lines: string[] = [
-    listing.kind === 'property'
-      ? `Available for Rent in ${listing.locality}: ${listing.title}`
-      : `${listing.badgeText} in ${listing.locality} — ${listing.title}`,
+    header,
     '',
-    ...(listing.propertyType ? [`Property Type: ${listing.propertyType}`] : []),
-    `Rent: ${rentStr}`,
-    ...(depositStr ? [depositStr] : []),
-    `Location: ${listing.locality}`,
-    `Furnishing: ${listing.furnishing}`,
-    `Available From: ${listing.availableFrom}`,
-    ...(listing.highlights.length > 0 ? [`Highlights: ${listing.highlights.join(' · ')}`] : []),
+    ...detailLines,
     '',
-    `Listing ID: ${listing.code}`,
-    `View full details & schedule a visit: ${listing.shareUrl}`,
-    `DM us or WhatsApp +91 9834626078 with code ${listing.code}.`,
+    'Interested? Contact WithBroker to schedule a visit.',
+    `📲 +91 9834626078 · ID: ${listing.code}`,
+    '',
+    '🌐 withbrokers.in',
   ];
 
   return lines.join('\n').slice(0, MAX_INSTAGRAM_CAPTION_LENGTH);
@@ -292,26 +354,36 @@ export function normalizeHashtag(raw: string): string {
 
 export function generateInstagramHashtags(listing: InstagramSelectableListing): string[] {
   const localityToken = listing.locality
+    .replace(/,\s*pune$/i, '')
     .split(/[\s,/-]+/)
     .map((part) => part.replace(/[^a-zA-Z0-9]/g, ''))
-    .filter(Boolean)
+    .filter((part) => part && part.toLowerCase() !== 'pune')
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
     .join('');
 
+  const typeToken = (listing.propertyType || '')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toUpperCase();
+
+  const isZeroBrokerage =
+    listing.badgeText === 'No Brokerage' ||
+    listing.brokerageAmount === 0 ||
+    Boolean(listing.brokerageStatus && /(no brokerage|zero brokerage)/i.test(listing.brokerageStatus));
+
   const candidates = [
-    '#WithBroker',
     '#PuneRentals',
-    '#PuneRealEstate',
     localityToken ? `#${localityToken}` : '',
+    listing.kind === 'property' ? '#FlatForRent' : '#RoommatePune',
+    listing.kind === 'property' ? '#PuneProperties' : '#FlatmatePune',
+    '#WithBroker',
     localityToken ? `#${localityToken}Pune` : '',
-    listing.kind === 'property' ? '#FlatsInPune' : '#RoommateInPune',
-    listing.kind === 'property' ? '#FlatForRentPune' : '#FlatmatePune',
+    typeToken && /^(1RK|1BHK|2BHK|3BHK|4BHK)$/.test(typeToken) ? `#${typeToken}Pune` : '',
+    isZeroBrokerage ? '#NoBrokeragePune' : '#VerifiedListingsPune',
     listing.furnishing === 'Fully Furnished'
-      ? '#FullyFurnishedFlat'
+      ? '#FurnishedFlatPune'
       : listing.furnishing === 'Semi-Furnished'
-        ? '#SemiFurnishedFlat'
-        : '#RentalFlatPune',
-    listing.badgeText === 'No Brokerage' ? '#NoBrokeragePune' : '#VerifiedListingPune',
+        ? '#SemiFurnishedPune'
+        : '',
   ];
 
   const deduped: string[] = [];
@@ -325,6 +397,171 @@ export function generateInstagramHashtags(listing: InstagramSelectableListing): 
     deduped.push(tag);
   }
   return deduped.slice(0, MAX_INSTAGRAM_HASHTAGS);
+}
+
+export interface InstagramListingConflict {
+  id: string;
+  severity: 'warning' | 'error';
+  field: 'rent' | 'deposit' | 'brokerage' | 'photo' | 'title' | 'caption';
+  message: string;
+}
+
+function parseRupeeValues(text: string, keywordRegex: RegExp): number[] {
+  const values: number[] = [];
+  const matches = text.matchAll(keywordRegex);
+  for (const match of matches) {
+    const rawNum = (match[1] || '').replace(/,/g, '').trim();
+    const num = Number(rawNum);
+    if (Number.isFinite(num) && num >= 500 && num <= 10_000_000) {
+      values.push(Math.round(num));
+    }
+  }
+  return values;
+}
+
+/**
+ * Detects conflicting rent, deposit, and brokerage figures across structured listing data,
+ * free-text descriptions, and the editable Instagram caption before publishing.
+ */
+export function detectInstagramListingConflicts(
+  listing: InstagramSelectableListing | null,
+  caption = ''
+): InstagramListingConflict[] {
+  if (!listing) return [];
+  const conflicts: InstagramListingConflict[] = [];
+  const sourceText = `${listing.title || ''} ${listing.description || ''}`;
+
+  // 1. Missing photo
+  if (!listing.images || listing.images.length === 0) {
+    conflicts.push({
+      id: 'missing-photo',
+      severity: 'warning',
+      field: 'photo',
+      message: 'No property photo uploaded. Poster will use a branded placeholder background.',
+    });
+  }
+
+  // 2. Very long title
+  if ((listing.title || '').trim().length > 68) {
+    conflicts.push({
+      id: 'long-title',
+      severity: 'warning',
+      field: 'title',
+      message: 'Property title is long and will be shortened neatly on the poster. Edit headline if needed.',
+    });
+  }
+
+  // 3. Rent conflicts between structured monthlyRent and description/title
+  const structuredRent = Math.round(listing.monthlyRent || 0);
+  if (structuredRent <= 0) {
+    conflicts.push({
+      id: 'missing-rent',
+      severity: 'error',
+      field: 'rent',
+      message: 'Monthly rent is missing or zero. Verify the listing before publishing.',
+    });
+  } else {
+    const descRents = parseRupeeValues(
+      sourceText,
+      /(?:rent|monthly\s*rent)\s*[:\-–=]?\s*(?:rs\.?|inr|₹)?\s*([\d,]{4,9})/gi
+    );
+    const mismatchedDescRent = descRents.find((v) => v !== structuredRent);
+    if (mismatchedDescRent !== undefined) {
+      conflicts.push({
+        id: 'rent-desc-conflict',
+        severity: 'warning',
+        field: 'rent',
+        message: `Conflicting rent detected: listing shows ${formatINR(structuredRent)}, but text mentions ${formatINR(mismatchedDescRent)}.`,
+      });
+    }
+
+    if (caption.trim()) {
+      const capRents = parseRupeeValues(
+        caption,
+        /(?:rent|monthly\s*rent)\s*[:\-–=]?\s*(?:rs\.?|inr|₹)?\s*([\d,]{4,9})/gi
+      );
+      const mismatchedCapRent = capRents.find((v) => v !== structuredRent);
+      if (mismatchedCapRent !== undefined) {
+        conflicts.push({
+          id: 'rent-caption-conflict',
+          severity: 'warning',
+          field: 'caption',
+          message: `Caption rent (${formatINR(mismatchedCapRent)}) differs from listing rent (${formatINR(structuredRent)}).`,
+        });
+      }
+    }
+  }
+
+  // 4. Deposit conflicts
+  if (listing.deposit !== null && listing.deposit > 0) {
+    const structuredDeposit = Math.round(listing.deposit);
+    if (structuredRent > 0 && structuredDeposit > structuredRent * 12) {
+      conflicts.push({
+        id: 'deposit-ratio',
+        severity: 'warning',
+        field: 'deposit',
+        message: `Deposit (${formatINR(structuredDeposit)}) is over 12× monthly rent (${formatINR(structuredRent)}). Please double-check.`,
+      });
+    }
+    const descDeposits = parseRupeeValues(
+      sourceText,
+      /(?:deposit|security\s*deposit)\s*[:\-–=]?\s*(?:rs\.?|inr|₹)?\s*([\d,]{4,9})/gi
+    );
+    const mismatchedDescDep = descDeposits.find((v) => v !== structuredDeposit);
+    if (mismatchedDescDep !== undefined) {
+      conflicts.push({
+        id: 'deposit-desc-conflict',
+        severity: 'warning',
+        field: 'deposit',
+        message: `Conflicting deposit detected: listing shows ${formatINR(structuredDeposit)}, but text mentions ${formatINR(mismatchedDescDep)}.`,
+      });
+    }
+    if (caption.trim()) {
+      const capDeposits = parseRupeeValues(
+        caption,
+        /(?:deposit|security\s*deposit)\s*[:\-–=]?\s*(?:rs\.?|inr|₹)?\s*([\d,]{4,9})/gi
+      );
+      const mismatchedCapDep = capDeposits.find((v) => v !== structuredDeposit);
+      if (mismatchedCapDep !== undefined) {
+        conflicts.push({
+          id: 'deposit-caption-conflict',
+          severity: 'warning',
+          field: 'caption',
+          message: `Caption deposit (${formatINR(mismatchedCapDep)}) differs from listing deposit (${formatINR(structuredDeposit)}).`,
+        });
+      }
+    }
+  }
+
+  // 5. Brokerage conflicts
+  const statusStr = (listing.brokerageStatus || '').trim();
+  const isMarkedZero = /(no brokerage|zero brokerage)/i.test(statusStr);
+  if (isMarkedZero && typeof listing.brokerageAmount === 'number' && listing.brokerageAmount > 0) {
+    conflicts.push({
+      id: 'brokerage-amount-conflict',
+      severity: 'warning',
+      field: 'brokerage',
+      message: `Conflicting brokerage: status is "${statusStr}", but brokerage amount is ${formatINR(listing.brokerageAmount)}.`,
+    });
+  }
+  if (isMarkedZero && /\b(?:brokerage\s+applicable|1\s*month\s*brokerage|half\s*month\s*brokerage)\b/i.test(sourceText)) {
+    conflicts.push({
+      id: 'brokerage-text-conflict',
+      severity: 'warning',
+      field: 'brokerage',
+      message: 'Listing is marked Zero/No Brokerage, but description mentions brokerage charges.',
+    });
+  }
+  if (!isMarkedZero && statusStr && /\b(?:no\s+brokerage|zero\s+brokerage)\b/i.test(caption)) {
+    conflicts.push({
+      id: 'brokerage-caption-conflict',
+      severity: 'warning',
+      field: 'caption',
+      message: `Caption mentions Zero/No Brokerage, but listing brokerage status is "${statusStr}".`,
+    });
+  }
+
+  return conflicts;
 }
 
 export function parseHashtagInput(raw: string, existing: string[] = []): string[] {

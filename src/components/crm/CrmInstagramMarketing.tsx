@@ -41,6 +41,7 @@ import {
   DEFAULT_INSTAGRAM_CONNECTION,
   MAX_INSTAGRAM_CAPTION_LENGTH,
   MAX_INSTAGRAM_HASHTAGS,
+  detectInstagramListingConflicts,
   filterSelectableListings,
   formatHashtagsBlock,
   generateInstagramCaption,
@@ -60,11 +61,21 @@ import {
 } from '../../utils/instagramMarketing';
 import {
   downloadPosterBlob,
+  drawInstagramPosterToCanvas,
   renderInstagramPosterJpeg,
 } from '../../utils/instagramPosterCanvas';
 import {
-  WITHBROKER_ENQUIRY_PHONE,
+  DEFAULT_POSTER_FIELD_VISIBILITY,
+  POSTER_BRAND_COLOR_PRESETS,
+  POSTER_TEMPLATES,
   buildPosterSpec,
+  buildShortPosterHeadline,
+  getPosterTemplateById,
+  mapDbThemeToDefaultTemplate,
+  type PosterFieldVisibility,
+  type PosterTemplateDefinition,
+  type PosterTemplateId,
+  type RentHighlightStyle,
 } from '../../utils/instagramPosterSpec';
 import { formatINR } from '../../utils/propertyLogic';
 import { SafeImage } from '../SafeImage';
@@ -79,45 +90,92 @@ interface CrmInstagramMarketingProps {
 
 type QueueTab = 'published' | 'draft' | 'failed' | 'publishing' | 'scheduled';
 
-const POSTER_THEME_STYLES: Record<
-  InstagramPosterTheme,
-  {
-    label: string;
-    frameBg: string;
-    badgeClass: string;
-    scrimClass: string;
-    textPrimary: string;
-    textMuted: string;
-    footerPill: string;
-  }
-> = {
-  purple: {
-    label: 'Royal Purple',
-    frameBg: 'bg-[#2A1158]',
-    badgeClass: 'bg-[#7C3AED] text-white',
-    scrimClass: 'bg-gradient-to-t from-[#1A0838]/95 via-[#1A0838]/45 to-[#1A0838]/15',
-    textPrimary: 'text-white',
-    textMuted: 'text-white/85',
-    footerPill: 'bg-white/15 text-white border border-white/25',
-  },
-  midnight: {
-    label: 'Deep Plum',
-    frameBg: 'bg-[#140A29]',
-    badgeClass: 'bg-[#140A29]/90 text-white border border-white/20',
-    scrimClass: 'bg-gradient-to-t from-[#090414]/95 via-[#140A29]/45 to-transparent',
-    textPrimary: 'text-white',
-    textMuted: 'text-white/85',
-    footerPill: 'bg-[#7C3AED] text-white',
-  },
-  light: {
-    label: 'Clean White',
-    frameBg: 'bg-[#F8F6FC]',
-    badgeClass: 'bg-[#6B1CD4] text-white',
-    scrimClass: 'bg-gradient-to-t from-[#140A29]/90 via-[#140A29]/30 to-transparent',
-    textPrimary: 'text-white',
-    textMuted: 'text-white/90',
-    footerPill: 'bg-white text-[#6B1CD4]',
-  },
+const POSTER_FIELD_TOGGLES: Array<{ key: keyof PosterFieldVisibility; label: string }> = [
+  { key: 'showDeposit', label: 'Deposit' },
+  { key: 'showPropertyType', label: 'Type' },
+  { key: 'showFurnishing', label: 'Furnishing' },
+  { key: 'showLocation', label: 'Location' },
+  { key: 'showListingId', label: 'Listing ID' },
+  { key: 'showAvailability', label: 'Availability' },
+  { key: 'showBrokerage', label: 'Brokerage' },
+  { key: 'showContact', label: 'Contact #' },
+];
+
+const TemplateMiniPreview: React.FC<{ template: PosterTemplateDefinition }> = ({ template }) => {
+  const [fromColor, toColor] = template.previewGradient;
+  const isLight = template.id === 'minimal_clean_white';
+  const isSplit = template.id === 'modern_real_estate';
+  const isGold = template.id === 'luxury_black_gold';
+  const isBold = template.id === 'bold_rent_highlight';
+  const isRoommate = template.id === 'roommate_special';
+
+  return (
+    <div
+      className="relative h-14 w-full overflow-hidden rounded-lg border border-black/10"
+      style={{ background: `linear-gradient(135deg, ${fromColor}, ${toColor})` }}
+      aria-hidden="true"
+    >
+      {isGold && (
+        <div className="absolute inset-1 rounded-[4px] border border-[#D4AF37]/60" />
+      )}
+      {isRoommate && (
+        <div className="absolute inset-y-0 left-0 w-1.5 bg-[#F0ABFC]/90" />
+      )}
+      {isSplit ? (
+        <>
+          <div className="h-[58%] w-full bg-slate-500/35" />
+          <div className="mx-1.5 -mt-2 h-4 rounded bg-white shadow-2xs flex items-center px-1.5">
+            <div className="h-1.5 w-8 rounded-full bg-[#1E293B]" />
+          </div>
+          <div className="mt-1 px-1.5 flex items-center justify-between">
+            <div className="h-1 w-9 rounded-full bg-white/75" />
+            <div className="h-1 w-4 rounded-full bg-sky-300" />
+          </div>
+        </>
+      ) : isBold ? (
+        <div className="absolute inset-0 flex flex-col justify-between p-1.5">
+          <div className="flex justify-between items-center">
+            <div className="h-2 w-6 rounded-sm bg-white/90" />
+            <div className="h-1.5 w-4 rounded-sm bg-black/45" />
+          </div>
+          <div className="space-y-1">
+            <div
+              className="h-3 w-11 rounded-sm"
+              style={{ backgroundColor: template.previewAccent }}
+            />
+            <div className="h-1.5 w-14 rounded-full bg-white/85" />
+          </div>
+        </div>
+      ) : (
+        <div className="flex h-full flex-col p-1.5 gap-1">
+          <div
+            className={`h-[56%] w-full rounded-[4px] ${
+              isLight
+                ? 'bg-slate-200 border border-slate-300/70'
+                : isGold
+                  ? 'bg-stone-700/60 border border-[#D4AF37]/40'
+                  : 'bg-white/25'
+            }`}
+          />
+          <div
+            className={`flex-1 rounded-[4px] px-1.5 flex items-center justify-between ${
+              isLight ? 'bg-white' : isGold ? 'bg-transparent' : 'bg-white/95'
+            }`}
+          >
+            <div
+              className={`h-1.5 w-8 rounded-full ${
+                isGold ? 'bg-[#FAF6EE]/80' : 'bg-[#18122B]/80'
+              }`}
+            />
+            <div
+              className="h-2 w-5 rounded-[2px]"
+              style={{ backgroundColor: template.previewAccent }}
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
 };
 
 function defaultScheduleInputValue(): string {
@@ -179,7 +237,14 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
   const [editingPostId, setEditingPostId] = useState<string | null>(null);
   const [selectedListingId, setSelectedListingId] = useState<string>('');
   const [selectedImageIndex, setSelectedImageIndex] = useState<number>(0);
-  const [posterTheme, setPosterTheme] = useState<InstagramPosterTheme>('purple');
+  const [selectedTemplateId, setSelectedTemplateId] = useState<PosterTemplateId>('royal_purple');
+  const [brandColor, setBrandColor] = useState<string>(POSTER_TEMPLATES[0].defaultAccentColor);
+  const [rentHighlightStyle, setRentHighlightStyle] = useState<RentHighlightStyle>(
+    POSTER_TEMPLATES[0].defaultRentStyle
+  );
+  const [fieldVisibility, setFieldVisibility] = useState<PosterFieldVisibility>(
+    DEFAULT_POSTER_FIELD_VISIBILITY
+  );
   const [posterAspect, setPosterAspect] = useState<'4:5' | '1:1'>('4:5');
   const [posterHeadline, setPosterHeadline] = useState<string>('');
   const [posterSubheadline, setPosterSubheadline] = useState<string>('');
@@ -189,6 +254,10 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
   const [hashtagDraft, setHashtagDraft] = useState<string>('');
   const [scheduledFor, setScheduledFor] = useState<string>(() => defaultScheduleInputValue());
   const [allowDuplicateListing, setAllowDuplicateListing] = useState(false);
+
+  const canvasPreviewRef = useRef<HTMLCanvasElement | null>(null);
+  const [previewRendering, setPreviewRendering] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
 
   const [formError, setFormError] = useState<string | null>(null);
   const [formNotice, setFormNotice] = useState<string | null>(null);
@@ -202,6 +271,21 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
     permalink: string | null;
     accountHandle: string | null;
   } | null>(null);
+
+  const selectedTemplate = getPosterTemplateById(selectedTemplateId);
+  // Zero DB migration: map all 6 visual templates cleanly onto legacy DB enum
+  const posterTheme: InstagramPosterTheme = selectedTemplate.dbTheme;
+
+  const handleSelectTemplate = (templateId: PosterTemplateId) => {
+    const template = getPosterTemplateById(templateId);
+    setSelectedTemplateId(template.id);
+    setBrandColor(template.defaultAccentColor);
+    setRentHighlightStyle(template.defaultRentStyle);
+  };
+
+  const toggleFieldVisibility = (key: keyof PosterFieldVisibility) => {
+    setFieldVisibility((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
 
   const resolveAdminToken = async (): Promise<string | null> => {
     if (getIdToken) {
@@ -481,9 +565,16 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
   const applyListingToComposer = (listing: InstagramSelectableListing) => {
     setSelectedListingId(listing.id);
     setSelectedImageIndex(0);
-    setPosterHeadline(listing.title);
-    setPosterSubheadline(`${listing.locality} · ${listing.furnishing}`);
+    setPosterHeadline(buildShortPosterHeadline(listing.title, listing.locality) || listing.title);
+    setPosterSubheadline(
+      [listing.propertyType, listing.locality, listing.furnishing].filter(Boolean).join(' · ')
+    );
     setPosterBadgeText(listing.badgeText);
+    if (listing.kind === 'roommate') {
+      handleSelectTemplate('roommate_special');
+    } else if (selectedTemplateId === 'roommate_special') {
+      handleSelectTemplate('royal_purple');
+    }
     setCaption(generateInstagramCaption(listing));
     setHashtags(generateInstagramHashtags(listing));
     setAllowDuplicateListing(false);
@@ -527,6 +618,7 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
   const buildCurrentPosterSpec = (listing: InstagramSelectableListing) => {
     const activeImage =
       listing.images[selectedImageIndex] || listing.images[0] || '';
+    const shortTitle = buildShortPosterHeadline(listing.title, listing.locality) || listing.title;
     return buildPosterSpec(
       {
         id: listing.id,
@@ -539,15 +631,20 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
         deposit: listing.deposit ?? undefined,
         furnishing: listing.furnishing,
         availability: listing.availableFrom,
+        brokerageLabel: listing.brokerageStatus,
         imageUrl: activeImage,
         category: listing.kind === 'roommate' ? 'room' : 'property',
       },
       {
         aspectRatio: posterAspect,
-        theme: posterTheme,
-        headline: posterHeadline.trim() || listing.title,
+        templateId: selectedTemplateId,
+        brandColor,
+        rentHighlightStyle,
+        fields: fieldVisibility,
+        headline: posterHeadline.trim() || shortTitle,
         subheadline:
-          posterSubheadline.trim() || `${listing.locality} · ${listing.furnishing}`,
+          posterSubheadline.trim() ||
+          [listing.propertyType, listing.locality, listing.furnishing].filter(Boolean).join(' · '),
         badgeText: posterBadgeText.trim() || listing.badgeText,
         photoUrl: activeImage,
       }
@@ -752,13 +849,25 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
           deposit: targetListing.deposit ?? undefined,
           furnishing: targetListing.furnishing,
           availability: targetListing.availableFrom,
+          brokerageLabel: targetListing.brokerageStatus,
           imageUrl: activeImage,
           category: targetListing.kind === 'roommate' ? 'room' : 'property',
         },
         {
           aspectRatio: activeAspect,
-          theme: activeThemeKey,
-          headline: activeHeadline,
+          templateId: overridePost
+            ? mapDbThemeToDefaultTemplate(
+                activeThemeKey,
+                targetListing.kind === 'roommate' ? 'room' : 'property'
+              )
+            : selectedTemplateId,
+          brandColor: overridePost ? undefined : brandColor,
+          rentHighlightStyle: overridePost ? undefined : rentHighlightStyle,
+          fields: overridePost ? DEFAULT_POSTER_FIELD_VISIBILITY : fieldVisibility,
+          headline:
+            activeHeadline ||
+            buildShortPosterHeadline(targetListing.title, targetListing.locality) ||
+            targetListing.title,
           subheadline: activeSubheadline,
           badgeText: activeBadge,
           photoUrl: activeImage,
@@ -893,7 +1002,12 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
     setPosterHeadline(post.posterHeadline);
     setPosterSubheadline(post.posterSubheadline);
     setPosterBadgeText(post.posterBadgeText);
-    setPosterTheme(post.posterTheme || 'purple');
+    handleSelectTemplate(
+      mapDbThemeToDefaultTemplate(
+        post.posterTheme,
+        post.listingKind === 'roommate' ? 'room' : 'property'
+      )
+    );
     setPosterAspect(post.posterAspect === '1:1' ? '1:1' : '4:5');
     setCaption(post.caption);
     setHashtags(post.hashtags);
@@ -1018,9 +1132,98 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
       .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
   }, [posts, queueTab]);
 
-  const activeTheme = POSTER_THEME_STYLES[posterTheme];
-  const activePreviewImage =
-    selectedListing?.images[selectedImageIndex] || selectedListing?.images[0] || '';
+  const listingConflicts = useMemo(
+    () => detectInstagramListingConflicts(selectedListing, caption),
+    [selectedListing, caption]
+  );
+
+  const currentPosterSpec = useMemo(() => {
+    if (!selectedListing) return null;
+    const activeImage =
+      selectedListing.images[selectedImageIndex] || selectedListing.images[0] || '';
+    const shortTitle =
+      buildShortPosterHeadline(selectedListing.title, selectedListing.locality) ||
+      selectedListing.title;
+    return buildPosterSpec(
+      {
+        id: selectedListing.id,
+        code: selectedListing.code,
+        title: selectedListing.title,
+        propertyType: selectedListing.propertyType,
+        locality: selectedListing.locality,
+        city: 'Pune',
+        monthlyRent: selectedListing.monthlyRent,
+        deposit: selectedListing.deposit ?? undefined,
+        furnishing: selectedListing.furnishing,
+        availability: selectedListing.availableFrom,
+        brokerageLabel: selectedListing.brokerageStatus,
+        imageUrl: activeImage,
+        category: selectedListing.kind === 'roommate' ? 'room' : 'property',
+      },
+      {
+        aspectRatio: posterAspect,
+        templateId: selectedTemplateId,
+        brandColor,
+        rentHighlightStyle,
+        fields: fieldVisibility,
+        headline: posterHeadline.trim() || shortTitle,
+        subheadline:
+          posterSubheadline.trim() ||
+          [selectedListing.propertyType, selectedListing.locality, selectedListing.furnishing]
+            .filter(Boolean)
+            .join(' · '),
+        badgeText: posterBadgeText.trim() || selectedListing.badgeText,
+        photoUrl: activeImage,
+      }
+    );
+  }, [
+    selectedListing,
+    selectedImageIndex,
+    posterAspect,
+    selectedTemplateId,
+    brandColor,
+    rentHighlightStyle,
+    fieldVisibility,
+    posterHeadline,
+    posterSubheadline,
+    posterBadgeText,
+  ]);
+
+  // Live pixel-for-pixel Canvas preview (exact parity with Download HD JPEG & Publish Now)
+  useEffect(() => {
+    const canvas = canvasPreviewRef.current;
+    if (!canvas || !currentPosterSpec) return;
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      setPreviewRendering(true);
+      setPreviewError(null);
+      void (async () => {
+        try {
+          const token = await resolveAdminToken();
+          if (cancelled) return;
+          await drawInstagramPosterToCanvas(canvas, currentPosterSpec, { authToken: token });
+        } catch (err) {
+          if (!cancelled) {
+            setPreviewError(
+              err instanceof Error ? err.message : 'Could not render poster preview.'
+            );
+          }
+        } finally {
+          if (!cancelled) {
+            setPreviewRendering(false);
+          }
+        }
+      })();
+    }, 90);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentPosterSpec]);
+
   const propertyCount = eligibleListings.filter((l) => l.kind === 'property').length;
   const roommateCount = eligibleListings.filter((l) => l.kind === 'roommate').length;
 
@@ -1590,9 +1793,18 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
                   onClick={() => {
                     setCaption(generateInstagramCaption(selectedListing));
                     setHashtags(generateInstagramHashtags(selectedListing));
-                    setPosterHeadline(selectedListing.title);
+                    setPosterHeadline(
+                      buildShortPosterHeadline(selectedListing.title, selectedListing.locality) ||
+                        selectedListing.title
+                    );
                     setPosterSubheadline(
-                      `${selectedListing.locality} · ${selectedListing.furnishing}`
+                      [
+                        selectedListing.propertyType,
+                        selectedListing.locality,
+                        selectedListing.furnishing,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')
                     );
                     setPosterBadgeText(selectedListing.badgeText);
                     setFormNotice(`Regenerated caption & hashtags from ${selectedListing.code}.`);
@@ -1760,6 +1972,36 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
               </div>
             )}
 
+            {/* Pre-Publish Conflict & Data Validation Warnings */}
+            {listingConflicts.length > 0 && (
+              <div
+                data-testid="instagram-conflict-warnings"
+                role="status"
+                className="space-y-1.5"
+              >
+                {listingConflicts.map((conflict) => {
+                  const isError = conflict.severity === 'error';
+                  return (
+                    <div
+                      key={conflict.id}
+                      className={`flex items-start gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium ${
+                        isError
+                          ? 'border-red-200 bg-red-50 text-red-700'
+                          : 'border-amber-200 bg-amber-50 text-amber-900'
+                      }`}
+                    >
+                      {isError ? (
+                        <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" aria-hidden="true" />
+                      ) : (
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" aria-hidden="true" />
+                      )}
+                      <span>{conflict.message}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
             {/* Publishing Progress Indicator */}
             {publishProgressStep && (
               <div
@@ -1905,29 +2147,30 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
           </div>
         </div>
 
-        {/* Right Column: Live Instagram Poster Preview */}
+        {/* Right Column: Template Gallery, Controls & Live Canvas Poster Preview */}
         <div className="xl:col-span-5">
-          <div className="rounded-2xl border border-[#ECE8F6] bg-white p-4 sm:p-5 xl:sticky xl:top-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-3.5 border-b border-[#F2EFFA]">
+          <div className="rounded-2xl border border-[#ECE8F6] bg-white p-4 sm:p-5 xl:sticky xl:top-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#F2EFFA]">
               <div>
                 <h3 className="font-display text-base font-bold text-[#18122B]">
-                  Instagram Poster Preview
+                  Poster Studio &amp; Live Preview
                 </h3>
                 <p className="text-[11px] text-[#645E78]">
-                  Live feed card preview using actual listing data
+                  Exact JPEG preview — {selectedTemplate.name}
                 </p>
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1 rounded-lg bg-[#F4EEFE] p-0.5" role="group" aria-label="Poster aspect ratio">
                 {(['4:5', '1:1'] as const).map((ratio) => (
                   <button
                     key={ratio}
                     type="button"
+                    aria-pressed={posterAspect === ratio}
                     onClick={() => setPosterAspect(ratio)}
-                    className={`rounded-lg px-2 py-1 text-[11px] font-semibold tabular-nums transition-colors ${
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors ${
                       posterAspect === ratio
-                        ? 'bg-[#6B1CD4] text-white'
-                        : 'bg-[#FAF9FE] text-[#645E78] hover:text-[#18122B]'
+                        ? 'bg-white text-[#6B1CD4] shadow-2xs'
+                        : 'text-[#645E78] hover:text-[#18122B]'
                     }`}
                   >
                     {ratio}
@@ -1936,46 +2179,163 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
               </div>
             </div>
 
-            {/* Theme Switcher + JPEG Download */}
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-semibold text-[#645E78] mr-1">Theme:</span>
-                {(['purple', 'midnight', 'light'] as InstagramPosterTheme[]).map((themeKey) => (
-                  <button
-                    key={themeKey}
-                    type="button"
-                    onClick={() => setPosterTheme(themeKey)}
-                    className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                      posterTheme === themeKey
-                        ? 'bg-[#F4EEFE] text-[#6B1CD4] ring-1 ring-[#6B1CD4]/35'
-                        : 'bg-[#FAF9FE] text-[#645E78] hover:text-[#18122B]'
-                    }`}
-                  >
-                    {POSTER_THEME_STYLES[themeKey].label}
-                  </button>
-                ))}
+            {/* 6-Template Visual Gallery */}
+            <div>
+              <p className="mb-2 text-[11px] font-semibold text-[#18122B]">
+                Choose Template
+              </p>
+              <div
+                className="grid grid-cols-3 gap-2"
+                role="group"
+                aria-label="Instagram poster templates"
+              >
+                {POSTER_TEMPLATES.map((tpl) => {
+                  const active = tpl.id === selectedTemplateId;
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      data-testid={`ig-template-${tpl.id}`}
+                      aria-pressed={active}
+                      onClick={() => handleSelectTemplate(tpl.id)}
+                      title={tpl.description}
+                      className={`group rounded-xl border p-1.5 text-left transition-all ${
+                        active
+                          ? 'border-[#6B1CD4] bg-[#F8F4FF] ring-2 ring-[#6B1CD4]/20'
+                          : 'border-[#ECE8F6] bg-[#FCFBFE] hover:border-[#C4B5FD]'
+                      }`}
+                    >
+                      <TemplateMiniPreview template={tpl} />
+                      <span
+                        className={`mt-1.5 block truncate text-[10px] font-semibold ${
+                          active ? 'text-[#6B1CD4]' : 'text-[#463F59]'
+                        }`}
+                      >
+                        {tpl.shortLabel}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Rent Highlight Style & Brand Color Presets */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 border-t border-[#F2EFFA] pt-3">
+              <div>
+                <p className="mb-1.5 text-[11px] font-semibold text-[#18122B]">
+                  Rent Highlight
+                </p>
+                <div
+                  className="inline-flex w-full rounded-lg bg-[#F4EEFE] p-0.5"
+                  role="group"
+                  aria-label="Rent highlight style"
+                >
+                  {(['solid', 'outlined', 'minimal'] as RentHighlightStyle[]).map((style) => {
+                    const active = rentHighlightStyle === style;
+                    return (
+                      <button
+                        key={style}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setRentHighlightStyle(style)}
+                        className={`flex-1 rounded-md px-2 py-1 text-[11px] font-semibold capitalize transition-colors ${
+                          active
+                            ? 'bg-white text-[#6B1CD4] shadow-2xs'
+                            : 'text-[#645E78] hover:text-[#18122B]'
+                        }`}
+                      >
+                        {style}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
+              <div>
+                <p className="mb-1.5 text-[11px] font-semibold text-[#18122B]">
+                  Brand Color
+                </p>
+                <div
+                  className="flex items-center gap-1.5 pt-0.5"
+                  role="group"
+                  aria-label="Poster brand color"
+                >
+                  {POSTER_BRAND_COLOR_PRESETS.map((preset) => {
+                    const active = brandColor.toUpperCase() === preset.primary.toUpperCase();
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        aria-label={`Use ${preset.label} accent color`}
+                        aria-pressed={active}
+                        title={preset.label}
+                        onClick={() => setBrandColor(preset.primary)}
+                        className={`h-6 w-6 rounded-full border-2 transition-transform ${
+                          active
+                            ? 'scale-110 border-[#18122B] ring-2 ring-[#6B1CD4]/25'
+                            : 'border-white shadow-xs hover:scale-105'
+                        }`}
+                        style={{ backgroundColor: preset.primary }}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Show / Hide Optional Poster Fields */}
+            <div className="border-t border-[#F2EFFA] pt-3">
+              <p className="mb-1.5 text-[11px] font-semibold text-[#18122B]">
+                Show / Hide Poster Fields
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {POSTER_FIELD_TOGGLES.map((item) => {
+                  const enabled = fieldVisibility[item.key];
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      aria-pressed={enabled}
+                      onClick={() => toggleFieldVisibility(item.key)}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition-colors ${
+                        enabled
+                          ? 'border-[#6B1CD4]/35 bg-[#F4EEFE] text-[#4C1D95]'
+                          : 'border-[#ECE8F6] bg-[#FAF9FE] text-[#8B849E] hover:text-[#463F59]'
+                      }`}
+                    >
+                      {enabled && <Check className="h-2.5 w-2.5" aria-hidden="true" />}
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Download HD JPEG */}
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <span className="text-[11px] text-[#645E78] tabular-nums">
+                HD Output: {posterAspect === '1:1' ? '1080×1080' : '1080×1350'} JPEG
+              </span>
               <button
                 type="button"
                 data-testid="instagram-download-poster-btn"
                 onClick={() => void handleDownloadPoster()}
                 disabled={!selectedListing || downloadingPoster}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#ECE8F6] bg-[#FAF9FE] px-2.5 text-[11px] font-semibold text-[#6B1CD4] hover:bg-[#F4EEFE] disabled:opacity-50 whitespace-nowrap"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#6B1CD4]/30 bg-[#F4EEFE] px-3 text-[11px] font-semibold text-[#6B1CD4] hover:bg-[#EAE0FD] disabled:opacity-50 whitespace-nowrap"
               >
                 {downloadingPoster ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                 ) : (
                   <Download className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
-                <span>Download JPEG ({posterAspect === '1:1' ? '1080×1080' : '1080×1350'})</span>
+                <span>Download HD JPEG</span>
               </button>
             </div>
 
-            {/* Instagram Card Mockup Frame */}
+            {/* Instagram Card Mockup Frame with Exact Pixel-for-Pixel Canvas Preview */}
             <div
               data-testid="instagram-poster-preview"
-              className="mt-4 mx-auto max-w-[400px] overflow-hidden rounded-2xl border border-[#ECE8F6] bg-white shadow-xs"
+              className="mx-auto max-w-[400px] overflow-hidden rounded-2xl border border-[#ECE8F6] bg-white shadow-xs"
             >
               {/* IG Profile Header */}
               <div className="flex items-center justify-between px-3.5 py-2.5">
@@ -2005,83 +2365,43 @@ export const CrmInstagramMarketing: React.FC<CrmInstagramMarketingProps> = ({
                 )}
               </div>
 
-              {/* Poster Visual Surface */}
+              {/* Exact Canvas Poster Surface */}
               <div
-                className={`relative w-full overflow-hidden ${activeTheme.frameBg} ${
+                className={`relative w-full overflow-hidden bg-[#18122B] ${
                   posterAspect === '4:5' ? 'aspect-[4/5]' : 'aspect-square'
                 }`}
               >
-                {selectedListing && activePreviewImage ? (
-                  <SafeImage
-                    src={activePreviewImage}
-                    alt={posterHeadline || selectedListing.title}
-                    className="h-full w-full object-cover"
-                  />
+                {selectedListing ? (
+                  <>
+                    <canvas
+                      ref={canvasPreviewRef}
+                      data-testid="instagram-poster-canvas"
+                      aria-label={`Live Instagram poster preview for ${selectedListing.code} using ${selectedTemplate.name} template`}
+                      className="block h-full w-full object-contain"
+                    />
+                    {previewRendering && (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-md bg-black/60 px-2 py-1 text-[10px] font-semibold text-white"
+                      >
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        <span>Rendering…</span>
+                      </div>
+                    )}
+                    {previewError && (
+                      <div className="absolute inset-x-3 bottom-3 rounded-lg bg-red-900/90 px-3 py-2 text-[11px] font-medium text-white">
+                        {previewError}
+                      </div>
+                    )}
+                  </>
                 ) : (
                   <div className="flex h-full w-full flex-col items-center justify-center p-6 text-center text-white/80">
                     <Instagram className="mb-2 h-8 w-8 opacity-75" aria-hidden="true" />
                     <p className="text-xs font-semibold">
-                      {selectedListing
-                        ? 'No photo uploaded for this listing'
-                        : 'Select a property or roommate listing'}
+                      Select a property or roommate listing to preview
                     </p>
                   </div>
                 )}
-
-                {/* Measured Contrast Scrim */}
-                <div className={`pointer-events-none absolute inset-0 ${activeTheme.scrimClass}`} />
-
-                {/* Poster Overlay Typography */}
-                <div className="absolute inset-0 flex flex-col justify-between p-4">
-                  <div className="flex items-start justify-between gap-2">
-                    <span
-                      className={`inline-flex items-center rounded-lg px-2.5 py-1 text-[11px] font-bold shadow-xs ${activeTheme.badgeClass}`}
-                    >
-                      {posterBadgeText || selectedListing?.badgeText || 'Pune Rental'}
-                    </span>
-                    {selectedListing && (
-                      <span className="rounded-lg bg-black/55 px-2 py-1 text-[11px] font-bold text-white tabular-nums">
-                        {selectedListing.code}
-                      </span>
-                    )}
-                  </div>
-
-                  <div>
-                    {selectedListing && (
-                      <div className="flex flex-wrap items-baseline justify-between gap-2">
-                        <p className="font-display text-2xl font-extrabold tracking-tight text-white tabular-nums">
-                          {formatINR(selectedListing.monthlyRent)}
-                          <span className="text-xs font-medium text-white/85">/month</span>
-                        </p>
-                        {typeof selectedListing.deposit === 'number' && selectedListing.deposit > 0 && (
-                          <span className="rounded-md bg-black/45 px-2 py-0.5 text-[11px] font-semibold text-white/95 tabular-nums">
-                            Deposit: {formatINR(selectedListing.deposit)}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                    <p className={`mt-1 font-display text-base font-bold leading-snug line-clamp-2 ${activeTheme.textPrimary}`}>
-                      {posterHeadline || selectedListing?.title || 'Select a listing to preview'}
-                    </p>
-                    <p className={`mt-1 text-xs line-clamp-1 ${activeTheme.textMuted}`}>
-                      {posterSubheadline ||
-                        (selectedListing
-                          ? [selectedListing.propertyType, selectedListing.locality, selectedListing.furnishing]
-                              .filter(Boolean)
-                              .join(' · ')
-                          : 'Approved Pune Flats & Roommates')}
-                    </p>
-
-                    <div className="mt-3 flex items-center justify-between gap-2 border-t border-white/20 pt-2.5 text-[11px]">
-                      <span className="font-semibold text-white/95 tabular-nums">
-                        Enquire: {WITHBROKER_ENQUIRY_PHONE}
-                      </span>
-                      <span className={`rounded-md px-2 py-0.5 font-bold ${activeTheme.footerPill}`}>
-                        withbrokers.in
-                      </span>
-                    </div>
-                  </div>
-                </div>
               </div>
 
               {/* Instagram Interaction Chrome */}

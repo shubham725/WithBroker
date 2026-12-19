@@ -4,6 +4,7 @@ import type { AdminPropertyRecord } from '../types/property';
 import type { RoommateListingRecord } from '../types/roommate';
 import {
   DEFAULT_INSTAGRAM_CONNECTION,
+  detectInstagramListingConflicts,
   filterSelectableListings,
   formatHashtagsBlock,
   generateInstagramCaption,
@@ -274,3 +275,71 @@ test('summarizeInstagramQueue computes exact counts without fabricated numbers',
     scheduled: 1,
   });
 });
+
+test('generateInstagramCaption formats dates naturally, omits missing fields, and matches clean emoji format', () => {
+  const [roommate, property] = getEligibleInstagramListings(
+    [
+      makeProperty({
+        propertyType: '1RK',
+        locality: 'Warje',
+        monthlyRent: 11000,
+        securityDeposit: undefined,
+        furnishing: 'Unfurnished',
+        brokerageStatus: 'Applicable',
+        brokerageAmount: 11000,
+        availableFrom: '2026-12-15',
+      }),
+    ],
+    [makeRoommate({ availableFrom: '2026-12-20' })]
+  );
+
+  const propCaption = generateInstagramCaption({ ...property, furnishing: '' });
+  assert.match(propCaption, /^🏠 1RK Flat Available for Rent – Warje, Pune/);
+  assert.match(propCaption, /💰 Rent: ₹11,000\/month/);
+  assert.doesNotMatch(propCaption, /Deposit:/);
+  assert.doesNotMatch(propCaption, /Furnishing:/);
+  assert.match(propCaption, /📅 Available from: 15 Dec 2026/);
+  assert.doesNotMatch(propCaption, /Zero Brokerage/);
+  assert.match(propCaption, /🌐 withbrokers\.in/);
+
+  const rmCaption = generateInstagramCaption(roommate);
+  assert.match(rmCaption, /^🤝 Room Available/);
+  assert.match(rmCaption, /📅 Available from: 20 Dec 2026/);
+});
+
+test('detectInstagramListingConflicts catches rent, deposit, brokerage, photo, and title conflicts', () => {
+  const [listing] = getEligibleInstagramListings(
+    [
+      makeProperty({
+        title: 'Extremely Long Property Title That Repeats Locality Name And Details In Viman Nagar Pune',
+        monthlyRent: 28000,
+        securityDeposit: 400000, // > 12x rent
+        brokerageStatus: 'No Brokerage',
+        brokerageAmount: 14000, // conflicts with No Brokerage
+        fullDescription: 'Rent: ₹30,000 and deposit ₹75,000. Brokerage applicable for direct deals.',
+        images: [],
+      }),
+    ],
+    []
+  );
+
+  const conflicts = detectInstagramListingConflicts(
+    listing,
+    '💰 Rent: ₹26,000/month\n🔐 Deposit: ₹60,000'
+  );
+  const ids = new Set(conflicts.map((c) => c.id));
+  assert.ok(ids.has('missing-photo'));
+  assert.ok(ids.has('long-title'));
+  assert.ok(ids.has('rent-desc-conflict'));
+  assert.ok(ids.has('rent-caption-conflict'));
+  assert.ok(ids.has('deposit-ratio'));
+  assert.ok(ids.has('deposit-desc-conflict'));
+  assert.ok(ids.has('deposit-caption-conflict'));
+  assert.ok(ids.has('brokerage-amount-conflict'));
+  assert.ok(ids.has('brokerage-text-conflict'));
+
+  // Clean listing with matching caption has zero conflicts
+  const [clean] = getEligibleInstagramListings([makeProperty()], []);
+  assert.deepEqual(detectInstagramListingConflicts(clean, generateInstagramCaption(clean)), []);
+});
+
