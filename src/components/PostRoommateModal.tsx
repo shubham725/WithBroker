@@ -89,7 +89,7 @@ function createInitialForm(
       location: editing.location,
       buildingName: editing.buildingName ?? '',
       showExactAddress: editing.showExactAddress,
-      showPublicContact: editing.showPublicContact,
+      showPublicContact: (editing.flatOccupancy || 'Pre-Occupied Flat') === 'Pre-Occupied Flat',
       rent: String(editing.rent),
       deposit: String(editing.deposit),
       brokerage: String(editing.brokerage),
@@ -131,7 +131,7 @@ function createInitialForm(
     location: 'Karve Nagar',
     buildingName: '',
     showExactAddress: true,
-    showPublicContact: false,
+    showPublicContact: true,
     rent: '',
     deposit: '',
     brokerage: '0',
@@ -304,6 +304,7 @@ export const PostRoommateModal: React.FC<PostRoommateModalProps> = ({
     const payloadToValidate: RoommateSubmissionInput = {
       ...form,
       listingType: 'have_room',
+      showPublicContact: (form.flatOccupancy || 'Pre-Occupied Flat') === 'Pre-Occupied Flat',
       whatsappNumber: form.whatsappNumber.trim() || form.contactNumber.trim(),
       gender:
         form.preferredGender === 'Male' || form.preferredGender === 'Female'
@@ -1091,18 +1092,25 @@ export const PostRoommateModal: React.FC<PostRoommateModalProps> = ({
                     />
                     <span>Show lane / road / society address on the public listing</span>
                   </label>
-                  <label className="flex cursor-pointer items-start gap-2.5">
-                    <input
-                      type="checkbox"
-                      checked={form.showPublicContact}
-                      onChange={(e) => setField('showPublicContact', e.target.checked)}
-                      className="mt-0.5 h-4 w-4 rounded accent-[#6B1CD4]"
-                    />
-                    <span>
-                      Show my mobile number(s) publicly like Telegram posts (unchecked = inquiries
-                      routed safely via WithBroker WhatsApp)
-                    </span>
-                  </label>
+                  {(form.flatOccupancy || 'Pre-Occupied Flat') === 'Pre-Occupied Flat' ? (
+                    <div className="flex items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-emerald-900">
+                      <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+                      <span>
+                        <strong>Direct WhatsApp (Pre-Occupied Flat):</strong> Clicking the WhatsApp
+                        button on your flat redirects messages <strong>directly to your posted
+                        mobile number</strong> — never to WithBroker.
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="flex items-start gap-2.5 rounded-lg border border-[#6B1CD4]/20 bg-[#FAF7FF] px-3 py-2 text-[#524F61]">
+                      <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#6B1CD4]" aria-hidden="true" />
+                      <span>
+                        <strong>New Flat Coordination:</strong> Direct room partner WhatsApp routing
+                        is enabled for <strong>Pre-Occupied Flat</strong> listings only. New Flat
+                        inquiries are handled via WithBroker WhatsApp.
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {!user && !isEditing && (
@@ -1129,7 +1137,7 @@ export const PostRoommateModal: React.FC<PostRoommateModalProps> = ({
         {!submittedCode && (
           <div className="flex flex-col-reverse gap-2.5 border-t border-[#090A14]/8 bg-white px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-6">
             <p className="text-[11px] text-[#5C5E6B]">
-              Verified quickly · Active 30 days
+              Free · Direct Connect · Verified quickly · Active 30 days
             </p>
             <div className="flex shrink-0 items-center justify-end gap-2.5">
               <button

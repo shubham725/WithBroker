@@ -22,6 +22,7 @@ import {
 import {
   adminDeleteRoommateListing,
   adminEditRoommateListing,
+  adminEnableDirectContactForAllRoommates,
   adminUpdateRoommateReportStatus,
   adminUpdateRoommateStatus,
   listAllAdminRoommatesAndReports,
@@ -42,7 +43,10 @@ import { formatINR } from '../utils/propertyLogic';
 import {
   buildRoommateAdminContactUrl,
   formatRoommateDate,
+  isPreOccupiedRoommateListing,
   isRoommateListingExpired,
+  isWithBrokerPhoneNumber,
+  normalizeIndianPhone10,
 } from '../utils/roommateLogic';
 import { SafeImage } from './SafeImage';
 import { WhatsAppIcon } from './WhatsAppButton';
@@ -101,10 +105,11 @@ export const AdminRoommatePanel: React.FC<AdminRoommatePanelProps> = ({
   const [rejectTarget, setRejectTarget] = useState<RoommateListingRecord | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<RoommateListingRecord | null>(null);
+  const [syncingDirect, setSyncingDirect] = useState(false);
 
   const showToast = (msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast((prev) => (prev === msg ? null : prev)), 3500);
+    window.setTimeout(() => setToast((prev) => (prev === msg ? null : prev)), 5000);
   };
 
   const fetchAll = useCallback(async () => {
@@ -197,6 +202,39 @@ export const AdminRoommatePanel: React.FC<AdminRoommatePanelProps> = ({
       setErrorBanner(err instanceof Error ? err.message : 'Unable to update report.');
     } finally {
       setBusyCode(null);
+    }
+  };
+
+  const handleSyncDirectContacts = async () => {
+    setSyncingDirect(true);
+    setErrorBanner(null);
+    try {
+      const res = await adminEnableDirectContactForAllRoommates();
+      const parts: string[] = [
+        `Updated ${res.updatedCount} Pre-Occupied listing${res.updatedCount === 1 ? '' : 's'} to Direct Partner WhatsApp`,
+      ];
+      if (res.alreadyDirectCount > 0) {
+        parts.push(`${res.alreadyDirectCount} already synced`);
+      }
+      if (res.skippedNewFlatCodes.length > 0) {
+        parts.push(`${res.skippedNewFlatCodes.length} New Flat kept on WithBroker WA`);
+      }
+      showToast(parts.join(' · ') + '.');
+      if (res.skippedWithBrokerCodes.length > 0) {
+        setErrorBanner(
+          `Skipped ${res.skippedWithBrokerCodes.length} Pre-Occupied listing(s) saved with WithBroker number (9834626078): ${res.skippedWithBrokerCodes.join(', ')}. Click Edit on those listings to enter the real flat partner's phone number.`
+        );
+      } else if (res.skippedInvalidCodes.length > 0) {
+        setErrorBanner(
+          `Skipped ${res.skippedInvalidCodes.length} Pre-Occupied listing(s) with missing/invalid phone numbers: ${res.skippedInvalidCodes.join(', ')}.`
+        );
+      }
+      await fetchAll();
+      onDataChanged();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to sync direct contacts.');
+    } finally {
+      setSyncingDirect(false);
     }
   };
 
@@ -296,6 +334,21 @@ export const AdminRoommatePanel: React.FC<AdminRoommatePanelProps> = ({
                 className="h-10 w-full rounded-xl border border-[#090A14]/12 bg-[#F9F8FC] pr-3 pl-9 text-xs text-[#090A14] focus:border-[#6B1CD4] focus:bg-white focus:outline-none"
               />
             </div>
+            <button
+              type="button"
+              disabled={syncingDirect || loading}
+              onClick={() => void handleSyncDirectContacts()}
+              data-testid="admin-sync-direct-contacts-btn"
+              title="Enable direct poster WhatsApp/Call on all existing roommate listings"
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+            >
+              {syncingDirect ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Phone className="h-3.5 w-3.5" />
+              )}
+              <span>Sync Direct Contacts</span>
+            </button>
             <button
               type="button"
               onClick={() => void fetchAll()}
@@ -441,6 +494,23 @@ export const AdminRoommatePanel: React.FC<AdminRoommatePanelProps> = ({
                         {item.shiftingNow && (
                           <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
                             Shifting Now
+                          </span>
+                        )}
+                        {!isPreOccupiedRoommateListing(item) ? (
+                          <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700 ring-1 ring-indigo-600/20">
+                            WithBroker WA (New Flat)
+                          </span>
+                        ) : isWithBrokerPhoneNumber(item.whatsappNumber || item.contactNumber) ? (
+                          <span className="rounded-md bg-red-50 px-2 py-0.5 text-[11px] font-bold text-red-700 ring-1 ring-red-600/20">
+                            WithBroker # — Edit Phone
+                          </span>
+                        ) : item.showPublicContact ? (
+                          <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-600/20">
+                            Direct WA On
+                          </span>
+                        ) : (
+                          <span className="rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800 ring-1 ring-amber-600/20">
+                            Direct WA Pending
                           </span>
                         )}
                       </div>
@@ -786,6 +856,11 @@ const AdminEditRoommateModal: React.FC<AdminEditRoommateModalProps> = ({
   const [preferredOccupation, setPreferredOccupation] = useState<PreferredOccupation>(
     listing.preferredOccupation
   );
+  const [contactNumber, setContactNumber] = useState(listing.contactNumber || '');
+  const [whatsappNumber, setWhatsappNumber] = useState(
+    listing.whatsappNumber || listing.contactNumber || ''
+  );
+  const [secondaryContact, setSecondaryContact] = useState(listing.secondaryContact || '');
   const [description, setDescription] = useState(listing.description);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -813,6 +888,11 @@ const AdminEditRoommateModal: React.FC<AdminEditRoommateModalProps> = ({
         peopleRequired: Number(peopleRequired || 1),
         preferredGender,
         preferredOccupation,
+        contactNumber: normalizeIndianPhone10(contactNumber),
+        whatsappNumber: normalizeIndianPhone10(whatsappNumber || contactNumber),
+        secondaryContact: secondaryContact.trim()
+          ? normalizeIndianPhone10(secondaryContact)
+          : null,
         description,
       });
       await onSaved();
@@ -1005,6 +1085,45 @@ const AdminEditRoommateModal: React.FC<AdminEditRoommateModalProps> = ({
                 className="mt-1 h-10 w-full rounded-xl border border-[#090A14]/15 px-3 text-sm"
               />
             </div>
+          </div>
+          <div>
+            <label className="font-semibold text-[#524F61]">Poster Mobile Number</label>
+            <input
+              type="tel"
+              inputMode="numeric"
+              value={contactNumber}
+              onChange={(e) => setContactNumber(e.target.value)}
+              placeholder="10-digit flatmate phone"
+              className="mt-1 h-10 w-full rounded-xl border border-[#090A14]/15 px-3 text-sm tabular-nums"
+            />
+          </div>
+          <div>
+            <label className="font-semibold text-[#524F61]">Poster WhatsApp Number</label>
+            <input
+              type="tel"
+              inputMode="numeric"
+              value={whatsappNumber}
+              onChange={(e) => setWhatsappNumber(e.target.value)}
+              placeholder="Direct WhatsApp number"
+              className="mt-1 h-10 w-full rounded-xl border border-[#090A14]/15 px-3 text-sm tabular-nums"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="font-semibold text-[#524F61]">Alternate Contact (Optional)</label>
+            <input
+              type="tel"
+              inputMode="numeric"
+              value={secondaryContact}
+              onChange={(e) => setSecondaryContact(e.target.value)}
+              placeholder="Optional second 10-digit mobile"
+              className="mt-1 h-10 w-full rounded-xl border border-[#090A14]/15 px-3 text-sm tabular-nums"
+            />
+            {isWithBrokerPhoneNumber(whatsappNumber || contactNumber) && (
+              <p className="mt-1 text-[11px] font-semibold text-red-600">
+                This is WithBroker&apos;s number (9834626078). Replace it with the real flatmate&apos;s
+                number so messages go directly to them.
+              </p>
+            )}
           </div>
           <div className="sm:col-span-2">
             <label className="font-semibold text-[#524F61]">Description</label>

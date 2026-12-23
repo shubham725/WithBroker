@@ -89,8 +89,8 @@ export const RoommateBannerSection: React.FC<RoommateBannerSectionProps> = ({
                 Looking for a <span className="text-[#6B1CD4]">Room Partner</span> in Pune?
               </h2>
               <p className="mt-2.5 max-w-xl text-sm leading-relaxed text-[#58526A] sm:text-[15px]">
-                Find verified Male &amp; Female roommate vacancies in pre-occupied and new flats
-                across Pune — posted directly by flatmates with clear per-person rent and deposit.
+                Free roommate connect across Pune — find Male &amp; Female vacancies in
+                pre-occupied and new flats and contact the poster directly via WhatsApp or Call.
               </p>
 
               {/* Main Action Buttons */}
@@ -133,10 +133,13 @@ export const RoommateBannerSection: React.FC<RoommateBannerSectionProps> = ({
                 <h3 className="font-display text-sm font-bold text-[#140A29]">
                   Have a room &amp; need a flatmate?
                 </h3>
-                <span className="text-[11px] font-medium text-[#6B1CD4]">Free · No login</span>
+                <span className="text-[11px] font-medium text-[#15803D]">
+                  Free · Direct Connect
+                </span>
               </div>
               <p className="mt-1 text-xs leading-relaxed text-[#544E66]">
-                Post your vacancy in 30 seconds with clear per-person rent, deposit, and facilities.
+                Post your pre-occupied or new flat free in 30 seconds — seekers connect with you
+                directly (no brokerage, no login required).
               </p>
 
               <div className="mt-4 grid grid-cols-2 gap-2.5">

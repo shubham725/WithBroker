@@ -58,7 +58,7 @@ import type {
   RoommateFlatOccupancy,
 } from '../types/roommate';
 import { buildGeneralWhatsAppUrl, formatINR, isPropertyRentedOut } from '../utils/propertyLogic';
-import { buildRoommateWhatsAppUrl, formatRoommateDate } from '../utils/roommateLogic';
+import { formatRoommateDate, getRoommatePrimaryContactUrl } from '../utils/roommateLogic';
 import { PropertyCard } from './PropertyCard';
 import { SafeImage } from './SafeImage';
 import { WhatsAppIcon } from './WhatsAppButton';
@@ -1653,15 +1653,36 @@ export const SeoLandingView: React.FC<SeoLandingViewProps> = ({
                         >
                           View Details
                         </a>
-                        <a
-                          href={buildRoommateWhatsAppUrl(item)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#16A34A] px-3 text-xs font-semibold text-white hover:bg-[#15803D]"
-                        >
-                          <WhatsAppIcon className="h-3.5 w-3.5 text-white" />
-                          <span>WhatsApp</span>
-                        </a>
+                        {(() => {
+                          const contact = getRoommatePrimaryContactUrl(item);
+                          if (contact.url) {
+                            return (
+                              <a
+                                href={contact.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={
+                                  contact.isDirect
+                                    ? `Send WhatsApp directly to ${item.posterFirstName}'s posted flat number`
+                                    : 'Message WithBroker WhatsApp about this New Flat'
+                                }
+                                className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#16A34A] px-3 text-xs font-semibold text-white hover:bg-[#15803D]"
+                              >
+                                <WhatsAppIcon className="h-3.5 w-3.5 text-white" />
+                                <span>WhatsApp</span>
+                              </a>
+                            );
+                          }
+                          return (
+                            <span
+                              title="Room partner's direct WhatsApp number has not been synced yet"
+                              className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-2 text-[11px] font-semibold text-amber-800"
+                            >
+                              <WhatsAppIcon className="h-3.5 w-3.5 text-amber-700" />
+                              <span>WA Pending</span>
+                            </span>
+                          );
+                        })()}
                       </div>
                     </div>
                   </article>
@@ -1678,8 +1699,8 @@ export const SeoLandingView: React.FC<SeoLandingViewProps> = ({
                 : 'No roommate vacancies match this filter'}
             </h2>
             <p className="mx-auto mt-2 max-w-lg text-sm text-[#544E66]">
-              Have a vacant bedroom or looking for a flatmate? Post your requirement free with
-              privacy-protected WhatsApp coordination.
+              Have a vacant bedroom or looking for a flatmate? Post your requirement free and let
+              interested flatmates connect with you directly on WhatsApp &amp; call.
             </p>
             <div className="mt-5 flex flex-wrap justify-center gap-3">
               <button

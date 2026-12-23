@@ -12,6 +12,7 @@ import {
   buildRoommateAdminContactUrl,
   buildRoommateShareText,
   buildRoommateWhatsAppUrl,
+  canEnableDirectContactForRoommate,
   canUserManageRoommateListing,
   computeRoommateStats,
   detectDuplicateRoommateSubmission,
@@ -19,8 +20,12 @@ import {
   generateAutoRoommateDescription,
   getActivePublicRoommates,
   getPublicRoommateShareUrl,
+  getRoommateDirectPhone,
   getRoommateDirectUrl,
+  getRoommatePrimaryContactUrl,
+  isPreOccupiedRoommateListing,
   isRoommateListingExpired,
+  isWithBrokerPhoneNumber,
   sanitizeRoommateForPublic,
   validateRoommateSubmission,
 } from './roommateLogic';
@@ -204,6 +209,52 @@ test('sanitizeRoommateForPublic hides personal phones and exact building name by
   assert.equal(sanitizedConsented.publicBuildingName, 'Satyam Serenity Flat 402');
   assert.equal(sanitizedConsented.publicWhatsappNumber, '9876543210');
   assert.equal(sanitizedConsented.publicSecondaryContact, '8767679125');
+
+  // WithBroker business phone (9834626078) must NEVER leak as a roommate poster's direct contact
+  const adminPhoneRec = makeMasterRecord({
+    whatsappNumber: '9834626078',
+    contactNumber: '9834626078',
+    secondaryContact: '9834626078',
+    showPublicContact: true,
+  });
+  const sanitizedAdminPhone = sanitizeRoommateForPublic(adminPhoneRec);
+  assert.equal(sanitizedAdminPhone.showPublicContact, false);
+  assert.equal(sanitizedAdminPhone.publicWhatsappNumber, null);
+  assert.equal(sanitizedAdminPhone.publicSecondaryContact, null);
+  assert.equal(isWithBrokerPhoneNumber('9834626078'), true);
+  assert.equal(isWithBrokerPhoneNumber('+91 98346 26078'), true);
+  assert.equal(isWithBrokerPhoneNumber('9876543210'), false);
+  assert.equal(
+    canEnableDirectContactForRoommate({ whatsappNumber: '9834626078', contactNumber: '9834626078' }),
+    false
+  );
+  assert.equal(
+    canEnableDirectContactForRoommate({ whatsappNumber: '9876543210', contactNumber: '9876543210' }),
+    true
+  );
+  assert.equal(
+    canEnableDirectContactForRoommate({
+      flatOccupancy: 'New Flat',
+      whatsappNumber: '9876543210',
+      contactNumber: '9876543210',
+    }),
+    false
+  );
+  assert.equal(isPreOccupiedRoommateListing({ flatOccupancy: 'Pre-Occupied Flat' }), true);
+  assert.equal(isPreOccupiedRoommateListing({ flatOccupancy: undefined }), true);
+  assert.equal(isPreOccupiedRoommateListing({ flatOccupancy: 'New Flat' }), false);
+
+  // New Flat must NOT expose poster phone publicly even if showPublicContact was true
+  const newFlatRec = makeMasterRecord({
+    flatOccupancy: 'New Flat',
+    whatsappNumber: '9876543210',
+    secondaryContact: '8767679125',
+    showPublicContact: true,
+  });
+  const sanitizedNewFlat = sanitizeRoommateForPublic(newFlatRec);
+  assert.equal(sanitizedNewFlat.showPublicContact, false);
+  assert.equal(sanitizedNewFlat.publicWhatsappNumber, null);
+  assert.equal(sanitizedNewFlat.publicSecondaryContact, null);
 });
 
 test('expired listings automatically disappear from active search results', () => {
@@ -338,12 +389,95 @@ test('buildRoommateWhatsAppUrl targets 9834626078 with exact pre-filled Listing 
     'Hi, I found your roommate listing on WithBroker. I am interested in Listing ID WB-RM-1001. Please share more details.'
   );
 
-  // Direct owner WhatsApp returns null when not consented
+  // Direct owner WhatsApp returns null when not enabled or when number is WithBroker (9834626078)
   assert.equal(
     buildDirectRoommateWhatsAppUrl({
       listingCode: 'WB-RM-1001',
       showPublicContact: false,
       publicWhatsappNumber: null,
+    }),
+    null
+  );
+  assert.equal(
+    buildDirectRoommateWhatsAppUrl({
+      listingCode: 'WB-RM-1001',
+      showPublicContact: true,
+      publicWhatsappNumber: '9834626078',
+    }),
+    null
+  );
+  assert.equal(
+    getRoommateDirectPhone({
+      showPublicContact: true,
+      publicWhatsappNumber: '9834626078',
+    }),
+    null
+  );
+  assert.equal(
+    getRoommateDirectPhone({
+      showPublicContact: true,
+      publicWhatsappNumber: '9876543210',
+    }),
+    '9876543210'
+  );
+
+  // Roommate primary contact:
+  // - Pre-Occupied Flat strictly routes to poster with flat details in message (never 9834626078)
+  const directPrimary = getRoommatePrimaryContactUrl({
+    listingCode: 'WB-RM-1001',
+    flatOccupancy: 'Pre-Occupied Flat',
+    roomType: '2BHK',
+    location: 'Karve Nagar',
+    rent: 6000,
+    showPublicContact: true,
+    publicWhatsappNumber: '9876543210',
+  });
+  assert.equal(directPrimary.isPreOccupied, true);
+  assert.equal(directPrimary.isDirect, true);
+  assert.ok(directPrimary.url && directPrimary.url.startsWith('https://wa.me/919876543210?text='));
+  const directMsg = decodeURIComponent(directPrimary.url.split('?text=')[1]);
+  assert.ok(directMsg.includes('Pre-Occupied Flat'));
+  assert.ok(directMsg.includes('WB-RM-1001'));
+  assert.ok(directMsg.includes('2BHK'));
+  assert.ok(directMsg.includes('Karve Nagar'));
+  assert.ok(directMsg.includes('6,000'));
+
+  const missingPrimary = getRoommatePrimaryContactUrl({
+    listingCode: 'WB-RM-1001',
+    flatOccupancy: 'Pre-Occupied Flat',
+    showPublicContact: false,
+    publicWhatsappNumber: '9876543210',
+  });
+  assert.equal(missingPrimary.isPreOccupied, true);
+  assert.equal(missingPrimary.isDirect, false);
+  assert.equal(missingPrimary.url, null);
+
+  const blockedWithBrokerPrimary = getRoommatePrimaryContactUrl({
+    listingCode: 'WB-RM-1001',
+    flatOccupancy: 'Pre-Occupied Flat',
+    showPublicContact: true,
+    publicWhatsappNumber: '9834626078',
+  });
+  assert.equal(blockedWithBrokerPrimary.isPreOccupied, true);
+  assert.equal(blockedWithBrokerPrimary.isDirect, false);
+  assert.equal(blockedWithBrokerPrimary.url, null);
+
+  // - New Flat routes to WithBroker WhatsApp (9834626078), never directly to poster
+  const newFlatPrimary = getRoommatePrimaryContactUrl({
+    listingCode: 'WB-RM-2001',
+    flatOccupancy: 'New Flat',
+    showPublicContact: true,
+    publicWhatsappNumber: '9876543210',
+  });
+  assert.equal(newFlatPrimary.isPreOccupied, false);
+  assert.equal(newFlatPrimary.isDirect, false);
+  assert.ok(newFlatPrimary.url && newFlatPrimary.url.startsWith('https://wa.me/919834626078?text='));
+  assert.equal(
+    buildDirectRoommateWhatsAppUrl({
+      listingCode: 'WB-RM-2001',
+      flatOccupancy: 'New Flat',
+      showPublicContact: true,
+      publicWhatsappNumber: '9876543210',
     }),
     null
   );

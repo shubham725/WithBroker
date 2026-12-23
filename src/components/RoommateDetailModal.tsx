@@ -23,16 +23,13 @@ import { submitRoommateReport } from '../lib/roommateRepo';
 import type { PublicRoommateListing } from '../types/roommate';
 import { formatINR } from '../utils/propertyLogic';
 import {
-  buildDirectRoommateWhatsAppUrl,
   buildRoommateShareText,
   buildRoommateShareWhatsAppUrl,
-  buildRoommateWhatsAppUrl,
   formatRoommateDate,
+  getRoommateDirectPhone,
+  getRoommatePrimaryContactUrl,
 } from '../utils/roommateLogic';
-import {
-  decorateWhatsAppUrlWithAttribution,
-  trackInstagramWhatsAppClick,
-} from '../utils/instagramAttributionClient';
+import { trackInstagramWhatsAppClick } from '../utils/instagramAttributionClient';
 import { SafeImage } from './SafeImage';
 import { WhatsAppIcon } from './WhatsAppButton';
 import { pushDataLayerEvent, trackAnalyticsEvent } from '../lib/analyticsTracker';
@@ -98,11 +95,9 @@ export const RoommateDetailModal: React.FC<RoommateDetailModalProps> = ({
     listing.preferredGender === 'Any' ? 'Roommate' : `${listing.preferredGender} Roommate`;
   const headline = `${listing.peopleRequired} ${genderLabel}${listing.peopleRequired > 1 ? 's' : ''} Required · ${listing.roomType}`;
 
-  const withBrokerWaUrl = decorateWhatsAppUrlWithAttribution(
-    buildRoommateWhatsAppUrl(listing),
-    listing.listingCode
-  );
-  const directWaUrl = buildDirectRoommateWhatsAppUrl(listing);
+  const primaryContact = getRoommatePrimaryContactUrl(listing);
+  const directWaUrl = primaryContact.isDirect ? primaryContact.url : null;
+  const directPhone = getRoommateDirectPhone(listing);
   const shareWaUrl = buildRoommateShareWhatsAppUrl(listing);
 
   const handleCopyShare = async () => {
@@ -319,39 +314,27 @@ export const RoommateDetailModal: React.FC<RoommateDetailModalProps> = ({
             </p>
           </div>
 
-          {/* Direct Contact (ONLY if poster opted into showing numbers publicly) */}
-          {listing.showPublicContact && listing.publicWhatsappNumber ? (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5">
-              <p className="text-xs font-bold text-emerald-900">Direct Flatmate Contact</p>
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <a
-                  href={`tel:+91${listing.publicWhatsappNumber}`}
-                  onClick={() => {
-                    void trackAnalyticsEvent('phone_call_click', {
-                      propertyCode: listing.listingCode,
-                      locality: listing.location,
-                      propertyType: listing.roomType,
-                      channel: 'roommate_direct_call',
-                    });
-                    pushDataLayerEvent('roommate_call_click', {
-                      listing_code: listing.listingCode,
-                      locality: listing.location,
-                    });
-                  }}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-white px-3 text-xs font-bold text-[#090A14] ring-1 ring-emerald-300 tabular-nums hover:bg-emerald-100"
-                >
-                  <Phone className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                  <span>{listing.publicWhatsappNumber}</span>
-                </a>
-                {listing.publicSecondaryContact && (
+          {/* Direct Contact: strictly for Pre-Occupied Flat listings */}
+          {primaryContact.isPreOccupied ? (
+            directWaUrl && directPhone ? (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-emerald-900">
+                    Direct Connect with {listing.posterFirstName || 'Flat Partner'}
+                  </p>
+                  <span className="text-[11px] font-semibold text-emerald-700">
+                    Pre-Occupied Flat · Free
+                  </span>
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
                   <a
-                    href={`tel:+91${listing.publicSecondaryContact}`}
+                    href={`tel:+91${directPhone}`}
                     onClick={() => {
                       void trackAnalyticsEvent('phone_call_click', {
                         propertyCode: listing.listingCode,
                         locality: listing.location,
                         propertyType: listing.roomType,
-                        channel: 'roommate_secondary_call',
+                        channel: 'roommate_direct_call',
                       });
                       pushDataLayerEvent('roommate_call_click', {
                         listing_code: listing.listingCode,
@@ -361,18 +344,49 @@ export const RoommateDetailModal: React.FC<RoommateDetailModalProps> = ({
                     className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-white px-3 text-xs font-bold text-[#090A14] ring-1 ring-emerald-300 tabular-nums hover:bg-emerald-100"
                   >
                     <Phone className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                    <span>{listing.publicSecondaryContact}</span>
+                    <span>{directPhone}</span>
                   </a>
-                )}
+                  {listing.publicSecondaryContact &&
+                    listing.publicSecondaryContact !== '9834626078' && (
+                      <a
+                        href={`tel:+91${listing.publicSecondaryContact}`}
+                        onClick={() => {
+                          void trackAnalyticsEvent('phone_call_click', {
+                            propertyCode: listing.listingCode,
+                            locality: listing.location,
+                            propertyType: listing.roomType,
+                            channel: 'roommate_secondary_call',
+                          });
+                          pushDataLayerEvent('roommate_call_click', {
+                            listing_code: listing.listingCode,
+                            locality: listing.location,
+                          });
+                        }}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-white px-3 text-xs font-bold text-[#090A14] ring-1 ring-emerald-300 tabular-nums hover:bg-emerald-100"
+                      >
+                        <Phone className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                        <span>{listing.publicSecondaryContact}</span>
+                      </a>
+                    )}
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                <p>
+                  <strong>Direct room partner WhatsApp pending:</strong> Inquiries for Pre-Occupied
+                  Flats go directly to the person who posted the room (not to WithBroker). This
+                  older listing ({listing.listingCode}) does not have a direct poster number synced
+                  yet.
+                </p>
+              </div>
+            )
           ) : (
             <div className="flex items-start gap-2.5 rounded-xl border border-[#6B1CD4]/15 bg-[#FAF7FF] p-3.5 text-xs text-[#524F61]">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#6B1CD4]" aria-hidden="true" />
               <p>
-                <strong>Privacy Protected:</strong> Personal phone numbers are kept hidden. Message
-                WithBroker on WhatsApp with Listing ID <strong>{listing.listingCode}</strong> to
-                connect safely.
+                <strong>New Flat Coordination:</strong> Message WithBroker on WhatsApp with Listing
+                ID <strong>{listing.listingCode}</strong> to coordinate for this new flat.
               </p>
             </div>
           )}
@@ -448,54 +462,70 @@ export const RoommateDetailModal: React.FC<RoommateDetailModalProps> = ({
 
         {/* Sticky Footer CTAs */}
         <div className="flex flex-wrap items-center gap-2 border-t border-[#090A14]/8 bg-white px-5 py-3.5">
-          <a
-            href={withBrokerWaUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            data-testid="roommate-whatsapp-cta"
-            onClick={() => {
-              trackInstagramWhatsAppClick(listing.listingCode);
-              void trackAnalyticsEvent('whatsapp_click', {
-                propertyCode: listing.listingCode,
-                locality: listing.location,
-                propertyType: listing.roomType,
-                channel: 'roommate_whatsapp',
-              });
-              pushDataLayerEvent('roommate_whatsapp_click', {
-                listing_code: listing.listingCode,
-                locality: listing.location,
-                source: 'helpdesk',
-              });
-            }}
-            className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-[#16A34A] px-4 text-xs font-bold text-white shadow-xs transition-colors hover:bg-[#15803D] sm:text-sm"
-          >
-            <WhatsAppIcon className="h-4 w-4 text-white" />
-            <span>Contact on WhatsApp</span>
-          </a>
+          {primaryContact.url ? (
+            <>
+              <a
+                href={primaryContact.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid={
+                  primaryContact.isDirect
+                    ? 'roommate-direct-whatsapp-cta'
+                    : 'roommate-whatsapp-cta'
+                }
+                onClick={() => {
+                  trackInstagramWhatsAppClick(listing.listingCode);
+                  void trackAnalyticsEvent('whatsapp_click', {
+                    propertyCode: listing.listingCode,
+                    locality: listing.location,
+                    propertyType: listing.roomType,
+                    channel: primaryContact.isDirect ? 'roommate_direct_wa' : 'roommate_whatsapp',
+                  });
+                  pushDataLayerEvent('roommate_whatsapp_click', {
+                    listing_code: listing.listingCode,
+                    locality: listing.location,
+                    source: primaryContact.isDirect ? 'direct' : 'helpdesk',
+                  });
+                }}
+                className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-[#16A34A] px-4 text-xs font-bold text-white shadow-xs transition-colors hover:bg-[#15803D] sm:text-sm"
+              >
+                <WhatsAppIcon className="h-4 w-4 text-white" />
+                <span>{primaryContact.isDirect ? 'WhatsApp Room Partner' : 'WhatsApp'}</span>
+              </a>
 
-          {directWaUrl && (
-            <a
-              href={directWaUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={() => {
-                void trackAnalyticsEvent('whatsapp_click', {
-                  propertyCode: listing.listingCode,
-                  locality: listing.location,
-                  propertyType: listing.roomType,
-                  channel: 'roommate_direct_wa',
-                });
-                pushDataLayerEvent('roommate_whatsapp_click', {
-                  listing_code: listing.listingCode,
-                  locality: listing.location,
-                  source: 'direct',
-                });
-              }}
-              className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+              {primaryContact.isDirect && directPhone && (
+                <a
+                  href={`tel:+91${directPhone}`}
+                  data-testid="roommate-direct-call-cta"
+                  onClick={() => {
+                    void trackAnalyticsEvent('phone_call_click', {
+                      propertyCode: listing.listingCode,
+                      locality: listing.location,
+                      propertyType: listing.roomType,
+                      channel: 'roommate_direct_call',
+                    });
+                    pushDataLayerEvent('roommate_call_click', {
+                      listing_code: listing.listingCode,
+                      locality: listing.location,
+                    });
+                  }}
+                  className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                >
+                  <Phone className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                  <span>Call</span>
+                </a>
+              )}
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled
+              data-testid="roommate-direct-pending-notice"
+              className="inline-flex h-11 flex-1 cursor-not-allowed items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 text-xs font-semibold text-amber-800"
             >
-              <WhatsAppIcon className="h-4 w-4 text-[#16A34A]" />
-              <span>Direct WhatsApp</span>
-            </a>
+              <WhatsAppIcon className="h-4 w-4 text-amber-700" />
+              <span>WhatsApp Pending</span>
+            </button>
           )}
 
           <button

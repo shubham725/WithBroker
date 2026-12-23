@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   Loader2,
   MapPin,
+  Phone,
   Plus,
   RotateCcw,
   Share2,
@@ -24,9 +25,10 @@ import {
 import { formatINR } from '../utils/propertyLogic';
 import {
   INITIAL_ROOMMATE_FILTERS,
-  buildRoommateWhatsAppUrl,
   filterAndSortRoommates,
   formatRoommateDate,
+  getRoommateDirectPhone,
+  getRoommatePrimaryContactUrl,
 } from '../utils/roommateLogic';
 import { SafeImage } from './SafeImage';
 import { WhatsAppIcon } from './WhatsAppButton';
@@ -120,8 +122,8 @@ export const RoommateSection: React.FC<RoommateSectionProps> = ({
               Roommate <span className="text-[#6B1CD4]">Vacancies</span> in Pune
             </h2>
             <p className="mt-1.5 max-w-2xl text-sm text-[#544E66]">
-              Verified openings in pre-occupied and new flats with per-person rent, deposit,
-              facilities, and joining dates.
+              Free roommate listings across Pune — connect directly with the person who posted a
+              pre-occupied or new room, with clear per-person rent, deposit, and joining dates.
             </p>
           </div>
 
@@ -411,8 +413,8 @@ export const RoommateSection: React.FC<RoommateSectionProps> = ({
             Showing <strong className="text-[#140A29] tabular-nums">{filteredListings.length}</strong>{' '}
             active {filteredListings.length === 1 ? 'vacancy' : 'vacancies'}
           </p>
-          <p className="text-[11px] text-[#7A7190]">
-            Verified by WithBroker before publishing
+          <p className="text-[11px] font-medium text-[#15803D]">
+            Free · Zero Brokerage · Direct Connect with Poster
           </p>
         </div>
 
@@ -484,6 +486,8 @@ export const RoommateSection: React.FC<RoommateSectionProps> = ({
                   ? 'Roommate'
                   : `${item.preferredGender} Roommate`;
               const headline = `${item.peopleRequired} ${genderHeadline}${item.peopleRequired > 1 ? 's' : ''} Required · ${item.roomType}`;
+              const primaryContact = getRoommatePrimaryContactUrl(item);
+              const directPhone = getRoommateDirectPhone(item);
 
               const visibleFacilities = (item.facilities || []).slice(0, 3);
               const extraFacCount = Math.max(0, (item.facilities || []).length - 3);
@@ -618,9 +622,23 @@ export const RoommateSection: React.FC<RoommateSectionProps> = ({
                         <Calendar className="h-3.5 w-3.5 text-[#6B1CD4]" aria-hidden="true" />
                         <span>Joining {formatRoommateDate(item.availableFrom)}</span>
                       </span>
-                      {item.shiftingNow && (
+                      {primaryContact.isPreOccupied ? (
+                        primaryContact.isDirect ? (
+                          <span className="text-[11px] font-semibold text-[#15803D]">
+                            Direct to Flat Partner
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-medium text-amber-700">
+                            Partner WA pending
+                          </span>
+                        )
+                      ) : item.shiftingNow ? (
                         <span className="text-[11px] font-semibold text-[#15803D]">
                           Shifting Now
+                        </span>
+                      ) : (
+                        <span className="text-[11px] font-medium text-[#7A7190]">
+                          New Flat · Free
                         </span>
                       )}
                     </div>
@@ -639,15 +657,49 @@ export const RoommateSection: React.FC<RoommateSectionProps> = ({
                         Details
                       </a>
 
-                      <a
-                        href={buildRoommateWhatsAppUrl(item)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#16A34A] px-3 text-xs sm:text-[13px] font-semibold text-white transition-colors hover:bg-[#15803D]"
-                      >
-                        <WhatsAppIcon className="h-3.5 w-3.5 text-white" />
-                        <span>WhatsApp</span>
-                      </a>
+                      {primaryContact.url ? (
+                        <a
+                          href={primaryContact.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          data-testid={
+                            primaryContact.isDirect
+                              ? `roommate-card-direct-wa-${item.listingCode}`
+                              : `roommate-card-wa-${item.listingCode}`
+                          }
+                          title={
+                            primaryContact.isDirect
+                              ? `Send WhatsApp directly to ${item.posterFirstName}'s posted flat number`
+                              : 'Message WithBroker WhatsApp about this New Flat'
+                          }
+                          className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#16A34A] px-3 text-xs sm:text-[13px] font-semibold text-white transition-colors hover:bg-[#15803D]"
+                        >
+                          <WhatsAppIcon className="h-3.5 w-3.5 text-white" />
+                          <span>WhatsApp</span>
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled
+                          data-testid={`roommate-card-wa-pending-${item.listingCode}`}
+                          title="Room partner's direct WhatsApp number has not been synced for this older listing yet"
+                          className="inline-flex min-h-[40px] flex-1 cursor-not-allowed items-center justify-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 text-xs font-semibold text-amber-800"
+                        >
+                          <WhatsAppIcon className="h-3.5 w-3.5 text-amber-700" />
+                          <span>WA Pending</span>
+                        </button>
+                      )}
+
+                      {primaryContact.isDirect && directPhone && (
+                        <a
+                          href={`tel:+91${directPhone}`}
+                          aria-label={`Call ${item.posterFirstName} directly`}
+                          title={`Call ${item.posterFirstName} directly`}
+                          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-700 transition-colors hover:bg-emerald-100"
+                        >
+                          <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+                        </a>
+                      )}
 
                       <button
                         type="button"

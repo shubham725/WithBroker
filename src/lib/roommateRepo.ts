@@ -33,10 +33,13 @@ import type {
 } from '../types/roommate';
 import {
   ROOMMATE_DEFAULT_EXPIRY_DAYS,
+  canEnableDirectContactForRoommate,
   computeRoommateStats,
   detectDuplicateRoommateSubmission,
   generateAutoRoommateDescription,
   getActivePublicRoommates,
+  isPreOccupiedRoommateListing,
+  isWithBrokerPhoneNumber,
   normalizeIndianPhone10,
   sanitizeRoommateForPublic,
 } from '../utils/roommateLogic';
@@ -524,7 +527,11 @@ export async function submitRoommateListing(
     localitySlug: area.slug,
     buildingName: input.buildingName.trim() ? input.buildingName.trim().slice(0, 160) : null,
     showExactAddress: Boolean(input.showExactAddress),
-    showPublicContact: Boolean(input.showPublicContact),
+    showPublicContact: canEnableDirectContactForRoommate({
+      flatOccupancy: (input.flatOccupancy || 'Pre-Occupied Flat') as RoommateFlatOccupancy,
+      whatsappNumber,
+      contactNumber,
+    }),
     rent: Math.round(Number(input.rent)),
     deposit: Math.round(Number(input.deposit || '0')),
     brokerage: Math.round(Number(input.brokerage || '0')),
@@ -650,7 +657,11 @@ export async function updateMyRoommateListing(
     localitySlug: area.slug,
     buildingName: input.buildingName.trim() ? input.buildingName.trim().slice(0, 160) : null,
     showExactAddress: Boolean(input.showExactAddress),
-    showPublicContact: Boolean(input.showPublicContact),
+    showPublicContact: canEnableDirectContactForRoommate({
+      flatOccupancy: (input.flatOccupancy || existing.flatOccupancy || 'Pre-Occupied Flat') as RoommateFlatOccupancy,
+      whatsappNumber,
+      contactNumber,
+    }),
     rent: Math.round(Number(input.rent)),
     deposit: Math.round(Number(input.deposit || '0')),
     brokerage: Math.round(Number(input.brokerage || '0')),
@@ -968,8 +979,15 @@ export async function adminUpdateRoommateStatus(
   const raw = snap.data() as Record<string, unknown>;
   const existingRecord = mapDocToMasterRoommate(listingCode, raw);
 
+  const directEnabled = canEnableDirectContactForRoommate(existingRecord);
+  const nextRecordForPublic: RoommateListingRecord = {
+    ...existingRecord,
+    showPublicContact: directEnabled,
+  };
+
   const updatedMasterData: Record<string, unknown> = {
     ...raw,
+    showPublicContact: directEnabled,
     status: nextStatus,
     rejectionReason:
       nextStatus === 'Rejected' && rejectionReason?.trim()
@@ -1004,7 +1022,7 @@ export async function adminUpdateRoommateStatus(
 
   const publicRef = doc(db, ROOMMATE_PUBLIC_COLLECTION, listingCode);
   if (nextStatus === 'Active') {
-    const sanitized = sanitizeRoommateForPublic(existingRecord);
+    const sanitized = sanitizeRoommateForPublic(nextRecordForPublic);
     const publicPayload = {
       ...sanitized,
       createdAt: raw.createdAt instanceof Timestamp ? raw.createdAt : serverTimestamp(),
@@ -1053,6 +1071,9 @@ export async function adminEditRoommateListing(
     preferredGender: PreferredGender;
     preferredOccupation: PreferredOccupation;
     description: string;
+    contactNumber?: string;
+    whatsappNumber?: string;
+    secondaryContact?: string | null;
   }
 ): Promise<void> {
   const masterRef = doc(db, ROOMMATE_MASTER_COLLECTION, existing.listingCode);
@@ -1063,9 +1084,37 @@ export async function adminEditRoommateListing(
   const raw = snap.data() as Record<string, unknown>;
   const area = inferAreaMeta(edits.location);
 
+  const nextContact =
+    edits.contactNumber !== undefined
+      ? normalizeIndianPhone10(edits.contactNumber)
+      : existing.contactNumber;
+  const nextWhatsapp =
+    edits.whatsappNumber !== undefined
+      ? normalizeIndianPhone10(edits.whatsappNumber || nextContact)
+      : existing.whatsappNumber || nextContact;
+  const altDigits =
+    edits.secondaryContact !== undefined
+      ? normalizeIndianPhone10(edits.secondaryContact || '')
+      : normalizeIndianPhone10(existing.secondaryContact || '');
+  const nextSecondary = /^[6-9]\d{9}$/.test(altDigits) ? altDigits : null;
+
+  if (!/^[6-9]\d{9}$/.test(nextContact)) {
+    throw new Error('Enter a valid 10-digit poster contact mobile number.');
+  }
+  if (!/^[6-9]\d{9}$/.test(nextWhatsapp)) {
+    throw new Error('Enter a valid 10-digit poster WhatsApp number.');
+  }
+
+  const nextFlatOccupancy = edits.flatOccupancy || existing.flatOccupancy || 'Pre-Occupied Flat';
+  const nextShowPublicContact = canEnableDirectContactForRoommate({
+    flatOccupancy: nextFlatOccupancy,
+    whatsappNumber: nextWhatsapp,
+    contactNumber: nextContact,
+  });
+
   const patch = {
     listingType: edits.listingType,
-    flatOccupancy: edits.flatOccupancy || existing.flatOccupancy || 'Pre-Occupied Flat',
+    flatOccupancy: nextFlatOccupancy,
     electricityBill:
       edits.electricityBill !== undefined
         ? edits.electricityBill?.trim()
@@ -1079,6 +1128,10 @@ export async function adminEditRoommateListing(
     location: edits.location.trim().slice(0, 160),
     localitySlug: area.slug,
     buildingName: edits.buildingName?.trim() ? edits.buildingName.trim().slice(0, 160) : null,
+    contactNumber: nextContact,
+    whatsappNumber: nextWhatsapp,
+    secondaryContact: nextSecondary,
+    showPublicContact: nextShowPublicContact,
     rent: Math.round(edits.rent),
     deposit: Math.round(edits.deposit),
     brokerage: Math.round(edits.brokerage),
@@ -1171,4 +1224,167 @@ export async function adminUpdateRoommateReportStatus(
       `${ROOMMATE_REPORTS_COLLECTION}/${reportId}`
     );
   }
+}
+
+export interface RoommateDirectContactSyncResult {
+  updatedCount: number;
+  alreadyDirectCount: number;
+  skippedNewFlatCodes: string[];
+  skippedWithBrokerCodes: string[];
+  skippedInvalidCodes: string[];
+}
+
+/**
+ * Sole Admin one-click backfill: enables direct poster WhatsApp/Call strictly on
+ * Pre-Occupied Flat Roommate Vacancy listings that have a valid non-WithBroker mobile number.
+ * Keeps New Flat listings on WithBroker WhatsApp, and skips any listing using 9834626078.
+ */
+export async function adminEnableDirectContactForAllRoommates(): Promise<RoommateDirectContactSyncResult> {
+  const result: RoommateDirectContactSyncResult = {
+    updatedCount: 0,
+    alreadyDirectCount: 0,
+    skippedNewFlatCodes: [],
+    skippedWithBrokerCodes: [],
+    skippedInvalidCodes: [],
+  };
+
+  let snap;
+  try {
+    snap = await getDocs(collection(db, ROOMMATE_MASTER_COLLECTION));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, ROOMMATE_MASTER_COLLECTION);
+  }
+
+  for (const d of snap.docs) {
+    const rec = mapDocToMasterRoommate(d.id, d.data() as Record<string, unknown>);
+    if (!isPreOccupiedRoommateListing(rec)) {
+      result.skippedNewFlatCodes.push(rec.listingCode);
+      if (rec.showPublicContact) {
+        try {
+          await updateDoc(doc(db, ROOMMATE_MASTER_COLLECTION, rec.listingCode), {
+            showPublicContact: false,
+            updatedAt: serverTimestamp(),
+          });
+          if (rec.status === 'Active') {
+            await updateDoc(doc(db, ROOMMATE_PUBLIC_COLLECTION, rec.listingCode), {
+              showPublicContact: false,
+              publicWhatsappNumber: null,
+              publicSecondaryContact: null,
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+          }
+        } catch (err) {
+          console.warn('Could not keep New Flat listing on WithBroker WA:', rec.listingCode, err);
+        }
+      }
+      continue;
+    }
+
+    const primaryDigits = normalizeIndianPhone10(rec.whatsappNumber || rec.contactNumber);
+
+    if (isWithBrokerPhoneNumber(primaryDigits)) {
+      result.skippedWithBrokerCodes.push(rec.listingCode);
+      if (rec.showPublicContact) {
+        try {
+          await updateDoc(doc(db, ROOMMATE_MASTER_COLLECTION, rec.listingCode), {
+            showPublicContact: false,
+            updatedAt: serverTimestamp(),
+          });
+          if (rec.status === 'Active') {
+            await updateDoc(doc(db, ROOMMATE_PUBLIC_COLLECTION, rec.listingCode), {
+              showPublicContact: false,
+              publicWhatsappNumber: null,
+              publicSecondaryContact: null,
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+          }
+        } catch (err) {
+          console.warn('Could not disable WithBroker number on roommate doc:', rec.listingCode, err);
+        }
+      }
+      continue;
+    }
+
+    if (!/^[6-9]\d{9}$/.test(primaryDigits)) {
+      result.skippedInvalidCodes.push(rec.listingCode);
+      continue;
+    }
+
+    const sanitizedSecondary =
+      rec.secondaryContact && !isWithBrokerPhoneNumber(rec.secondaryContact)
+        ? normalizeIndianPhone10(rec.secondaryContact)
+        : null;
+    const validSecondary =
+      sanitizedSecondary && /^[6-9]\d{9}$/.test(sanitizedSecondary) ? sanitizedSecondary : null;
+
+    if (rec.status === 'Active') {
+      try {
+        const pubRef = doc(db, ROOMMATE_PUBLIC_COLLECTION, rec.listingCode);
+        const pubSnap = await getDoc(pubRef);
+        const pubData = pubSnap.exists() ? (pubSnap.data() as Record<string, unknown>) : null;
+        const alreadySynced =
+          rec.showPublicContact &&
+          pubData?.showPublicContact === true &&
+          pubData?.publicWhatsappNumber === primaryDigits &&
+          (pubData?.publicSecondaryContact ?? null) === validSecondary;
+
+        if (alreadySynced) {
+          result.alreadyDirectCount += 1;
+          continue;
+        }
+
+        if (!rec.showPublicContact) {
+          await updateDoc(doc(db, ROOMMATE_MASTER_COLLECTION, rec.listingCode), {
+            showPublicContact: true,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        if (pubSnap.exists()) {
+          await updateDoc(pubRef, {
+            showPublicContact: true,
+            publicWhatsappNumber: primaryDigits,
+            publicSecondaryContact: validSecondary,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          const raw = d.data() as Record<string, unknown>;
+          const sanitized = sanitizeRoommateForPublic({
+            ...rec,
+            showPublicContact: true,
+            whatsappNumber: primaryDigits,
+            secondaryContact: validSecondary,
+          });
+          await setDoc(pubRef, {
+            ...sanitized,
+            createdAt: raw.createdAt instanceof Timestamp ? raw.createdAt : serverTimestamp(),
+            approvedAt: raw.approvedAt instanceof Timestamp ? raw.approvedAt : serverTimestamp(),
+            updatedAt: serverTimestamp(),
+            expiresAt:
+              raw.expiresAt instanceof Timestamp
+                ? raw.expiresAt
+                : buildExpiryTimestamp(ROOMMATE_DEFAULT_EXPIRY_DAYS),
+          });
+        }
+
+        result.updatedCount += 1;
+      } catch (err) {
+        console.warn('Direct contact sync warning for active listing:', rec.listingCode, err);
+      }
+    } else if (!rec.showPublicContact) {
+      try {
+        await updateDoc(doc(db, ROOMMATE_MASTER_COLLECTION, rec.listingCode), {
+          showPublicContact: true,
+          updatedAt: serverTimestamp(),
+        });
+        result.updatedCount += 1;
+      } catch (err) {
+        console.warn('Direct contact sync warning for listing:', rec.listingCode, err);
+      }
+    } else {
+      result.alreadyDirectCount += 1;
+    }
+  }
+
+  return result;
 }

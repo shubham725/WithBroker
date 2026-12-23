@@ -1,5 +1,7 @@
 import {createRoot} from 'react-dom/client';
+import {Analytics, type BeforeSendEvent} from '@vercel/analytics/react';
 import App from './App.tsx';
+import {isAdminAnalyticsPath} from './utils/analyticsPolicy.ts';
 import './index.css';
 
 // Tier 1 Google Maps Platform quota & auth failure listener
@@ -15,4 +17,23 @@ console.error = (...args: unknown[]) => {
   }
 };
 
-createRoot(document.getElementById('root')!).render(<App />);
+function filterVercelAnalyticsEvent(event: BeforeSendEvent): BeforeSendEvent | null {
+  try {
+    const pathname = new URL(event.url, window.location.origin).pathname;
+    if (isAdminAnalyticsPath(pathname)) {
+      return null;
+    }
+  } catch {
+    if (isAdminAnalyticsPath(window.location.pathname)) {
+      return null;
+    }
+  }
+  return event;
+}
+
+createRoot(document.getElementById('root')!).render(
+  <>
+    <App />
+    <Analytics beforeSend={filterVercelAnalyticsEvent} />
+  </>
+);

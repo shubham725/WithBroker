@@ -300,8 +300,65 @@ export function validateRoommateSubmission(
 }
 
 /**
+ * Returns true when a roommate listing belongs to the "Pre-Occupied Flat" category
+ * (legacy records without flatOccupancy default to Pre-Occupied Flat).
+ * Direct poster WhatsApp & Call routing applies ONLY to Pre-Occupied Flat listings.
+ */
+export function isPreOccupiedRoommateListing(
+  listing: Pick<PublicRoommateListing | RoommateListingRecord, 'flatOccupancy'>
+): boolean {
+  return (listing.flatOccupancy || 'Pre-Occupied Flat') === 'Pre-Occupied Flat';
+}
+
+/**
+ * Returns true when a phone number matches WithBroker's business WhatsApp number (9834626078).
+ * Pre-Occupied Flat direct-connect links must NEVER route to WithBroker's number.
+ */
+export function isWithBrokerPhoneNumber(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  const digits = normalizeIndianPhone10(raw);
+  const businessDigits = normalizeIndianPhone10(WHATSAPP_NUMBER_DIGITS);
+  return Boolean(digits && businessDigits && digits === businessDigits);
+}
+
+/**
+ * Returns true when a Pre-Occupied roommate record has a valid 10-digit poster mobile number
+ * that is NOT WithBroker's own business number.
+ */
+export function canEnableDirectContactForRoommate(
+  record: Pick<RoommateListingRecord, 'whatsappNumber' | 'contactNumber'> & {
+    flatOccupancy?: RoommateListingRecord['flatOccupancy'];
+  }
+): boolean {
+  if (!isPreOccupiedRoommateListing({ flatOccupancy: record.flatOccupancy })) {
+    return false;
+  }
+  const digits = normalizeIndianPhone10(record.whatsappNumber || record.contactNumber);
+  return /^[6-9]\d{9}$/.test(digits) && !isWithBrokerPhoneNumber(digits);
+}
+
+/**
+ * Returns the poster's direct 10-digit Indian mobile number ONLY for Pre-Occupied Flat
+ * Roommate listings when public contact is enabled and valid (never returns 9834626078).
+ */
+export function getRoommateDirectPhone(
+  listing: Pick<PublicRoommateListing, 'publicWhatsappNumber' | 'showPublicContact'> & {
+    flatOccupancy?: PublicRoommateListing['flatOccupancy'];
+  }
+): string | null {
+  if (!isPreOccupiedRoommateListing({ flatOccupancy: listing.flatOccupancy })) {
+    return null;
+  }
+  if (!listing.showPublicContact || !listing.publicWhatsappNumber) return null;
+  const digits = normalizeIndianPhone10(listing.publicWhatsappNumber);
+  if (!/^[6-9]\d{9}$/.test(digits) || isWithBrokerPhoneNumber(digits)) return null;
+  return digits;
+}
+
+/**
  * Click-to-WhatsApp link using WithBroker's business WhatsApp number (9834626078)
  * with exact pre-filled message format containing the Listing ID.
+ * Used for non-Pre-Occupied (New Flat) roommate listings only.
  */
 export function buildRoommateWhatsAppUrl(
   listing: Pick<PublicRoommateListing | RoommateListingRecord, 'listingCode'>
@@ -311,16 +368,52 @@ export function buildRoommateWhatsAppUrl(
 }
 
 /**
- * Optional direct owner WhatsApp link (ONLY used if the listing owner explicitly opted into showPublicContact).
+ * Direct poster WhatsApp link strictly for Pre-Occupied Flat roommate listings.
+ * Never returns WithBroker's business number (9834626078).
  */
 export function buildDirectRoommateWhatsAppUrl(
-  listing: Pick<PublicRoommateListing, 'listingCode' | 'publicWhatsappNumber' | 'showPublicContact'>
+  listing: Pick<PublicRoommateListing, 'listingCode' | 'publicWhatsappNumber' | 'showPublicContact'> & {
+    flatOccupancy?: PublicRoommateListing['flatOccupancy'];
+    roomType?: string;
+    location?: string;
+    rent?: number;
+  }
 ): string | null {
-  if (!listing.showPublicContact || !listing.publicWhatsappNumber) return null;
-  const digits = normalizeIndianPhone10(listing.publicWhatsappNumber);
-  if (!/^[6-9]\d{9}$/.test(digits)) return null;
-  const message = `Hi, I saw your roommate listing (${listing.listingCode}) on WithBroker. Is it still available?`;
+  const digits = getRoommateDirectPhone(listing);
+  if (!digits) return null;
+  const detailParts: string[] = [listing.listingCode];
+  if (listing.roomType) detailParts.push(listing.roomType);
+  if (listing.location) detailParts.push(`in ${listing.location}`);
+  if (typeof listing.rent === 'number' && listing.rent > 0) {
+    detailParts.push(`${formatINR(listing.rent)}/person`);
+  }
+  const message = `Hi, I saw your Pre-Occupied Flat roommate post (${detailParts.join(' · ')}) on WithBroker. Is it still available?`;
   return `https://wa.me/91${digits}?text=${encodeURIComponent(message)}`;
+}
+
+/**
+ * Returns the primary WhatsApp connect URL for a Roommate Vacancy listing:
+ * - Pre-Occupied Flat: strictly routes directly to the poster's own WhatsApp number
+ *   and NEVER falls back to WithBroker (9834626078).
+ * - New Flat: routes to WithBroker WhatsApp (9834626078).
+ */
+export function getRoommatePrimaryContactUrl(
+  listing: Pick<PublicRoommateListing, 'listingCode' | 'publicWhatsappNumber' | 'showPublicContact'> & {
+    flatOccupancy?: PublicRoommateListing['flatOccupancy'];
+    roomType?: string;
+    location?: string;
+    rent?: number;
+  }
+): { url: string | null; isDirect: boolean; isPreOccupied: boolean } {
+  const isPreOccupied = isPreOccupiedRoommateListing({ flatOccupancy: listing.flatOccupancy });
+  if (!isPreOccupied) {
+    return { url: buildRoommateWhatsAppUrl(listing), isDirect: false, isPreOccupied: false };
+  }
+  const directUrl = buildDirectRoommateWhatsAppUrl(listing);
+  if (directUrl) {
+    return { url: directUrl, isDirect: true, isPreOccupied: true };
+  }
+  return { url: null, isDirect: false, isPreOccupied: true };
 }
 
 /**
@@ -422,9 +515,14 @@ export function buildRoommateShareText(
   }
 
   lines.push('');
-  if (listing.showPublicContact && listing.publicWhatsappNumber) {
+  if (
+    isPreOccupiedRoommateListing(listing) &&
+    listing.showPublicContact &&
+    listing.publicWhatsappNumber &&
+    !isWithBrokerPhoneNumber(listing.publicWhatsappNumber)
+  ) {
     const contacts = [listing.publicWhatsappNumber, listing.publicSecondaryContact]
-      .filter(Boolean)
+      .filter((num) => Boolean(num && !isWithBrokerPhoneNumber(num)))
       .join(' / ');
     lines.push(`📞 Interested? ${contacts}`);
   } else {
@@ -558,13 +656,22 @@ export function sanitizeRoommateForPublic(
     publicBuildingName:
       record.showExactAddress && record.buildingName ? record.buildingName : null,
     showExactAddress: Boolean(record.showExactAddress),
-    showPublicContact: Boolean(record.showPublicContact),
+    showPublicContact:
+      isPreOccupiedRoommateListing(record) &&
+      Boolean(record.showPublicContact) &&
+      !isWithBrokerPhoneNumber(record.whatsappNumber),
     publicWhatsappNumber:
-      record.showPublicContact && record.whatsappNumber
+      isPreOccupiedRoommateListing(record) &&
+      record.showPublicContact &&
+      record.whatsappNumber &&
+      !isWithBrokerPhoneNumber(record.whatsappNumber)
         ? normalizeIndianPhone10(record.whatsappNumber)
         : null,
     publicSecondaryContact:
-      record.showPublicContact && record.secondaryContact
+      isPreOccupiedRoommateListing(record) &&
+      record.showPublicContact &&
+      record.secondaryContact &&
+      !isWithBrokerPhoneNumber(record.secondaryContact)
         ? normalizeIndianPhone10(record.secondaryContact)
         : null,
     rent: record.rent,
