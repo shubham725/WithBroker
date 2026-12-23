@@ -918,8 +918,11 @@ async function inflateRawZipEntry(compressed: Uint8Array, method: number): Promi
     return new Uint8Array(buf);
   }
   // Node.js fallback for unit tests / SSR
-  const { inflateRawSync } = await import('node:zlib');
-  return new Uint8Array(inflateRawSync(compressed));
+  const nodeZlibSpecifier = 'node:zlib';
+  const nodeZlib = (await import(/* @vite-ignore */ nodeZlibSpecifier)) as {
+    inflateRawSync(input: Uint8Array): Uint8Array;
+  };
+  return new Uint8Array(nodeZlib.inflateRawSync(compressed));
 }
 
 function readUint16LE(bytes: Uint8Array, offset: number): number {

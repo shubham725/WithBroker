@@ -100,13 +100,32 @@ export function sanitizeVideoFilename(filename: string): string {
   return cleaned.length > 0 ? cleaned : 'flat-tour.mp4';
 }
 
+interface NodeBufferLike {
+  from(arrayBuffer: ArrayBufferLike, byteOffset?: number, length?: number): {
+    toString(encoding: string): string;
+    buffer: ArrayBufferLike;
+    byteOffset: number;
+    byteLength: number;
+  };
+  from(input: string, encoding: string): {
+    buffer: ArrayBufferLike;
+    byteOffset: number;
+    byteLength: number;
+  };
+}
+
+function getNodeBuffer(): NodeBufferLike | undefined {
+  return (globalThis as { Buffer?: NodeBufferLike }).Buffer;
+}
+
 /**
  * Converts a Uint8Array to a standard base64 string without overflowing call stacks.
  */
 export function uint8ArrayToBase64(bytes: Uint8Array): string {
   if (bytes.length === 0) return '';
-  if (typeof Buffer !== 'undefined') {
-    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+  const nodeBuffer = getNodeBuffer();
+  if (nodeBuffer) {
+    return nodeBuffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
   }
   const CHUNK = 0x8000; // 32 KiB slices keep String.fromCharCode fast and stack-safe
   const parts: string[] = [];
@@ -122,8 +141,9 @@ export function uint8ArrayToBase64(bytes: Uint8Array): string {
  */
 export function base64ToUint8Array(base64: string): Uint8Array {
   if (!base64) return new Uint8Array(0);
-  if (typeof Buffer !== 'undefined') {
-    const buf = Buffer.from(base64, 'base64');
+  const nodeBuffer = getNodeBuffer();
+  if (nodeBuffer) {
+    const buf = nodeBuffer.from(base64, 'base64');
     return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
   }
   const binary = atob(base64);

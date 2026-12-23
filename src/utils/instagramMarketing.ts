@@ -793,10 +793,21 @@ export function validateManualPublishPrerequisites(
   return { ok: true };
 }
 
+interface BrowserStorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+function getBrowserLocalStorage(): BrowserStorageLike | null {
+  const win = (globalThis as { window?: { localStorage?: BrowserStorageLike } }).window;
+  return win?.localStorage ?? null;
+}
+
 export function loadStoredInstagramPosts(): InstagramPostRecord[] {
-  if (typeof window === 'undefined') return [];
+  const storage = getBrowserLocalStorage();
+  if (!storage) return [];
   try {
-    const raw = window.localStorage.getItem(INSTAGRAM_POSTS_STORAGE_KEY);
+    const raw = storage.getItem(INSTAGRAM_POSTS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -819,9 +830,10 @@ export function loadStoredInstagramPosts(): InstagramPostRecord[] {
 }
 
 export function saveStoredInstagramPosts(posts: InstagramPostRecord[]): void {
-  if (typeof window === 'undefined') return;
+  const storage = getBrowserLocalStorage();
+  if (!storage) return;
   try {
-    window.localStorage.setItem(INSTAGRAM_POSTS_STORAGE_KEY, JSON.stringify(posts));
+    storage.setItem(INSTAGRAM_POSTS_STORAGE_KEY, JSON.stringify(posts));
   } catch {
     // Ignore storage quota issues safely
   }

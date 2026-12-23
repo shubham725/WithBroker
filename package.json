@@ -12,7 +12,11 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "typecheck:app": "tsc --noEmit -p tsconfig.app.json",
+    "typecheck:api": "tsc --noEmit -p api/tsconfig.json",
+    "typecheck:server": "tsc --noEmit -p tsconfig.server.json",
+    "typecheck": "npm run typecheck:app && npm run typecheck:api && npm run typecheck:server",
+    "lint": "npm run typecheck"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
