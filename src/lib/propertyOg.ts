@@ -37,6 +37,57 @@ import type {
   RoommateFurnishing,
   RoommateRoomType,
 } from '../types/roommate.ts';
+import {
+  buildSmartPropertyMeta,
+  buildSmartRoommateMeta,
+  extractCleanPrimaryLocality,
+  sanitizeSeoLocationText,
+  truncateAtWordBoundary,
+} from '../utils/seoText.ts';
+
+export const FIRESTORE_TOTAL_BUDGET_MS = 5500;
+export const FIRESTORE_PER_ATTEMPT_TIMEOUT_MS = 2500;
+const FIRESTORE_MIN_RETRY_REMAINING_MS = 900;
+
+export function createRequestDeadline(budgetMs = FIRESTORE_TOTAL_BUDGET_MS): number {
+  return Date.now() + budgetMs;
+}
+
+function getRemainingBudgetMs(deadlineMs: number): number {
+  return deadlineMs - Date.now();
+}
+
+function computeAttemptTimeoutMs(deadlineMs: number, maxPerAttemptMs: number): number {
+  const remaining = getRemainingBudgetMs(deadlineMs);
+  if (remaining <= 0) return 0;
+  return Math.max(1, Math.min(maxPerAttemptMs, remaining));
+}
+
+export function logSsrEvent(
+  level: 'info' | 'warn' | 'error',
+  event: string,
+  fields: Record<string, string | number | boolean | null | undefined> = {}
+): void {
+  const safeFields: Record<string, string | number | boolean | null> = {};
+  for (const [k, v] of Object.entries(fields)) {
+    if (v === undefined) continue;
+    safeFields[k] = typeof v === 'string' ? v.slice(0, 220) : v;
+  }
+  const line = JSON.stringify({
+    ts: new Date().toISOString(),
+    scope: 'withbroker-ssr',
+    level,
+    event,
+    ...safeFields,
+  });
+  if (level === 'error') {
+    console.error(line);
+  } else if (level === 'warn') {
+    console.warn(line);
+  } else {
+    console.info(line);
+  }
+}
 
 const DEFAULT_FIREBASE_PROJECT_ID = 'arcane-fort-qvc14';
 const DEFAULT_FIREBASE_DATABASE_ID = 'ai-studio-withbroker-27c2512f-6329-4c63-a8d3-25d926a9fd8c';
@@ -163,11 +214,18 @@ export interface OgPropertyData {
   locality: string;
   subLocality: string;
   monthlyRent: number;
+  securityDeposit?: number | null;
+  brokerageStatus?: string;
+  brokerageAmount?: number;
   furnishing: string;
   availabilityLabel: string;
   workflowStatus: string;
   shortDescription: string;
   fullDescription: string;
+  facilities?: string[];
+  availableFrom?: string;
+  suitableFor?: string;
+  parking?: string;
   firstImage: string;
   updatedAtVersion: string;
 }
@@ -280,6 +338,11 @@ const healthyCollectionUntilMs = new Map<string, number>();
 const INVENTORY_CACHE_TTL_MS = 60_000;
 let cachedSeoInventory: { expiresAt: number; data: ActiveSeoInventory } | null = null;
 
+export function resetSsrCachesForTest(): void {
+  healthyCollectionUntilMs.clear();
+  cachedSeoInventory = null;
+}
+
 function buildFirestoreRunQueryUrl(): string {
   const cfg = loadFirebaseConfig();
   const projectId = encodeURIComponent(cfg.projectId);
@@ -378,13 +441,25 @@ export function classifyFirestoreLookupFailure(
  * Positive checks are cached for 60s; failures are never cached.
  * (`property_photos` restricts `list` to admin, so photo 403 checks verify `public_properties` list health.)
  */
-export async function verifyPublicCollectionHealthy(collectionName: string): Promise<boolean> {
+export async function verifyPublicCollectionHealthy(
+  collectionName: string,
+  deadlineMs = createRequestDeadline()
+): Promise<boolean> {
   const probeCollection =
     collectionName === 'public_roommates' ? 'public_roommates' : 'public_properties';
   const now = Date.now();
   const cachedUntil = healthyCollectionUntilMs.get(probeCollection) || 0;
   if (cachedUntil > now) {
     return true;
+  }
+
+  const attemptTimeoutMs = computeAttemptTimeoutMs(deadlineMs, FIRESTORE_PER_ATTEMPT_TIMEOUT_MS);
+  if (attemptTimeoutMs < 200) {
+    logSsrEvent('warn', 'collection_health_skipped_budget', {
+      collection: probeCollection,
+      remainingMs: getRemainingBudgetMs(deadlineMs),
+    });
+    return false;
   }
 
   const structuredQuery =
@@ -415,7 +490,7 @@ export async function verifyPublicCollectionHealthy(collectionName: string): Pro
         };
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 3500);
+  const timeout = setTimeout(() => controller.abort(), attemptTimeoutMs);
   try {
     const res = await fetch(buildFirestoreRunQueryUrl(), {
       method: 'POST',
@@ -427,6 +502,10 @@ export async function verifyPublicCollectionHealthy(collectionName: string): Pro
       signal: controller.signal,
     });
     if (!res.ok) {
+      logSsrEvent('warn', 'collection_health_failed', {
+        collection: probeCollection,
+        status: res.status,
+      });
       return false;
     }
     const parsed = (await res.json()) as unknown;
@@ -435,7 +514,11 @@ export async function verifyPublicCollectionHealthy(collectionName: string): Pro
       return true;
     }
     return false;
-  } catch {
+  } catch (err) {
+    logSsrEvent('warn', 'collection_health_error', {
+      collection: probeCollection,
+      reason: err instanceof Error ? err.name : 'network_error',
+    });
     return false;
   } finally {
     clearTimeout(timeout);
@@ -444,14 +527,21 @@ export async function verifyPublicCollectionHealthy(collectionName: string): Pro
 
 async function fetchFirestoreDocumentWithStatus(
   collectionName: string,
-  docId: string
+  docId: string,
+  deadlineMs = createRequestDeadline()
 ): Promise<LookupResult<FirestoreRestDoc>> {
   const url = buildFirestoreDocUrl(collectionName, docId);
   let lastReason = 'Firestore request failed';
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    const attemptTimeoutMs = computeAttemptTimeoutMs(deadlineMs, FIRESTORE_PER_ATTEMPT_TIMEOUT_MS);
+    if (attemptTimeoutMs < 200) {
+      return { status: 'error', reason: 'Firestore request deadline exceeded' };
+    }
+
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 4500);
+    const timeout = setTimeout(() => controller.abort(), attemptTimeoutMs);
+    const startMs = Date.now();
     try {
       const res = await fetch(url, {
         method: 'GET',
@@ -463,29 +553,47 @@ async function fetchFirestoreDocumentWithStatus(
         const payload = await parseFirestoreErrorResponse(res);
         if (res.status === 404) {
           const outcome = classifyFirestoreLookupFailure(404, payload, true);
-          return outcome === 'error'
-            ? {
-                status: 'error',
-                reason: payload.message || 'Configured Firestore database or project was not found.',
-              }
-            : { status: 'not_found' };
+          if (outcome === 'error') {
+            logSsrEvent('error', 'firestore_config_404', {
+              collection: collectionName,
+              durationMs: Date.now() - startMs,
+              reason: payload.reasons.join(',') || 'database_or_project_not_found',
+            });
+            return {
+              status: 'error',
+              reason: payload.message || 'Configured Firestore database or project was not found.',
+            };
+          }
+          return { status: 'not_found' };
         }
 
         const quickCheck = classifyFirestoreLookupFailure(403, payload, true);
         if (quickCheck === 'error') {
+          logSsrEvent('error', 'firestore_systemic_403', {
+            collection: collectionName,
+            durationMs: Date.now() - startMs,
+            statusStr: payload.status || '',
+            reason: payload.reasons.join(',') || 'systemic_403',
+          });
           return {
             status: 'error',
             reason: payload.message || 'Firestore API or billing configuration denied access.',
           };
         }
 
-        const collectionHealthy = await verifyPublicCollectionHealthy(collectionName);
+        const collectionHealthy = await verifyPublicCollectionHealthy(collectionName, deadlineMs);
         if (classifyFirestoreLookupFailure(403, payload, collectionHealthy) === 'not_found') {
           return { status: 'not_found' };
         }
+        logSsrEvent('error', 'firestore_collection_unhealthy', {
+          collection: collectionName,
+          durationMs: Date.now() - startMs,
+        });
         return {
           status: 'error',
-          reason: payload.message || `Firestore public collection health check failed for ${collectionName}.`,
+          reason:
+            payload.message ||
+            `Firestore public collection health check failed for ${collectionName}.`,
         };
       }
 
@@ -498,17 +606,32 @@ async function fetchFirestoreDocumentWithStatus(
       }
 
       lastReason = `Firestore HTTP ${res.status}`;
+      logSsrEvent('warn', 'firestore_non_ok', {
+        collection: collectionName,
+        status: res.status,
+        attempt: attempt + 1,
+        durationMs: Date.now() - startMs,
+      });
       if (res.status >= 400 && res.status < 500 && res.status !== 429) {
         return { status: 'error', reason: lastReason };
       }
     } catch (err) {
-      lastReason = err instanceof Error ? err.message : 'Network error';
+      const errName = err instanceof Error ? err.name : 'Error';
+      lastReason = errName === 'AbortError' ? 'Firestore request timed out' : err instanceof Error ? err.message : 'Network error';
+      logSsrEvent('warn', 'firestore_fetch_exception', {
+        collection: collectionName,
+        attempt: attempt + 1,
+        durationMs: Date.now() - startMs,
+        errorType: errName,
+      });
     } finally {
       clearTimeout(timeout);
     }
 
-    if (attempt === 0) {
+    if (attempt === 0 && getRemainingBudgetMs(deadlineMs) >= FIRESTORE_MIN_RETRY_REMAINING_MS) {
       await new Promise((resolve) => setTimeout(resolve, 150));
+    } else {
+      break;
     }
   }
 
@@ -525,6 +648,11 @@ function mapFirestoreDocToOg(docId: string, docData: FirestoreRestDoc): OgProper
   const images = getStringArray(fields, 'images');
   const locality = getString(fields, 'locality') || 'Pune';
   const subLocality = getString(fields, 'subLocality') || locality;
+  const depositField = fields.securityDeposit;
+  const securityDeposit =
+    depositField && depositField.nullValue === undefined
+      ? Math.round(getNumber(fields, 'securityDeposit'))
+      : null;
 
   return {
     propertyCode: getString(fields, 'propertyCode') || docId,
@@ -533,6 +661,9 @@ function mapFirestoreDocToOg(docId: string, docData: FirestoreRestDoc): OgProper
     locality,
     subLocality,
     monthlyRent: Math.round(getNumber(fields, 'monthlyRent')),
+    securityDeposit,
+    brokerageStatus: getString(fields, 'brokerageStatus') || '',
+    brokerageAmount: Math.round(getNumber(fields, 'brokerageAmount')),
     furnishing: getString(fields, 'furnishing') || 'Unfurnished',
     availabilityLabel:
       getString(fields, 'availabilityLabel') ||
@@ -540,6 +671,10 @@ function mapFirestoreDocToOg(docId: string, docData: FirestoreRestDoc): OgProper
     workflowStatus,
     shortDescription: getString(fields, 'shortDescription'),
     fullDescription: getString(fields, 'fullDescription'),
+    facilities: getStringArray(fields, 'facilities'),
+    availableFrom: getString(fields, 'availableFrom'),
+    suitableFor: getString(fields, 'suitableFor'),
+    parking: getString(fields, 'parking'),
     firstImage: images[0] || '',
     updatedAtVersion: getTimestampVersion(fields, docData.updateTime),
   };
@@ -561,11 +696,18 @@ function findSampleFallback(rawId: string): OgPropertyData | null {
     locality: matched.locality,
     subLocality: matched.subLocality,
     monthlyRent: matched.monthlyRent,
+    securityDeposit: matched.securityDeposit,
+    brokerageStatus: matched.brokerageStatus,
+    brokerageAmount: matched.brokerageAmount,
     furnishing: matched.furnishing,
     availabilityLabel: matched.availabilityLabel,
     workflowStatus,
     shortDescription: matched.shortDescription,
     fullDescription: matched.fullDescription,
+    facilities: matched.facilities,
+    availableFrom: matched.availableFrom,
+    suitableFor: matched.suitableFor,
+    parking: matched.parking,
     firstImage: matched.images[0] || '',
     updatedAtVersion: '',
   };
@@ -576,7 +718,8 @@ function findSampleFallback(rawId: string): OgPropertyData | null {
  * and distinguishes missing properties (`not_found` -> 404) from Firestore failures (`error` -> 503).
  */
 export async function fetchPublicPropertyForOgWithStatus(
-  rawId: string
+  rawId: string,
+  deadlineMs = createRequestDeadline()
 ): Promise<LookupResult<OgPropertyData>> {
   const extracted = extractPropertyCodeFromSlug(rawId);
   if (!VALID_ID_RE.test(extracted)) {
@@ -587,7 +730,11 @@ export async function fetchPublicPropertyForOgWithStatus(
   const lookupCode =
     sampleMatch && sampleMatch.propertyCode !== extracted ? sampleMatch.propertyCode : extracted;
 
-  const directResult = await fetchFirestoreDocumentWithStatus('public_properties', lookupCode);
+  const directResult = await fetchFirestoreDocumentWithStatus(
+    'public_properties',
+    lookupCode,
+    deadlineMs
+  );
   if (directResult.status === 'found') {
     const mapped = mapFirestoreDocToOg(lookupCode, directResult.data);
     if (mapped) {
@@ -677,7 +824,8 @@ function findBaselineRoommateFallback(rawCode: string): OgRoommateData | null {
  * and distinguishes missing codes (`not_found` -> 404) from Firestore failures (`error` -> 503).
  */
 export async function fetchPublicRoommateForOgWithStatus(
-  rawCode: string
+  rawCode: string,
+  deadlineMs = createRequestDeadline()
 ): Promise<LookupResult<OgRoommateData>> {
   const extracted = extractRoommateCodeFromSlug(rawCode);
   if (!VALID_ID_RE.test(extracted)) {
@@ -685,9 +833,17 @@ export async function fetchPublicRoommateForOgWithStatus(
   }
 
   const normalized = extracted.toUpperCase();
-  let directResult = await fetchFirestoreDocumentWithStatus('public_roommates', normalized);
+  let directResult = await fetchFirestoreDocumentWithStatus(
+    'public_roommates',
+    normalized,
+    deadlineMs
+  );
   if (directResult.status === 'not_found' && normalized !== extracted) {
-    directResult = await fetchFirestoreDocumentWithStatus('public_roommates', extracted);
+    directResult = await fetchFirestoreDocumentWithStatus(
+      'public_roommates',
+      extracted,
+      deadlineMs
+    );
   }
 
   if (directResult.status === 'found') {
@@ -721,14 +877,15 @@ export async function fetchPublicRoommateForOg(rawCode: string): Promise<OgRoomm
  * distinguishing missing/private photos (`not_found` -> 404) from backend errors (`error` -> 503).
  */
 export async function fetchPublicPhotoBytesWithStatus(
-  rawPhotoId: string
+  rawPhotoId: string,
+  deadlineMs = createRequestDeadline()
 ): Promise<LookupResult<{ buffer: Buffer; mimeType: string }>> {
   const photoId = String(rawPhotoId || '').trim();
   if (!VALID_PHOTO_ID_RE.test(photoId)) {
     return { status: 'not_found' };
   }
 
-  const docResult = await fetchFirestoreDocumentWithStatus('property_photos', photoId);
+  const docResult = await fetchFirestoreDocumentWithStatus('property_photos', photoId, deadlineMs);
   if (docResult.status === 'not_found') {
     return { status: 'not_found' };
   }
@@ -907,29 +1064,25 @@ export function resolveAbsoluteShareImageUrl(
 
 export function buildPropertyOgMetadata(property: OgPropertyData, origin: string) {
   const cleanOrigin = origin.replace(/\/+$/, '');
-  const rentFormatted = formatInrPlain(property.monthlyRent);
-  const locationDisplay = property.locality.toLowerCase().includes('pune')
-    ? property.locality
-    : `${property.locality}, Pune`;
-
   const isRented =
     property.workflowStatus === 'Rented' || property.availabilityLabel === 'Rented Out';
-  const statusPrefix = isRented ? '[Rented Out] ' : '';
-  const ogTitle = `${statusPrefix}${property.title} – ${rentFormatted}/month | ${SITE_NAME}`;
 
-  const snippetSource = (property.shortDescription || property.fullDescription || '').trim();
-  const shortSummary =
-    snippetSource.length > 130 ? `${snippetSource.slice(0, 127).trim()}...` : snippetSource;
+  const smart = buildSmartPropertyMeta({
+    title: property.title,
+    propertyType: property.propertyType,
+    locality: property.locality,
+    subLocality: property.subLocality,
+    monthlyRent: property.monthlyRent,
+    securityDeposit: property.securityDeposit ?? null,
+    furnishing: property.furnishing,
+    availabilityLabel: property.availabilityLabel,
+    workflowStatus: property.workflowStatus,
+    shortDescription: property.shortDescription,
+    fullDescription: property.fullDescription,
+  });
 
-  const ogDescription = [
-    `Rent: ${rentFormatted}/month`,
-    `Location: ${locationDisplay}`,
-    shortSummary || `${property.furnishing} ${property.propertyType} listed on ${SITE_NAME}.`,
-  ]
-    .filter(Boolean)
-    .join(' · ')
-    .slice(0, 240);
-
+  const ogTitle = smart.title;
+  const ogDescription = smart.description;
   const canonicalUrl = `${DEFAULT_CANONICAL_ORIGIN}/property/${encodeURIComponent(property.propertyCode)}`;
   const imageUrl = resolveAbsoluteShareImageUrl(
     property.firstImage,
@@ -937,13 +1090,73 @@ export function buildPropertyOgMetadata(property: OgPropertyData, origin: string
     property.updatedAtVersion
   );
 
+  const matchedArea = PUNE_SEO_AREAS.find((area) =>
+    propertyMatchesSeoArea(
+      {
+        id: property.propertyCode,
+        propertyCode: property.propertyCode,
+        title: property.title,
+        propertyType: property.propertyType as PropertyType,
+        locality: property.locality,
+        subLocality: property.subLocality,
+        localitySlug: '',
+        publicAreaNote: '',
+        coordinates: { lat: 18.55, lng: 73.92 },
+        monthlyRent: property.monthlyRent,
+        securityDeposit: property.securityDeposit ?? null,
+        brokerageStatus: (property.brokerageStatus || 'Applicable') as PropertyListing['brokerageStatus'],
+        brokerageAmount: property.brokerageAmount || 0,
+        furnishing: property.furnishing as FurnishingStatus,
+        bathroomType: '',
+        parking: property.parking || '',
+        waterAvailability: '',
+        liftAvailability: '',
+        suitableFor: (property.suitableFor || 'Family / Bachelors') as PropertyListing['suitableFor'],
+        availableFrom: property.availableFrom || '',
+        availabilityLabel: property.availabilityLabel as PropertyListing['availabilityLabel'],
+        listingStatus: 'active',
+        isDemoListing: false,
+        shortDescription: property.shortDescription,
+        fullDescription: property.fullDescription,
+        additionalNotes: '',
+        facilities: property.facilities || [],
+        images: [],
+      },
+      area
+    )
+  );
+
+  const crumbItems: Array<Record<string, unknown>> = [
+    { '@type': 'ListItem', position: 1, name: 'Home', item: `${DEFAULT_CANONICAL_ORIGIN}/` },
+    {
+      '@type': 'ListItem',
+      position: 2,
+      name: 'Flats for Rent in Pune',
+      item: `${DEFAULT_CANONICAL_ORIGIN}/flats-for-rent-in-pune`,
+    },
+  ];
+  if (matchedArea) {
+    crumbItems.push({
+      '@type': 'ListItem',
+      position: 3,
+      name: `${matchedArea.name}, Pune`,
+      item: `${DEFAULT_CANONICAL_ORIGIN}/flats-for-rent-in-${matchedArea.slug}-pune`,
+    });
+  }
+  crumbItems.push({
+    '@type': 'ListItem',
+    position: crumbItems.length + 1,
+    name: smart.cleanTitle,
+    item: canonicalUrl,
+  });
+
   const jsonLd = {
     '@context': 'https://schema.org',
     '@graph': [
       ...buildCoreEntityGraph(),
       {
         '@type': 'RealEstateListing',
-        name: property.title,
+        name: smart.cleanTitle,
         description: ogDescription,
         image: imageUrl,
         url: canonicalUrl,
@@ -951,12 +1164,12 @@ export function buildPropertyOgMetadata(property: OgPropertyData, origin: string
         publisher: { '@id': `${DEFAULT_CANONICAL_ORIGIN}/#organization` },
         mainEntity: {
           '@type': 'Apartment',
-          name: property.title,
+          name: smart.cleanTitle,
           description: ogDescription,
           image: imageUrl,
           address: {
             '@type': 'PostalAddress',
-            streetAddress: property.locality,
+            streetAddress: smart.cleanLocality,
             addressLocality: 'Pune',
             addressRegion: 'Maharashtra',
             addressCountry: 'IN',
@@ -973,26 +1186,7 @@ export function buildPropertyOgMetadata(property: OgPropertyData, origin: string
       },
       {
         '@type': 'BreadcrumbList',
-        itemListElement: [
-          {
-            '@type': 'ListItem',
-            position: 1,
-            name: 'Home',
-            item: `${DEFAULT_CANONICAL_ORIGIN}/`,
-          },
-          {
-            '@type': 'ListItem',
-            position: 2,
-            name: 'Flats for Rent in Pune',
-            item: `${DEFAULT_CANONICAL_ORIGIN}/flats-for-rent-in-pune`,
-          },
-          {
-            '@type': 'ListItem',
-            position: 3,
-            name: property.title,
-            item: canonicalUrl,
-          },
-        ],
+        itemListElement: crumbItems,
       },
     ],
   };
@@ -1002,6 +1196,11 @@ export function buildPropertyOgMetadata(property: OgPropertyData, origin: string
     ogTitle,
     ogDescription,
     ogImage: imageUrl,
+    ogImageAlt: smart.imageAlt,
+    cleanLocality: smart.cleanLocality,
+    cleanTitle: smart.cleanTitle,
+    matchedAreaSlug: matchedArea?.slug || '',
+    matchedAreaName: matchedArea?.name || '',
     ogUrl: canonicalUrl,
     robotsContent: isRented ? 'noindex, follow' : 'index, follow, max-image-preview:large',
     jsonLdString: safeJsonLd(jsonLd),
@@ -1010,13 +1209,13 @@ export function buildPropertyOgMetadata(property: OgPropertyData, origin: string
 
 /**
  * Injects dynamic property Open Graph, Twitter Card, Canonical URL, Robots, and Schema.org JSON-LD tags
- * directly into the initial HTML `<head>` so search engines and WhatsApp/social crawlers
- * read the exact flat's photo, title, rent, and location without executing JavaScript.
+ * directly into the initial HTML `<head>` and renders rich escaped semantic `#root` HTML for crawlers.
  */
 export function injectPropertyOgIntoHtml(
   baseHtml: string,
   property: OgPropertyData,
-  origin: string
+  origin: string,
+  options?: { relatedProperties?: PropertyListing[] }
 ): string {
   const meta = buildPropertyOgMetadata(property, origin);
 
@@ -1033,15 +1232,13 @@ export function injectPropertyOgIntoHtml(
     `<meta property="og:description" content="${escapeHtmlAttr(meta.ogDescription)}" />`,
     `<meta property="og:image" content="${escapeHtmlAttr(meta.ogImage)}" />`,
     `<meta property="og:image:secure_url" content="${escapeHtmlAttr(meta.ogImage)}" />`,
-    `<meta property="og:image:width" content="1200" />`,
-    `<meta property="og:image:height" content="630" />`,
-    `<meta property="og:image:alt" content="${escapeHtmlAttr(property.title)}" />`,
+    `<meta property="og:image:alt" content="${escapeHtmlAttr(meta.ogImageAlt)}" />`,
     `<meta name="twitter:card" content="summary_large_image" />`,
     `<meta name="twitter:url" content="${escapeHtmlAttr(meta.ogUrl)}" />`,
     `<meta name="twitter:title" content="${escapeHtmlAttr(meta.ogTitle)}" />`,
     `<meta name="twitter:description" content="${escapeHtmlAttr(meta.ogDescription)}" />`,
     `<meta name="twitter:image" content="${escapeHtmlAttr(meta.ogImage)}" />`,
-    `<meta name="twitter:image:alt" content="${escapeHtmlAttr(property.title)}" />`,
+    `<meta name="twitter:image:alt" content="${escapeHtmlAttr(meta.ogImageAlt)}" />`,
     `<script type="application/ld+json">${meta.jsonLdString}</script>`,
   ].join('\n    ');
 
@@ -1053,12 +1250,79 @@ export function injectPropertyOgIntoHtml(
     html = `${ogBlock}\n${html}`;
   }
 
-  const ssrMainBody = `<main style="max-width:780px;margin:2rem auto;padding:1.5rem;font-family:system-ui,sans-serif;color:#140A29;line-height:1.6;">
-        <nav aria-label="Breadcrumb"><a href="/">Home</a> / <a href="/flats-for-rent-in-pune">Flats for Rent in Pune</a> / ${escapeHtmlAttr(property.title)}</nav>
-        <h1>${escapeHtmlAttr(property.title)}</h1>
+  const areaCrumb = meta.matchedAreaSlug
+    ? ` / <a href="/flats-for-rent-in-${escapeHtmlAttr(meta.matchedAreaSlug)}-pune">${escapeHtmlAttr(meta.matchedAreaName)}</a>`
+    : '';
+  const safeDesc = sanitizeSeoLocationText(property.fullDescription || property.shortDescription || '');
+  const depositLabel =
+    typeof property.securityDeposit === 'number' && property.securityDeposit > 0
+      ? formatInrPlain(property.securityDeposit)
+      : 'Ask on inquiry';
+  const brokerageLabel =
+    property.brokerageStatus === 'No Brokerage'
+      ? 'Zero Brokerage'
+      : property.brokerageAmount && property.brokerageAmount > 0
+        ? formatInrPlain(property.brokerageAmount)
+        : property.brokerageStatus || 'Check on inquiry';
+
+  const specItems = [
+    `<li><strong>Monthly Rent:</strong> ${escapeHtmlAttr(formatInrPlain(property.monthlyRent))}/month</li>`,
+    `<li><strong>Security Deposit:</strong> ${escapeHtmlAttr(depositLabel)}</li>`,
+    `<li><strong>Brokerage:</strong> ${escapeHtmlAttr(brokerageLabel)}</li>`,
+    `<li><strong>Property Type:</strong> ${escapeHtmlAttr(property.propertyType)}</li>`,
+    `<li><strong>Furnishing:</strong> ${escapeHtmlAttr(property.furnishing)}</li>`,
+    `<li><strong>Locality:</strong> ${escapeHtmlAttr(meta.cleanLocality)}</li>`,
+    `<li><strong>Status:</strong> ${escapeHtmlAttr(property.availabilityLabel)}</li>`,
+    ...(property.availableFrom
+      ? [`<li><strong>Available From:</strong> ${escapeHtmlAttr(property.availableFrom)}</li>`]
+      : []),
+    ...(property.suitableFor
+      ? [`<li><strong>Suitable For:</strong> ${escapeHtmlAttr(property.suitableFor)}</li>`]
+      : []),
+    ...(property.parking
+      ? [`<li><strong>Parking:</strong> ${escapeHtmlAttr(property.parking)}</li>`]
+      : []),
+  ].join('');
+
+  const facilitiesHtml =
+    Array.isArray(property.facilities) && property.facilities.length > 0
+      ? `<section><h2>Facilities &amp; Amenities</h2><ul>${property.facilities
+          .slice(0, 16)
+          .map((f) => `<li>${escapeHtmlAttr(f)}</li>`)
+          .join('')}</ul></section>`
+      : '';
+
+  const relatedList = (options?.relatedProperties || [])
+    .filter((p) => p.propertyCode !== property.propertyCode && p.availabilityLabel !== 'Rented Out')
+    .slice(0, 4);
+  const relatedHtml =
+    relatedList.length > 0
+      ? `<section><h2>Similar Rental Flats in Pune</h2><ul>${relatedList
+          .map(
+            (rel) =>
+              `<li><a href="/property/${encodeURIComponent(rel.propertyCode)}">${escapeHtmlAttr(
+                truncateAtWordBoundary(rel.title, 70)
+              )}</a> — ${escapeHtmlAttr(formatInrPlain(rel.monthlyRent))}/month · ${escapeHtmlAttr(
+                extractCleanPrimaryLocality(rel.locality, rel.subLocality)
+              )}</li>`
+          )
+          .join('')}</ul></section>`
+      : '';
+
+  const localityLinkHtml = meta.matchedAreaSlug
+    ? `<a href="/flats-for-rent-in-${escapeHtmlAttr(meta.matchedAreaSlug)}-pune">More flats in ${escapeHtmlAttr(meta.matchedAreaName)}</a> · `
+    : '';
+
+  const ssrMainBody = `<main style="max-width:860px;margin:2rem auto;padding:1.5rem;font-family:system-ui,sans-serif;color:#140A29;line-height:1.6;">
+        <nav aria-label="Breadcrumb"><a href="/">Home</a> / <a href="/flats-for-rent-in-pune">Flats for Rent in Pune</a>${areaCrumb} / ${escapeHtmlAttr(meta.cleanTitle)}</nav>
+        <h1>${escapeHtmlAttr(meta.cleanTitle)} — ${escapeHtmlAttr(meta.cleanLocality)}</h1>
         <p>${escapeHtmlAttr(meta.ogDescription)}</p>
-        <p><strong>Location:</strong> ${escapeHtmlAttr(property.locality)} · <strong>Type:</strong> ${escapeHtmlAttr(property.propertyType)} · <strong>Furnishing:</strong> ${escapeHtmlAttr(property.furnishing)} · <strong>Status:</strong> ${escapeHtmlAttr(property.availabilityLabel)}</p>
-        <p><a href="/flats-for-rent-in-pune">Explore more flats for rent in Pune</a> · <a href="/">WithBroker Pune Home</a> · <a href="/contact">Contact Us</a></p>
+        <img src="${escapeHtmlAttr(meta.ogImage)}" alt="${escapeHtmlAttr(meta.ogImageAlt)}" loading="eager" style="max-width:100%;height:auto;border-radius:12px;" />
+        <section><h2>Property Highlights</h2><ul>${specItems}</ul></section>
+        ${safeDesc ? `<section><h2>About This Rental Property</h2><p>${escapeHtmlAttr(truncateAtWordBoundary(safeDesc, 900))}</p></section>` : ''}
+        ${facilitiesHtml}
+        ${relatedHtml}
+        <p>${localityLinkHtml}<a href="/flats-for-rent-in-pune">All Flats for Rent in Pune</a> · <a href="/roommates-in-pune">Roommates in Pune</a> · <a href="/owner-add-property">List Your Property Free</a> · <a href="/contact">Contact WithBroker</a></p>
       </main>`;
 
   return replaceSsrRootContent(html, ssrMainBody);
@@ -1066,36 +1330,23 @@ export function injectPropertyOgIntoHtml(
 
 export function buildRoommateOgMetadata(roommate: OgRoommateData, origin: string) {
   const cleanOrigin = origin.replace(/\/+$/, '');
-  const rentFormatted = formatInrPlain(roommate.rent);
-  const genderLabel =
-    roommate.preferredGender === 'Any' ? 'Roommate' : `${roommate.preferredGender} Roommate`;
-  const countLabel =
-    roommate.peopleRequired > 1 ? `${roommate.peopleRequired} ${genderLabel}s` : `1 ${genderLabel}`;
-  const locationDisplay = roommate.publicBuildingName
-    ? `${roommate.publicBuildingName}, ${roommate.location}`
-    : roommate.location;
-  const locationWithCity = locationDisplay.toLowerCase().includes('pune')
-    ? locationDisplay
-    : `${locationDisplay}, Pune`;
-
   const isFilled = roommate.status === 'Fulfilled';
-  const statusPrefix = isFilled ? '[Filled] ' : '';
-  const ogTitle = `${statusPrefix}${countLabel} Required · ${roommate.roomType} – ${rentFormatted}/person | ${SITE_NAME}`;
+  const smart = buildSmartRoommateMeta({
+    roomType: roommate.roomType,
+    flatOccupancy: roommate.flatOccupancy,
+    location: roommate.location,
+    publicBuildingName: roommate.publicBuildingName,
+    rent: roommate.rent,
+    deposit: roommate.deposit,
+    furnishing: roommate.furnishing,
+    preferredGender: roommate.preferredGender,
+    peopleRequired: roommate.peopleRequired,
+    status: roommate.status,
+    description: roommate.description,
+  });
 
-  const snippetSource = (roommate.description || '').trim();
-  const shortSummary =
-    snippetSource.length > 125 ? `${snippetSource.slice(0, 122).trim()}...` : snippetSource;
-
-  const ogDescription = [
-    `Rent: ${rentFormatted}/person`,
-    `Location: ${locationWithCity}`,
-    shortSummary ||
-      `${roommate.furnishing} ${roommate.flatOccupancy} (${roommate.roomType}) on ${SITE_NAME}.`,
-  ]
-    .filter(Boolean)
-    .join(' · ')
-    .slice(0, 240);
-
+  const ogTitle = smart.title;
+  const ogDescription = smart.description;
   const canonicalUrl = `${DEFAULT_CANONICAL_ORIGIN}/roommate/${encodeURIComponent(roommate.listingCode)}`;
   const imageUrl = resolveAbsoluteShareImageUrl(
     roommate.firstImage,
@@ -1103,20 +1354,87 @@ export function buildRoommateOgMetadata(roommate: OgRoommateData, origin: string
     roommate.updatedAtVersion
   );
 
+  const matchedArea = PUNE_SEO_AREAS.find((area) =>
+    roommateMatchesSeoArea(
+      {
+        id: roommate.listingCode,
+        listingCode: roommate.listingCode,
+        userId: 'public',
+        listingType: 'have_room',
+        flatOccupancy: (roommate.flatOccupancy as PublicRoommateListing['flatOccupancy']) || 'Pre-Occupied Flat',
+        posterFirstName: 'Resident',
+        gender: 'Prefer not to say',
+        age: null,
+        occupation: 'Working Professional',
+        roomType: roommate.roomType as RoommateRoomType,
+        location: roommate.location,
+        localitySlug: '',
+        publicBuildingName: roommate.publicBuildingName || null,
+        showExactAddress: false,
+        showPublicContact: false,
+        publicWhatsappNumber: null,
+        rent: roommate.rent,
+        deposit: roommate.deposit,
+        brokerage: 0,
+        furnishing: roommate.furnishing as RoommateFurnishing,
+        availableFrom: '',
+        existingRoommates: 1,
+        peopleRequired: roommate.peopleRequired,
+        preferredGender: roommate.preferredGender as PreferredGender,
+        preferredOccupation: 'Any',
+        preferredAgeRange: null,
+        foodPreference: null,
+        smokingPreference: null,
+        description: roommate.description,
+        images: [],
+        status: roommate.status as PublicRoommateListing['status'],
+        createdAt: '',
+        approvedAt: null,
+        updatedAt: '',
+        expiresAt: '',
+      },
+      area
+    )
+  );
+
+  const crumbItems: Array<Record<string, unknown>> = [
+    { '@type': 'ListItem', position: 1, name: 'Home', item: `${DEFAULT_CANONICAL_ORIGIN}/` },
+    {
+      '@type': 'ListItem',
+      position: 2,
+      name: 'Roommates in Pune',
+      item: `${DEFAULT_CANONICAL_ORIGIN}/roommates-in-pune`,
+    },
+  ];
+  if (matchedArea) {
+    crumbItems.push({
+      '@type': 'ListItem',
+      position: 3,
+      name: `Roommates in ${matchedArea.name}`,
+      item: `${DEFAULT_CANONICAL_ORIGIN}/roommates-in-${matchedArea.slug}-pune`,
+    });
+  }
+  crumbItems.push({
+    '@type': 'ListItem',
+    position: crumbItems.length + 1,
+    name: `${smart.headline} in ${smart.cleanLocality}`,
+    item: canonicalUrl,
+  });
+
   const jsonLd = {
     '@context': 'https://schema.org',
     '@graph': [
       ...buildCoreEntityGraph(),
       {
         '@type': 'Accommodation',
-        name: `${countLabel} Required · ${roommate.roomType} in ${roommate.location}`,
+        name: `${smart.headline} in ${smart.cleanLocality}`,
         description: ogDescription,
         image: imageUrl,
         url: canonicalUrl,
         isPartOf: { '@id': `${DEFAULT_CANONICAL_ORIGIN}/#website` },
         address: {
           '@type': 'PostalAddress',
-          streetAddress: locationDisplay,
+          streetAddress: smart.cleanLocality,
           addressLocality: 'Pune',
           addressRegion: 'Maharashtra',
           addressCountry: 'IN',
@@ -1132,26 +1450,7 @@ export function buildRoommateOgMetadata(roommate: OgRoommateData, origin: string
       },
       {
         '@type': 'BreadcrumbList',
-        itemListElement: [
-          {
-            '@type': 'ListItem',
-            position: 1,
-            name: 'Home',
-            item: `${DEFAULT_CANONICAL_ORIGIN}/`,
-          },
-          {
-            '@type': 'ListItem',
-            position: 2,
-            name: 'Roommates in Pune',
-            item: `${DEFAULT_CANONICAL_ORIGIN}/roommates-in-pune`,
-          },
-          {
-            '@type': 'ListItem',
-            position: 3,
-            name: `${countLabel} Required in ${roommate.location}`,
-            item: canonicalUrl,
-          },
-        ],
+        itemListElement: crumbItems,
       },
     ],
   };
@@ -1161,6 +1460,11 @@ export function buildRoommateOgMetadata(roommate: OgRoommateData, origin: string
     ogTitle,
     ogDescription,
     ogImage: imageUrl,
+    ogImageAlt: smart.imageAlt,
+    cleanLocality: smart.cleanLocality,
+    headline: smart.headline,
+    matchedAreaSlug: matchedArea?.slug || '',
+    matchedAreaName: matchedArea?.name || '',
     ogUrl: canonicalUrl,
     robotsContent: isFilled ? 'noindex, follow' : 'index, follow, max-image-preview:large',
     jsonLdString: safeJsonLd(jsonLd),
@@ -1170,7 +1474,8 @@ export function buildRoommateOgMetadata(roommate: OgRoommateData, origin: string
 export function injectRoommateOgIntoHtml(
   baseHtml: string,
   roommate: OgRoommateData,
-  origin: string
+  origin: string,
+  options?: { relatedRoommates?: PublicRoommateListing[] }
 ): string {
   const meta = buildRoommateOgMetadata(roommate, origin);
 
@@ -1187,15 +1492,13 @@ export function injectRoommateOgIntoHtml(
     `<meta property="og:description" content="${escapeHtmlAttr(meta.ogDescription)}" />`,
     `<meta property="og:image" content="${escapeHtmlAttr(meta.ogImage)}" />`,
     `<meta property="og:image:secure_url" content="${escapeHtmlAttr(meta.ogImage)}" />`,
-    `<meta property="og:image:width" content="1200" />`,
-    `<meta property="og:image:height" content="630" />`,
-    `<meta property="og:image:alt" content="${escapeHtmlAttr(meta.ogTitle)}" />`,
+    `<meta property="og:image:alt" content="${escapeHtmlAttr(meta.ogImageAlt)}" />`,
     `<meta name="twitter:card" content="summary_large_image" />`,
     `<meta name="twitter:url" content="${escapeHtmlAttr(meta.ogUrl)}" />`,
     `<meta name="twitter:title" content="${escapeHtmlAttr(meta.ogTitle)}" />`,
     `<meta name="twitter:description" content="${escapeHtmlAttr(meta.ogDescription)}" />`,
     `<meta name="twitter:image" content="${escapeHtmlAttr(meta.ogImage)}" />`,
-    `<meta name="twitter:image:alt" content="${escapeHtmlAttr(meta.ogTitle)}" />`,
+    `<meta name="twitter:image:alt" content="${escapeHtmlAttr(meta.ogImageAlt)}" />`,
     `<script type="application/ld+json">${meta.jsonLdString}</script>`,
   ].join('\n    ');
 
@@ -1207,12 +1510,44 @@ export function injectRoommateOgIntoHtml(
     html = `${ogBlock}\n${html}`;
   }
 
-  const ssrMainBody = `<main style="max-width:780px;margin:2rem auto;padding:1.5rem;font-family:system-ui,sans-serif;color:#140A29;line-height:1.6;">
-        <nav aria-label="Breadcrumb"><a href="/">Home</a> / <a href="/roommates-in-pune">Roommates in Pune</a> / ${escapeHtmlAttr(roommate.listingCode)}</nav>
-        <h1>${escapeHtmlAttr(meta.ogTitle)}</h1>
+  const areaCrumb = meta.matchedAreaSlug
+    ? ` / <a href="/roommates-in-${escapeHtmlAttr(meta.matchedAreaSlug)}-pune">${escapeHtmlAttr(meta.matchedAreaName)}</a>`
+    : '';
+  const safeDesc = sanitizeSeoLocationText(roommate.description || '');
+  const relatedList = (options?.relatedRoommates || [])
+    .filter((r) => r.listingCode !== roommate.listingCode && r.status === 'Active')
+    .slice(0, 4);
+  const relatedHtml =
+    relatedList.length > 0
+      ? `<section><h2>Similar Roommate Vacancies in Pune</h2><ul>${relatedList
+          .map(
+            (rel) =>
+              `<li><a href="/roommate/${encodeURIComponent(rel.listingCode)}">${escapeHtmlAttr(
+                `${rel.peopleRequired} ${rel.preferredGender === 'Any' ? 'Roommate' : `${rel.preferredGender} Roommate`} Needed (${rel.roomType})`
+              )}</a> — ${escapeHtmlAttr(formatInrPlain(rel.rent))}/person · ${escapeHtmlAttr(
+                extractCleanPrimaryLocality(rel.location, rel.publicBuildingName)
+              )}</li>`
+          )
+          .join('')}</ul></section>`
+      : '';
+
+  const ssrMainBody = `<main style="max-width:860px;margin:2rem auto;padding:1.5rem;font-family:system-ui,sans-serif;color:#140A29;line-height:1.6;">
+        <nav aria-label="Breadcrumb"><a href="/">Home</a> / <a href="/roommates-in-pune">Roommates in Pune</a>${areaCrumb} / ${escapeHtmlAttr(roommate.listingCode)}</nav>
+        <h1>${escapeHtmlAttr(meta.headline)} in ${escapeHtmlAttr(meta.cleanLocality)}</h1>
         <p>${escapeHtmlAttr(meta.ogDescription)}</p>
-        <p><strong>Location:</strong> ${escapeHtmlAttr(roommate.location)} · <strong>Preference:</strong> ${escapeHtmlAttr(roommate.preferredGender)} · <strong>Furnishing:</strong> ${escapeHtmlAttr(roommate.furnishing)}</p>
-        <p><a href="/roommates-in-pune">Explore more roommates in Pune</a> · <a href="/">WithBroker Pune Home</a> · <a href="/contact">Contact Us</a></p>
+        <img src="${escapeHtmlAttr(meta.ogImage)}" alt="${escapeHtmlAttr(meta.ogImageAlt)}" loading="eager" style="max-width:100%;height:auto;border-radius:12px;" />
+        <section><h2>Roommate Vacancy Details</h2><ul>
+          <li><strong>Rent per Person:</strong> ${escapeHtmlAttr(formatInrPlain(roommate.rent))}/month</li>
+          <li><strong>Deposit per Person:</strong> ${escapeHtmlAttr(roommate.deposit > 0 ? formatInrPlain(roommate.deposit) : 'Ask / Negotiable')}</li>
+          <li><strong>Room Type:</strong> ${escapeHtmlAttr(roommate.roomType)}</li>
+          <li><strong>Flat Type:</strong> ${escapeHtmlAttr(roommate.flatOccupancy)}</li>
+          <li><strong>Furnishing:</strong> ${escapeHtmlAttr(roommate.furnishing)}</li>
+          <li><strong>Preference:</strong> ${escapeHtmlAttr(roommate.preferredGender)}</li>
+          <li><strong>Locality:</strong> ${escapeHtmlAttr(meta.cleanLocality)}</li>
+        </ul></section>
+        ${safeDesc ? `<section><h2>About This Shared Flat</h2><p>${escapeHtmlAttr(truncateAtWordBoundary(safeDesc, 900))}</p></section>` : ''}
+        ${relatedHtml}
+        <p>${meta.matchedAreaSlug ? `<a href="/flats-for-rent-in-${escapeHtmlAttr(meta.matchedAreaSlug)}-pune">Flats in ${escapeHtmlAttr(meta.matchedAreaName)}</a> · ` : ''}<a href="/roommates-in-pune">All Roommates in Pune</a> · <a href="/post-roommate-requirement-pune">Post Roommate Vacancy Free</a> · <a href="/contact">Contact WithBroker</a></p>
       </main>`;
 
   return replaceSsrRootContent(html, ssrMainBody);
@@ -1485,7 +1820,11 @@ export function injectSeoLandingIntoHtml(
         ? [{ href: `/roommates-in-${match.area.slug}-pune`, label: `Roommates in ${match.area.name}` }]
         : []),
       { href: '/flats-for-rent-in-pune', label: 'All Flats for Rent in Pune' },
+      { href: '/1bhk-flats-for-rent-in-pune', label: '1BHK Flats in Pune' },
+      { href: '/2bhk-flats-for-rent-in-pune', label: '2BHK Flats in Pune' },
+      { href: '/rooms-for-rent-in-pune', label: 'Rooms & 1RK in Pune' },
       { href: '/roommates-in-pune', label: 'All Roommates in Pune' },
+      { href: '/owner-add-property', label: 'List Your Property Free' },
       ...match.area.nearbySlugs.slice(0, 4).map((slug) => {
         const nearby = PUNE_SEO_AREAS.find((a) => a.slug === slug);
         return {
@@ -1528,14 +1867,79 @@ export function injectSeoLandingIntoHtml(
     h1 = match.category.h1;
     intro = match.category.intro;
     faqs = match.category.faqs;
-    extraLinks = match.category.relatedPaths.map((p) => {
-      const cat = SEO_CATEGORY_PAGES.find((c) => c.path === p);
-      return { href: p, label: cat?.h1 || p };
-    });
+
+    const allProps = options?.matchedProperties || [];
+    const allRms = options?.matchedRoommates || [];
+    if (match.category.kind === 'roommates' || match.category.kind === 'post-roommate') {
+      if (allRms.length > 0) {
+        const rents = allRms.map((r) => r.rent).filter((v) => v > 0);
+        const rangeText = rents.length
+          ? `${formatInrPlain(Math.min(...rents))}–${formatInrPlain(Math.max(...rents))}`
+          : '';
+        extraBodyHtml = `<section><h2>Active Roommate Vacancies in Pune (${allRms.length} Live)</h2>${
+          rangeText ? `<p>Per-person rent ranges from ${escapeHtmlAttr(rangeText)}/month across active Pune listings.</p>` : ''
+        }<ul>${allRms
+          .slice(0, 12)
+          .map(
+            (rm) =>
+              `<li><a href="/roommate/${encodeURIComponent(rm.listingCode)}">${escapeHtmlAttr(
+                `${rm.peopleRequired} ${rm.preferredGender === 'Any' ? 'Roommate' : `${rm.preferredGender} Roommate`} Needed (${rm.roomType})`
+              )}</a> — ${escapeHtmlAttr(formatInrPlain(rm.rent))}/person · ${escapeHtmlAttr(
+                extractCleanPrimaryLocality(rm.location, rm.publicBuildingName)
+              )}</li>`
+          )
+          .join('')}</ul><p><a href="/post-roommate-requirement-pune">Post your roommate vacancy free</a></p></section>`;
+      }
+    } else if (match.category.kind === 'flats' || match.category.kind === 'owner') {
+      const filteredProps = match.category.filterPropertyType
+        ? allProps.filter((p) => p.propertyType === match.category.filterPropertyType)
+        : allProps;
+      if (filteredProps.length > 0) {
+        const rents = filteredProps.map((p) => p.monthlyRent).filter((v) => v > 0);
+        const rangeText = rents.length
+          ? `${formatInrPlain(Math.min(...rents))}–${formatInrPlain(Math.max(...rents))}`
+          : '';
+        extraBodyHtml = `<section><h2>Live ${escapeHtmlAttr(match.category.filterPropertyType || 'Rental')} Properties in Pune (${filteredProps.length} Active)</h2>${
+          rangeText ? `<p>Monthly rent across active listings ranges from ${escapeHtmlAttr(rangeText)}.</p>` : ''
+        }<ul>${filteredProps
+          .slice(0, 12)
+          .map(
+            (prop) =>
+              `<li><a href="/property/${encodeURIComponent(prop.propertyCode)}">${escapeHtmlAttr(
+                truncateAtWordBoundary(prop.title, 70)
+              )}</a> — ${escapeHtmlAttr(formatInrPlain(prop.monthlyRent))}/month · ${escapeHtmlAttr(
+                extractCleanPrimaryLocality(prop.locality, prop.subLocality)
+              )}</li>`
+          )
+          .join('')}</ul><p><a href="/owner-add-property">Property owners can list free on WithBroker</a></p></section>`;
+      }
+    }
+
+    const populatedAreaLinks =
+      allProps.length > 0
+        ? PUNE_SEO_AREAS.filter((a) => allProps.some((p) => propertyMatchesSeoArea(p, a)))
+            .slice(0, 6)
+            .map((a) => ({
+              href: `/flats-for-rent-in-${a.slug}-pune`,
+              label: `Flats in ${a.name}, Pune`,
+            }))
+        : [];
+
+    extraLinks = [
+      ...match.category.relatedPaths.map((p) => {
+        const cat = SEO_CATEGORY_PAGES.find((c) => c.path === p);
+        return { href: p, label: cat?.h1 || p };
+      }),
+      ...populatedAreaLinks,
+      { href: '/guides', label: 'Pune Rental Guides' },
+    ];
 
     graph.push(
       {
-        '@type': 'CollectionPage',
+        '@type':
+          match.category.kind === 'owner' || match.category.kind === 'post-roommate'
+            ? 'WebPage'
+            : 'CollectionPage',
         name: h1,
         description,
         url: canonicalUrl,
@@ -1557,6 +1961,37 @@ export function injectSeoLandingIntoHtml(
     h1 = match.guide.title;
     intro = match.guide.intro;
     faqs = match.guide.faqs;
+
+    const guideSectionsHtml = match.guide.sections
+      .map(
+        (s) =>
+          `<section><h2>${escapeHtmlAttr(s.heading)}</h2>${s.paragraphs
+            .map((p) => `<p>${escapeHtmlAttr(p)}</p>`)
+            .join('')}${
+            s.bullets && s.bullets.length > 0
+              ? `<ul>${s.bullets.map((b) => `<li>${escapeHtmlAttr(b)}</li>`).join('')}</ul>`
+              : ''
+          }</section>`
+      )
+      .join('');
+
+    const matchingGuideProps = (options?.matchedProperties || []).slice(0, 5);
+    const guideListingsHtml =
+      matchingGuideProps.length > 0
+        ? `<section><h2>Active Pune Rental Listings to Explore</h2><ul>${matchingGuideProps
+            .map(
+              (p) =>
+                `<li><a href="/property/${encodeURIComponent(p.propertyCode)}">${escapeHtmlAttr(
+                  truncateAtWordBoundary(p.title, 70)
+                )}</a> — ${escapeHtmlAttr(formatInrPlain(p.monthlyRent))}/month · ${escapeHtmlAttr(
+                  extractCleanPrimaryLocality(p.locality, p.subLocality)
+                )}</li>`
+            )
+            .join('')}</ul></section>`
+        : '';
+
+    extraBodyHtml = `<p><em>${escapeHtmlAttr(match.guide.readTime)} · Updated ${escapeHtmlAttr(match.guide.updatedAt)}</em></p>${guideSectionsHtml}${guideListingsHtml}`;
+
     extraLinks = [
       { href: '/guides', label: 'All Pune Rental Guides' },
       ...match.guide.relatedAreaSlugs.map((slug) => {
@@ -1565,6 +2000,10 @@ export function injectSeoLandingIntoHtml(
           href: `/flats-for-rent-in-${slug}-pune`,
           label: `Flats in ${area?.name || slug}`,
         };
+      }),
+      ...match.guide.relatedCategoryPaths.slice(0, 4).map((p) => {
+        const cat = SEO_CATEGORY_PAGES.find((c) => c.path === p);
+        return { href: p, label: cat?.h1 || p };
       }),
     ];
 
@@ -1602,7 +2041,15 @@ export function injectSeoLandingIntoHtml(
       'Practical tenant, flatmate, and owner guides for renting 1RK, 1BHK & 2BHK flats and finding roommates across Pune on WithBroker Pune.';
     h1 = 'Pune Rental & Roommate Guides';
     intro = description;
-    extraLinks = SEO_GUIDES.map((g) => ({ href: g.path, label: g.title }));
+    extraBodyHtml = `<section><h2>All Guides</h2><ul>${SEO_GUIDES.map(
+      (g) =>
+        `<li><a href="${escapeHtmlAttr(g.path)}"><strong>${escapeHtmlAttr(g.title)}</strong></a> — ${escapeHtmlAttr(g.readTime)}<br />${escapeHtmlAttr(g.description)}</li>`
+    ).join('')}</ul></section>`;
+    extraLinks = [
+      { href: '/flats-for-rent-in-pune', label: 'Flats for Rent in Pune' },
+      { href: '/roommates-in-pune', label: 'Roommates in Pune' },
+      { href: '/owner-add-property', label: 'List Your Property Free' },
+    ];
 
     graph.push(
       {
@@ -1726,15 +2173,25 @@ export function injectSeoLandingIntoHtml(
  * Fetches live active properties & roommates from Firestore (cached 60s) so locality SSR pages
  * can index only populated primary pages and embed genuine area-specific rental data.
  */
-export async function fetchActiveSeoInventory(): Promise<ActiveSeoInventory> {
+export async function fetchActiveSeoInventory(
+  deadlineMs = createRequestDeadline()
+): Promise<ActiveSeoInventory> {
   const now = Date.now();
   if (cachedSeoInventory && cachedSeoInventory.expiresAt > now) {
     return cachedSeoInventory.data;
   }
 
-  const runQuery = async (structuredQuery: Record<string, unknown>) => {
+  const runQuery = async (collection: string, structuredQuery: Record<string, unknown>) => {
+    const attemptTimeoutMs = computeAttemptTimeoutMs(deadlineMs, FIRESTORE_PER_ATTEMPT_TIMEOUT_MS);
+    if (attemptTimeoutMs < 200) {
+      logSsrEvent('warn', 'inventory_query_skipped_budget', {
+        collection,
+        remainingMs: getRemainingBudgetMs(deadlineMs),
+      });
+      return null;
+    }
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3500);
+    const timeout = setTimeout(() => controller.abort(), attemptTimeoutMs);
     try {
       const res = await fetch(buildFirestoreRunQueryUrl(), {
         method: 'POST',
@@ -1742,12 +2199,22 @@ export async function fetchActiveSeoInventory(): Promise<ActiveSeoInventory> {
         body: JSON.stringify({ structuredQuery }),
         signal: controller.signal,
       });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        logSsrEvent('warn', 'inventory_query_non_ok', {
+          collection,
+          status: res.status,
+        });
+        return null;
+      }
       const json = (await res.json()) as unknown;
       return Array.isArray(json)
         ? (json as Array<{ document?: FirestoreRestDoc }>)
         : null;
-    } catch {
+    } catch (err) {
+      logSsrEvent('warn', 'inventory_query_error', {
+        collection,
+        errorType: err instanceof Error ? err.name : 'network_error',
+      });
       return null;
     } finally {
       clearTimeout(timeout);
@@ -1755,7 +2222,7 @@ export async function fetchActiveSeoInventory(): Promise<ActiveSeoInventory> {
   };
 
   const [propRows, rmRows] = await Promise.all([
-    runQuery({
+    runQuery('public_properties', {
       select: {
         fields: [
           { fieldPath: 'propertyCode' },
@@ -1781,7 +2248,7 @@ export async function fetchActiveSeoInventory(): Promise<ActiveSeoInventory> {
       },
       limit: 500,
     }),
-    runQuery({
+    runQuery('public_roommates', {
       select: {
         fields: [
           { fieldPath: 'listingCode' },
@@ -1954,33 +2421,64 @@ export async function fetchActiveSeoInventory(): Promise<ActiveSeoInventory> {
 export async function renderSeoLandingHtmlWithLiveInventory(
   baseHtml: string,
   pathname: string,
-  origin: string
+  origin: string,
+  deadlineMs = createRequestDeadline()
 ): Promise<string | null> {
   const match = resolveSeoLandingRoute(pathname);
   if (!match) return null;
 
-  if (match.type !== 'location') {
+  if (
+    match.type === 'about' ||
+    match.type === 'contact' ||
+    match.type === 'faq' ||
+    match.type === 'privacy-policy' ||
+    match.type === 'terms' ||
+    match.type === 'data-deletion' ||
+    match.type === 'guides-index'
+  ) {
     return injectSeoLandingIntoHtml(baseHtml, pathname, origin);
   }
 
-  const inventory = await fetchActiveSeoInventory();
-  const matchedProperties = inventory.properties.filter((p) =>
-    propertyMatchesSeoArea(p, match.area)
-  );
-  const matchedRoommates = inventory.roommates.filter((r) =>
-    roommateMatchesSeoArea(r, match.area)
-  );
-  const isIndexable =
-    match.variant === 'flats'
-      ? matchedProperties.length > 0
-      : match.variant === 'roommates'
-        ? matchedRoommates.length > 0
-        : false;
+  const inventory = await fetchActiveSeoInventory(deadlineMs);
 
+  if (match.type === 'location') {
+    const matchedProperties = inventory.properties.filter((p) =>
+      propertyMatchesSeoArea(p, match.area)
+    );
+    const matchedRoommates = inventory.roommates.filter((r) =>
+      roommateMatchesSeoArea(r, match.area)
+    );
+    const isIndexable =
+      match.variant === 'flats'
+        ? matchedProperties.length > 0
+        : match.variant === 'roommates'
+          ? matchedRoommates.length > 0
+          : false;
+
+    return injectSeoLandingIntoHtml(baseHtml, pathname, origin, {
+      matchedProperties,
+      matchedRoommates,
+      isIndexable,
+    });
+  }
+
+  if (match.type === 'category') {
+    return injectSeoLandingIntoHtml(baseHtml, pathname, origin, {
+      matchedProperties: inventory.properties,
+      matchedRoommates: inventory.roommates,
+    });
+  }
+
+  // Guide pages receive relevant properties from the guide's related areas (or active Pune catalog)
+  const guideAreaProps = inventory.properties.filter((p) =>
+    match.guide.relatedAreaSlugs.some((slug) => {
+      const area = PUNE_SEO_AREAS.find((a) => a.slug === slug);
+      return area ? propertyMatchesSeoArea(p, area) : false;
+    })
+  );
   return injectSeoLandingIntoHtml(baseHtml, pathname, origin, {
-    matchedProperties,
-    matchedRoommates,
-    isIndexable,
+    matchedProperties: guideAreaProps.length > 0 ? guideAreaProps : inventory.properties,
+    matchedRoommates: inventory.roommates,
   });
 }
 
@@ -2073,11 +2571,25 @@ export function injectOwnerFormIntoHtml(baseHtml: string, origin: string): strin
     html = `${headTags}\n${html}`;
   }
 
-  const ssrMainBody = `<main style="max-width:780px;margin:2rem auto;padding:1.5rem;font-family:system-ui,sans-serif;color:#140A29;line-height:1.6;">
+  const ssrMainBody = `<main style="max-width:860px;margin:2rem auto;padding:1.5rem;font-family:system-ui,sans-serif;color:#140A29;line-height:1.6;">
         <nav aria-label="Breadcrumb"><a href="/">Home</a> / Add Your Rental Property</nav>
         <h1>Add Your Rental Property Free in Pune</h1>
         <p>${escapeHtmlAttr(description)}</p>
-        <p><a href="/list-your-property-in-pune">Learn how listing works</a> · <a href="/flats-for-rent-in-pune">Browse Pune flats</a> · <a href="/contact">Contact Us</a></p>
+        <section><h2>How Free Property Listing Works</h2><ol>
+          <li>Enter property configuration (1RK, 1BHK, 2BHK, or 3BHK), locality, rent, deposit, and furnishing status.</li>
+          <li>Upload genuine flat photos and optional walkthrough video.</li>
+          <li>Submit with zero login required. WithBroker reviews every listing before it goes live on www.withbrokers.in.</li>
+        </ol></section>
+        <section><h2>Why Pune Owners List With WithBroker</h2><ul>
+          <li>Free listing submission for residential owners across Pune.</li>
+          <li>Privacy-conscious publishing: owner contact numbers are never displayed publicly on listing pages.</li>
+          <li>Dedicated shareable property URLs for WhatsApp and social sharing.</li>
+        </ul></section>
+        <section><h2>Owner Submission FAQ</h2>
+          <h3>Do I need to create an account to list my flat?</h3><p>No login is required to submit a rental property using this form.</p>
+          <h3>Are my personal phone numbers made public?</h3><p>No. Public listing pages never expose owner phone numbers or private email addresses.</p>
+        </section>
+        <p><a href="/list-your-property-in-pune">Learn how listing works</a> · <a href="/flats-for-rent-in-pune">Browse Pune flats</a> · <a href="/guides">Pune Rental Guides</a> · <a href="/contact">Contact Us</a></p>
       </main>`;
 
   return replaceSsrRootContent(html, ssrMainBody);
@@ -2145,7 +2657,8 @@ const KNOWN_SPA_UTILITY_HUBS: Record<
 export function injectSpaRouteIntoHtml(
   baseHtml: string,
   pathname: string,
-  origin: string
+  origin: string,
+  inventory?: ActiveSeoInventory
 ): string | null {
   const cleanPath = (pathname || '/').replace(/\/+$/, '').toLowerCase() || '/';
   const cfg = KNOWN_SPA_UTILITY_HUBS[cleanPath];
@@ -2182,10 +2695,54 @@ export function injectSpaRouteIntoHtml(
     html = `${headTags}\n${html}`;
   }
 
+  let dynamicHomeSections = '';
+  if (cleanPath === '/' && inventory) {
+    const populatedAreas = PUNE_SEO_AREAS.filter((area) =>
+      inventory.properties.some((p) => propertyMatchesSeoArea(p, area))
+    );
+    const featuredProps = inventory.properties.slice(0, 6);
+    const featuredRms = inventory.roommates.slice(0, 4);
+
+    if (featuredProps.length > 0) {
+      dynamicHomeSections += `<section><h2>Active Rental Flats in Pune</h2><ul>${featuredProps
+        .map(
+          (p) =>
+            `<li><a href="/property/${encodeURIComponent(p.propertyCode)}">${escapeHtmlAttr(
+              truncateAtWordBoundary(p.title, 70)
+            )}</a> — ${escapeHtmlAttr(formatInrPlain(p.monthlyRent))}/month · ${escapeHtmlAttr(
+              extractCleanPrimaryLocality(p.locality, p.subLocality)
+            )}</li>`
+        )
+        .join('')}</ul></section>`;
+    }
+    if (populatedAreas.length > 0) {
+      dynamicHomeSections += `<section><h2>Popular Pune Localities with Live Flats</h2><ul>${populatedAreas
+        .slice(0, 12)
+        .map(
+          (a) =>
+            `<li><a href="/flats-for-rent-in-${escapeHtmlAttr(a.slug)}-pune">Flats for Rent in ${escapeHtmlAttr(a.name)}, Pune</a></li>`
+        )
+        .join('')}</ul></section>`;
+    }
+    if (featuredRms.length > 0) {
+      dynamicHomeSections += `<section><h2>Active Roommate Vacancies in Pune</h2><ul>${featuredRms
+        .map(
+          (rm) =>
+            `<li><a href="/roommate/${encodeURIComponent(rm.listingCode)}">${escapeHtmlAttr(
+              `${rm.peopleRequired} ${rm.preferredGender === 'Any' ? 'Roommate' : `${rm.preferredGender} Roommate`} Needed (${rm.roomType})`
+            )}</a> — ${escapeHtmlAttr(formatInrPlain(rm.rent))}/person · ${escapeHtmlAttr(
+              extractCleanPrimaryLocality(rm.location, rm.publicBuildingName)
+            )}</li>`
+        )
+        .join('')}</ul></section>`;
+    }
+  }
+
   const ssrMainBody = `<main style="max-width:860px;margin:2rem auto;padding:1.5rem;font-family:system-ui,sans-serif;color:#140A29;line-height:1.6;">
         <h1>${escapeHtmlAttr(cfg.h1)}</h1>
         <p>${escapeHtmlAttr(cfg.description)}</p>
-        <p><a href="/flats-for-rent-in-pune">Flats for Rent in Pune</a> · <a href="/roommates-in-pune">Roommates in Pune</a> · <a href="/guides">Pune Rental Guides</a> · <a href="/about">About</a> · <a href="/contact">Contact</a></p>
+        ${dynamicHomeSections}
+        <section><h2>Explore Pune Rental Categories</h2><p><a href="/flats-for-rent-in-pune">Flats for Rent in Pune</a> · <a href="/1bhk-flats-for-rent-in-pune">1BHK Flats</a> · <a href="/2bhk-flats-for-rent-in-pune">2BHK Flats</a> · <a href="/rooms-for-rent-in-pune">Rooms &amp; 1RK</a> · <a href="/roommates-in-pune">Roommates in Pune</a> · <a href="/owner-add-property">List Property Free</a> · <a href="/guides">Pune Rental Guides</a> · <a href="/about">About</a> · <a href="/contact">Contact</a></p></section>
       </main>`;
 
   return replaceSsrRootContent(html, ssrMainBody);
@@ -2345,7 +2902,10 @@ export function buildStandaloneRoommateFallbackHtml(
  * Resolves the production built `dist/index.html` from bundled lambda files or edge fallback fetch.
  * Rejects dev `index.html` referencing `/src/main.tsx` so production SSR never emits broken script tags.
  */
-export async function getProductionSpaHtml(origin: string): Promise<string | null> {
+export async function getProductionSpaHtml(
+  origin: string,
+  deadlineMs = createRequestDeadline()
+): Promise<string | null> {
   if (cachedBuiltSpaHtml) return cachedBuiltSpaHtml;
 
   const diskCandidates = resolveWorkspaceCandidatePaths(path.join('dist', 'index.html'));
@@ -2374,27 +2934,27 @@ export async function getProductionSpaHtml(origin: string): Promise<string | nul
   );
 
   for (const targetUrl of fetchTargets) {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 4500);
-      try {
-        const res = await fetch(targetUrl, {
-          method: 'GET',
-          headers: { Accept: 'text/html' },
-          signal: controller.signal,
-        });
-        if (res.ok) {
-          const text = await res.text();
-          if (text.includes('<div id="root">') && !text.includes('/src/main.tsx')) {
-            cachedBuiltSpaHtml = text;
-            return text;
-          }
+    const attemptTimeoutMs = computeAttemptTimeoutMs(deadlineMs, FIRESTORE_PER_ATTEMPT_TIMEOUT_MS);
+    if (attemptTimeoutMs < 200) break;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), attemptTimeoutMs);
+    try {
+      const res = await fetch(targetUrl, {
+        method: 'GET',
+        headers: { Accept: 'text/html' },
+        signal: controller.signal,
+      });
+      if (res.ok) {
+        const text = await res.text();
+        if (text.includes('<div id="root">') && !text.includes('/src/main.tsx')) {
+          cachedBuiltSpaHtml = text;
+          return text;
         }
-      } catch {
-        // Retry or try next target
-      } finally {
-        clearTimeout(timeout);
       }
+    } catch {
+      // Try next target
+    } finally {
+      clearTimeout(timeout);
     }
   }
 

@@ -41,19 +41,24 @@ import {
 
 const MOCK_HTML = `<!doctype html><html lang="en"><head><meta charset="UTF-8" /><title>Default</title><meta name="description" content="Default" /><link rel="canonical" href="https://www.withbrokers.in/" /><script type="application/ld+json">{"@type":"WebSite"}</script></head><body><div id="root"></div><noscript>Default</noscript></body></html>`;
 
-test('SEO catalog covers 20 Pune areas (including all 8 target localities), category hubs, and 7 rental guides with unique slugs', () => {
-  assert.equal(PUNE_SEO_AREAS.length, 20);
-  assert.equal(new Set(PUNE_SEO_AREAS.map((a) => a.slug)).size, 20);
+test('SEO catalog covers 21 Pune areas (including Karve Nagar and all target localities), category hubs, and 7 rental guides with unique slugs', () => {
+  assert.equal(PUNE_SEO_AREAS.length, 21);
+  assert.equal(new Set(PUNE_SEO_AREAS.map((a) => a.slug)).size, 21);
   const slugSet = new Set(PUNE_SEO_AREAS.map((a) => a.slug));
   for (const requiredSlug of [
     'wadgaon-sheri',
     'viman-nagar',
     'kharadi',
+    'chandan-nagar',
     'lohegaon',
+    'mundhwa',
+    'keshav-nagar',
     'kalyani-nagar',
     'koregaon-park',
     'dhanori',
     'hadapsar',
+    'kothrud',
+    'karve-nagar',
   ]) {
     assert.ok(slugSet.has(requiredSlug), `Missing priority Pune locality: ${requiredSlug}`);
     assert.ok(CORE_PUNE_TARGET_AREA_SLUGS.includes(requiredSlug as (typeof CORE_PUNE_TARGET_AREA_SLUGS)[number]));

@@ -52,6 +52,7 @@ import { PuneListingsMap } from './PuneListingsMap';
 import { SafeImage } from './SafeImage';
 import { SafeVideo } from './SafeVideo';
 import { WhatsAppIcon } from './WhatsAppButton';
+import { pushDataLayerEvent, trackAnalyticsEvent } from '../lib/analyticsTracker';
 
 interface PropertyDetailsProps {
   property: PropertyListing | null;
@@ -253,7 +254,20 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
 
             <button
               type="button"
-              onClick={() => onShare(property)}
+              onClick={() => {
+                void trackAnalyticsEvent('property_shared', {
+                  propertyCode: listingRefCode,
+                  locality: property.locality,
+                  propertyType: property.propertyType,
+                  channel: 'property_detail_mobile_share',
+                });
+                pushDataLayerEvent('property_share', {
+                  property_code: listingRefCode,
+                  locality: property.locality,
+                  channel: 'detail_mobile_share',
+                });
+                onShare(property);
+              }}
               aria-label="Share property"
               className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[#140A29]/12 bg-white text-[#140A29] transition-colors hover:border-[#6B1CD4]/45 hover:text-[#6B1CD4] sm:hidden"
             >
@@ -539,7 +553,21 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
                     href={whatsAppUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    onClick={() => trackInstagramWhatsAppClick(listingRefCode)}
+                    onClick={() => {
+                      trackInstagramWhatsAppClick(listingRefCode);
+                      void trackAnalyticsEvent('whatsapp_click', {
+                        propertyCode: listingRefCode,
+                        locality: property.locality,
+                        propertyType: property.propertyType,
+                        channel: isRentedOut ? 'property_detail_similar' : 'property_whatsapp',
+                      });
+                      pushDataLayerEvent('property_whatsapp_click', {
+                        property_code: listingRefCode,
+                        locality: property.locality,
+                        property_type: property.propertyType,
+                        source: isRentedOut ? 'detail_similar' : 'detail',
+                      });
+                    }}
                     className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#16A34A] px-4 py-2.5 text-sm font-semibold text-white shadow-[0_10px_22px_-12px_rgba(22,163,74,0.65)] transition-colors duration-150 hover:bg-[#15803D]"
                   >
                     <WhatsAppIcon className="h-4 w-4 text-white" />
@@ -552,6 +580,19 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
                       target="_blank"
                       rel="noopener noreferrer"
                       data-testid="whatsapp-share-property-btn"
+                      onClick={() => {
+                        void trackAnalyticsEvent('property_shared', {
+                          propertyCode: listingRefCode,
+                          locality: property.locality,
+                          propertyType: property.propertyType,
+                          channel: 'property_wa_share',
+                        });
+                        pushDataLayerEvent('property_share', {
+                          property_code: listingRefCode,
+                          locality: property.locality,
+                          channel: 'wa_share',
+                        });
+                      }}
                       className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-[#140A29]/12 bg-[#FAF8FE] px-3 py-2 text-xs font-semibold text-[#140A29] transition-colors hover:border-[#6B1CD4]/45 hover:bg-[#F4EEFE] hover:text-[#6B1CD4]"
                     >
                       <WhatsAppIcon className="h-3.5 w-3.5 text-[#16A34A]" />
@@ -561,7 +602,20 @@ export const PropertyDetails: React.FC<PropertyDetailsProps> = ({
                     {!isRentedOut && (
                       <button
                         type="button"
-                        onClick={() => onShare(property)}
+                        onClick={() => {
+                          void trackAnalyticsEvent('property_shared', {
+                            propertyCode: listingRefCode,
+                            locality: property.locality,
+                            propertyType: property.propertyType,
+                            channel: 'property_detail_share',
+                          });
+                          pushDataLayerEvent('property_share', {
+                            property_code: listingRefCode,
+                            locality: property.locality,
+                            channel: 'detail_share',
+                          });
+                          onShare(property);
+                        }}
                         className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-[#140A29]/12 bg-white px-3 py-2 text-xs font-semibold text-[#140A29] transition-colors hover:border-[#6B1CD4]/45 hover:bg-[#FAF7FF] hover:text-[#6B1CD4]"
                       >
                         <Share2 className="h-3.5 w-3.5" aria-hidden="true" />

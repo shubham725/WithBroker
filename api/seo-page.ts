@@ -1,11 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   buildNotFoundHtml,
+  createRequestDeadline,
+  fetchActiveSeoInventory,
   getProductionSpaHtml,
   injectNoIndexIntoHtml,
   injectOwnerFormIntoHtml,
   injectSpaRouteIntoHtml,
   isNonCanonicalVercelHost,
+  logSsrEvent,
   renderSeoLandingHtmlWithLiveInventory,
   resolveRequestOrigin,
 } from '../src/lib/propertyOg.ts';
@@ -38,17 +41,23 @@ function extractTargetPath(req: VercelRequest): string {
 }
 
 export default async function handler(req: VercelRequest, res: ServerResponse) {
+  const startedAt = Date.now();
+  const deadlineMs = createRequestDeadline();
   try {
     const pathname = extractTargetPath(req);
     const origin = resolveRequestOrigin(req.headers, DEFAULT_ORIGIN);
     const previewHost = isNonCanonicalVercelHost(req.headers);
-    const builtHtml = await getProductionSpaHtml(origin);
+    const builtHtml = await getProductionSpaHtml(origin, deadlineMs);
 
     const lower = pathname.replace(/\/+$/, '').toLowerCase() || '/';
     const isAdminRoute = lower === '/admin' || lower.startsWith('/admin/');
     const isPrivateUtility = isAdminRoute || lower === '/my-roommates';
 
     if (!builtHtml) {
+      logSsrEvent('error', 'seo_page_missing_shell', {
+        path: lower,
+        durationMs: Date.now() - startedAt,
+      });
       res.statusCode = 503;
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       res.setHeader('Retry-After', '30');
@@ -90,9 +99,12 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     let html: string | null = null;
     if (lower === '/owner-add-property') {
       html = injectOwnerFormIntoHtml(builtHtml, origin);
+    } else if (lower === '/') {
+      const inventory = await fetchActiveSeoInventory(deadlineMs).catch(() => undefined);
+      html = injectSpaRouteIntoHtml(builtHtml, '/', origin, inventory);
     } else {
       html =
-        (await renderSeoLandingHtmlWithLiveInventory(builtHtml, pathname, origin)) ||
+        (await renderSeoLandingHtmlWithLiveInventory(builtHtml, pathname, origin, deadlineMs)) ||
         injectSpaRouteIntoHtml(builtHtml, pathname, origin);
     }
 
@@ -111,14 +123,17 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       'Cache-Control',
       isPrivateUtility
         ? 'private, no-store'
-        : 'public, max-age=0, s-maxage=600, stale-while-revalidate=1800'
+        : 'public, max-age=0, s-maxage=300, stale-while-revalidate=900'
     );
     if (previewHost) {
       res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     }
     res.end(html);
   } catch (err) {
-    console.error('api/seo-page unexpected error:', err);
+    logSsrEvent('error', 'seo_page_unexpected', {
+      durationMs: Date.now() - startedAt,
+      errorType: err instanceof Error ? err.name : 'Error',
+    });
     res.statusCode = 503;
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Retry-After', '30');

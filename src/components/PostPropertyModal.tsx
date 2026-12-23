@@ -35,6 +35,7 @@ import {
 } from '../utils/videoMedia';
 import { LocationPickerField } from './LocationPickerField';
 import { WhatsAppIcon } from './WhatsAppButton';
+import { pushDataLayerEvent, trackAnalyticsEvent } from '../lib/analyticsTracker';
 
 interface PostPropertyModalProps {
   isOpen: boolean;
@@ -141,6 +142,7 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
   const overlayScrollRef = useRef<HTMLDivElement | null>(null);
   const desktopBodyRef = useRef<HTMLDivElement | null>(null);
   const previewUrlsRef = useRef<Set<string>>(new Set());
+  const trackedStartRef = useRef(false);
 
   const autoDescription = useMemo(
     () => generateAutoPropertyDescription(form),
@@ -200,6 +202,22 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
       urls.clear();
     };
   }, []);
+
+  useEffect(() => {
+    if (!isOpen) {
+      trackedStartRef.current = false;
+      return;
+    }
+    if (trackedStartRef.current) return;
+    trackedStartRef.current = true;
+    void trackAnalyticsEvent('property_submission_started', {
+      pagePath: standalone ? '/owner-add-property' : undefined,
+      channel: ownerOnly ? 'owner_form' : 'property_modal',
+    });
+    pushDataLayerEvent('owner_form_start', {
+      form_type: ownerOnly ? 'owner_standalone' : 'property_modal',
+    });
+  }, [isOpen, standalone, ownerOnly]);
 
   if (!isOpen) return null;
 
@@ -409,6 +427,16 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
         videoCount: result.videoCount,
         whatsAppUrl: waUrl,
         submitterName: normalizedInput.name.trim(),
+      });
+      void trackAnalyticsEvent('property_submission_completed', {
+        propertyCode: result.propertyCode,
+        propertyType: normalizedInput.propertyType,
+        channel: ownerOnly ? 'owner_form' : 'property_modal',
+      });
+      pushDataLayerEvent('owner_form_submit_success', {
+        property_code: result.propertyCode,
+        property_type: normalizedInput.propertyType,
+        form_type: ownerOnly ? 'owner_standalone' : 'property_modal',
       });
       onSubmitted?.();
       window.requestAnimationFrame(scrollModalToTop);

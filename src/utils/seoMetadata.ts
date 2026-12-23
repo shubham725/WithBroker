@@ -24,7 +24,7 @@ import {
 } from '../data/seoCatalog';
 import type { PropertyListing } from '../types/property';
 import type { PublicRoommateListing } from '../types/roommate';
-import { formatDepositLabel, formatINR } from './propertyLogic';
+import { buildSmartPropertyMeta, buildSmartRoommateMeta } from './seoText';
 
 const PHOTO_PREFIX = 'fbphoto://';
 const VALID_PHOTO_ID_RE = /^[A-Za-z0-9_-]{4,128}$/;
@@ -361,24 +361,21 @@ export function buildClientPageMetadata(
   const coreEntityGraph = buildClientCoreEntityGraph(cleanOrigin);
 
   if (property) {
-    const rentFormatted = formatINR(property.monthlyRent);
-    const depositText = formatDepositLabel(property.securityDeposit);
-    const locationDisplay = property.locality.toLowerCase().includes('pune')
-      ? property.locality
-      : `${property.locality}, Pune`;
-    const statusPrefix = property.availabilityLabel === 'Rented Out' ? '[Rented Out] ' : '';
-    const title = `${statusPrefix}${property.title} – ${rentFormatted}/month | WithBroker`;
-    const snippet = (property.shortDescription || property.fullDescription || '').trim();
-    const shortSnippet = snippet.length > 110 ? `${snippet.slice(0, 107).trim()}...` : snippet;
-    const description = [
-      `Rent: ${rentFormatted}/month`,
-      `Deposit: ${depositText}`,
-      `Location: ${locationDisplay}`,
-      shortSnippet || `${property.furnishing} ${property.propertyType} on WithBroker.`,
-    ]
-      .filter(Boolean)
-      .join(' · ')
-      .slice(0, 240);
+    const smart = buildSmartPropertyMeta({
+      title: property.title,
+      propertyType: property.propertyType,
+      locality: property.locality,
+      subLocality: property.subLocality,
+      monthlyRent: property.monthlyRent,
+      securityDeposit: property.securityDeposit,
+      furnishing: property.furnishing,
+      availabilityLabel: property.availabilityLabel,
+      workflowStatus: property.workflowStatus,
+      shortDescription: property.shortDescription,
+      fullDescription: property.fullDescription,
+    });
+    const title = smart.title;
+    const description = smart.description;
 
     const propertyCode = property.propertyCode || property.id;
     const canonicalUrl = `${cleanOrigin}/property/${encodeURIComponent(propertyCode)}`;
@@ -395,7 +392,7 @@ export function buildClientPageMetadata(
             },
           ]
         : []),
-      { name: property.title, url: canonicalUrl },
+      { name: smart.cleanTitle, url: canonicalUrl },
     ];
 
     return {
@@ -404,7 +401,7 @@ export function buildClientPageMetadata(
       ogTitle: title,
       ogDescription: description,
       ogImage,
-      ogImageAlt: `${property.propertyType} ${property.furnishing.toLowerCase()} flat for rent in ${locationDisplay}`,
+      ogImageAlt: smart.imageAlt,
       ogUrl: canonicalUrl,
       ogType: 'website',
       canonicalUrl,
@@ -413,17 +410,25 @@ export function buildClientPageMetadata(
         '@graph': [
           ...coreEntityGraph,
           {
-            '@type': 'Apartment',
-            name: property.title,
+            '@type': 'RealEstateListing',
+            name: smart.cleanTitle,
             description,
             image: ogImage,
             url: canonicalUrl,
-            address: {
-              '@type': 'PostalAddress',
-              streetAddress: property.locality,
-              addressLocality: 'Pune',
-              addressRegion: 'Maharashtra',
-              addressCountry: 'IN',
+            isPartOf: { '@id': `${cleanOrigin}/#website` },
+            publisher: { '@id': `${cleanOrigin}/#organization` },
+            mainEntity: {
+              '@type': 'Apartment',
+              name: smart.cleanTitle,
+              description,
+              image: ogImage,
+              address: {
+                '@type': 'PostalAddress',
+                streetAddress: smart.cleanLocality,
+                addressLocality: 'Pune',
+                addressRegion: 'Maharashtra',
+                addressCountry: 'IN',
+              },
             },
             offers: {
               '@type': 'Offer',
@@ -442,24 +447,21 @@ export function buildClientPageMetadata(
   }
 
   if (roommate) {
-    const rentFormatted = formatINR(roommate.rent);
-    const genderLabel =
-      roommate.preferredGender === 'Any' ? 'Roommate' : `${roommate.preferredGender} Roommate`;
-    const count = Math.max(1, roommate.peopleRequired || 1);
-    const headline = `${count} ${genderLabel}${count > 1 ? 's' : ''} Required · ${roommate.roomType}`;
-    const fullLoc = [roommate.publicBuildingName, roommate.location].filter(Boolean).join(', ');
-    const title = `${headline} – ${rentFormatted}/person | WithBroker`;
-    const snippet = (roommate.description || '').trim();
-    const shortSnippet = snippet.length > 110 ? `${snippet.slice(0, 107).trim()}...` : snippet;
-    const description = [
-      `Rent: ${rentFormatted}/person`,
-      `Deposit: ${formatINR(roommate.deposit)}`,
-      `Location: ${fullLoc}`,
-      shortSnippet || `${roommate.furnishing} ${roommate.roomType} roommate vacancy on WithBroker.`,
-    ]
-      .filter(Boolean)
-      .join(' · ')
-      .slice(0, 240);
+    const smart = buildSmartRoommateMeta({
+      roomType: roommate.roomType,
+      flatOccupancy: roommate.flatOccupancy,
+      location: roommate.location,
+      publicBuildingName: roommate.publicBuildingName || '',
+      rent: roommate.rent,
+      deposit: roommate.deposit,
+      furnishing: roommate.furnishing,
+      preferredGender: roommate.preferredGender,
+      peopleRequired: roommate.peopleRequired,
+      status: roommate.status,
+      description: roommate.description,
+    });
+    const title = smart.title;
+    const description = smart.description;
 
     const canonicalUrl = `${cleanOrigin}/roommate/${encodeURIComponent(roommate.listingCode)}`;
     const ogImage = resolveClientAbsoluteImageUrl(roommate.images[0], cleanOrigin);
@@ -470,7 +472,7 @@ export function buildClientPageMetadata(
       ogTitle: title,
       ogDescription: description,
       ogImage,
-      ogImageAlt: `${headline} in ${roommate.location}, Pune`,
+      ogImageAlt: smart.imageAlt,
       ogUrl: canonicalUrl,
       ogType: 'website',
       canonicalUrl,
@@ -480,13 +482,14 @@ export function buildClientPageMetadata(
           ...coreEntityGraph,
           {
             '@type': 'Accommodation',
-            name: headline,
+            name: `${smart.headline} in ${smart.cleanLocality}`,
             description,
             image: ogImage,
             url: canonicalUrl,
+            isPartOf: { '@id': `${cleanOrigin}/#website` },
             address: {
               '@type': 'PostalAddress',
-              streetAddress: fullLoc,
+              streetAddress: smart.cleanLocality,
               addressLocality: 'Pune',
               addressRegion: 'Maharashtra',
               addressCountry: 'IN',
@@ -495,13 +498,16 @@ export function buildClientPageMetadata(
               '@type': 'Offer',
               price: String(roommate.rent),
               priceCurrency: 'INR',
-              availability: 'https://schema.org/InStock',
+              availability:
+                String(roommate.status) === 'Fulfilled'
+                  ? 'https://schema.org/OutOfStock'
+                  : 'https://schema.org/InStock',
             },
           },
           buildBreadcrumbList([
             { name: 'Home', url: `${cleanOrigin}/` },
             { name: 'Roommates in Pune', url: `${cleanOrigin}/roommates-in-pune` },
-            { name: headline, url: canonicalUrl },
+            { name: `${smart.headline} in ${smart.cleanLocality}`, url: canonicalUrl },
           ]),
         ],
       },

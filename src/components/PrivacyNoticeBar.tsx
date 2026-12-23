@@ -1,10 +1,18 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ShieldCheck, X } from 'lucide-react';
-import { getAnalyticsConsent, setAnalyticsConsent } from '../lib/analyticsTracker';
+import {
+  getAnalyticsConsent,
+  setAnalyticsConsent,
+  syncConsentModeOnLoad,
+} from '../lib/analyticsTracker';
 
 export const PrivacyNoticeBar: React.FC = () => {
   const [consent, setConsent] = useState(() => getAnalyticsConsent());
   const [dismissed, setDismissed] = useState(false);
+
+  useEffect(() => {
+    syncConsentModeOnLoad();
+  }, []);
 
   if (consent !== 'unset' || dismissed) return null;
 
@@ -17,7 +25,7 @@ export const PrivacyNoticeBar: React.FC = () => {
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#6B1CD4]" aria-hidden="true" />
         <div className="min-w-0 flex-1">
           <p className="text-[11px] leading-snug text-[#463F59]">
-            WithBroker uses privacy-safe first-party analytics to improve Pune rental discovery.
+            Allow privacy-safe analytics to help improve Pune rental discovery? No personal data is collected.
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <button

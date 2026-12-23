@@ -8,6 +8,7 @@ Disallow: /api/webhooks/
 Disallow: /api/submissions
 Disallow: /api/properties
 Disallow: /api/photos/
+Disallow: /api/instagram/
 Disallow: /my-roommates
 
 Sitemap: https://www.withbrokers.in/sitemap.xml

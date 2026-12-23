@@ -331,7 +331,7 @@ test('getPropertyDirectUrl, buildWhatsAppPropertyShareText, and injectPropertyOg
   const htmlA = injectPropertyOgIntoHtml(baseHtml, ogDataA, 'https://www.withbrokers.in');
   const htmlB = injectPropertyOgIntoHtml(baseHtml, ogDataUploaded, 'https://www.withbrokers.in');
 
-  assert.ok(htmlA.includes('property="og:title" content="1BHK Furnished Flat Near Phoenix Mall – ₹21,000/month | WithBroker Pune"'));
+  assert.ok(htmlA.includes('property="og:title" content="1BHK Flat for Rent in Wadgaon Sheri, Pune – ₹21,000 | WithBroker"'));
   assert.ok(htmlA.includes('property="og:image" content="https://www.withbrokers.in/assets/properties/flat-1/photo-2.jpeg?v=1764057600"'));
   assert.ok(htmlA.includes('property="og:url" content="https://www.withbrokers.in/property/WB-1001"'));
   assert.ok(htmlA.includes('name="twitter:card" content="summary_large_image"'));
@@ -410,7 +410,10 @@ test('parseAppRoute handles /property/:id deep links, known routes, and 404 path
 
   const flat = SAMPLE_PROPERTIES[0];
   const propMeta = buildClientPageMetadata(flat, 'public', 'https://www.withbrokers.in');
-  assert.ok(propMeta.ogTitle.includes(flat.title));
+  assert.ok(propMeta.ogTitle.includes(flat.propertyType));
+  assert.ok(propMeta.ogTitle.includes('Wadgaon Sheri'));
+  assert.ok(propMeta.ogTitle.includes('WithBroker'));
+  assert.ok(propMeta.ogTitle.length <= 65);
   assert.ok(propMeta.ogDescription.includes('₹21,000/month'));
   assert.equal(propMeta.ogImage, 'https://www.withbrokers.in/assets/properties/flat-1/photo-2.jpeg');
   assert.equal(propMeta.ogUrl, 'https://www.withbrokers.in/property/WB-1001');
@@ -449,7 +452,9 @@ test('parseAppRoute handles /property/:id deep links, known routes, and 404 path
   const baselineRm = BASELINE_ROOMMATE_LISTINGS[0];
   const rmMeta = buildClientPageMetadata(null, 'public', 'https://www.withbrokers.in', baselineRm);
   assert.equal(rmMeta.ogUrl, 'https://www.withbrokers.in/roommate/WB-RM-1001');
-  assert.ok(rmMeta.ogTitle.includes('1 Female Roommate Required'));
+  assert.ok(rmMeta.ogTitle.includes('Female Roommate in Tathawade (2BHK)'));
+  assert.ok(rmMeta.ogTitle.includes('WithBroker'));
+  assert.ok(rmMeta.ogTitle.length <= 65);
   assert.ok(rmMeta.ogDescription.includes('₹6,000/person'));
   assert.equal(
     rmMeta.ogImage,
@@ -480,7 +485,7 @@ test('parseAppRoute handles /property/:id deep links, known routes, and 404 path
     'https://www.withbrokers.in'
   );
   assert.ok(rmHtml.includes('property="og:url" content="https://www.withbrokers.in/roommate/WB-RM-1001"'));
-  assert.ok(rmHtml.includes('1 Female Roommate Required'));
+  assert.ok(rmHtml.includes('Female Roommate in Tathawade (2BHK)'));
   assert.ok(rmHtml.includes('/assets/aistudio/6255714068601705157_c9b15d20.jpg'));
 });
 

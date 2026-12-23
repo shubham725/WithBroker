@@ -1,5 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { fetchPublicPhotoBytesWithStatus } from '../src/lib/propertyOg.ts';
+import {
+  createRequestDeadline,
+  fetchPublicPhotoBytesWithStatus,
+  logSsrEvent,
+} from '../src/lib/propertyOg.ts';
 
 interface VercelRequest extends IncomingMessage {
   query?: Record<string, string | string[] | undefined>;
@@ -29,6 +33,8 @@ function extractPhotoId(req: VercelRequest): string {
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  const startedAt = Date.now();
+  const deadlineMs = createRequestDeadline();
   try {
     const photoId = extractPhotoId(req);
     if (!photoId) {
@@ -39,7 +45,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return;
     }
 
-    const result = await fetchPublicPhotoBytesWithStatus(photoId);
+    const result = await fetchPublicPhotoBytesWithStatus(photoId, deadlineMs);
     if (result.status === 'not_found') {
       res.statusCode = 404;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -49,6 +55,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     if (result.status === 'error') {
+      logSsrEvent('error', 'property_image_503', {
+        durationMs: Date.now() - startedAt,
+        reason: result.reason,
+      });
       res.statusCode = 503;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Retry-After', '30');
@@ -65,7 +75,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
     res.end(photo.buffer);
   } catch (err) {
-    console.error('api/property-image unexpected error:', err);
+    logSsrEvent('error', 'property_image_unexpected', {
+      durationMs: Date.now() - startedAt,
+      errorType: err instanceof Error ? err.name : 'Error',
+    });
     res.statusCode = 503;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Retry-After', '30');

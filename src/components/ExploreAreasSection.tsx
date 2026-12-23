@@ -62,7 +62,10 @@ export const ExploreAreasSection: React.FC<ExploreAreasSectionProps> = ({
             const totalInArea = allProperties.filter((p) => matchesLocality(p, loc)).length;
             const isSelected = selectedLocation === loc.slug;
             const rawName = loc.slug === 'other' ? 'Nearby Areas' : loc.name;
-            const displayName = isRawCoordinateOrCode(rawName) ? 'Pune Central' : rawName;
+            const displayName =
+              isRawCoordinateOrCode(rawName) || rawName.trim().length < 3
+                ? 'Pune Nearby Areas'
+                : rawName;
             const hasSeoAreaPage = PUNE_SEO_AREA_MAP.has(loc.slug);
             const areaHref = hasSeoAreaPage
               ? `/flats-for-rent-in-${loc.slug}-pune`

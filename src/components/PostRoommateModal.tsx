@@ -34,6 +34,7 @@ import {
   validateRoommateSubmission,
 } from '../utils/roommateLogic';
 import { SafeImage } from './SafeImage';
+import { pushDataLayerEvent, trackAnalyticsEvent } from '../lib/analyticsTracker';
 
 interface PostRoommateModalProps {
   isOpen: boolean;
@@ -348,6 +349,17 @@ export const PostRoommateModal: React.FC<PostRoommateModalProps> = ({
           setProgressText
         );
         setSubmittedCode(res.listingCode);
+        void trackAnalyticsEvent('roommate_requirement_submitted', {
+          propertyCode: res.listingCode,
+          locality: payloadToValidate.location,
+          propertyType: payloadToValidate.roomType,
+          channel: 'roommate_form',
+        });
+        pushDataLayerEvent('roommate_form_submit_success', {
+          listing_code: res.listingCode,
+          locality: payloadToValidate.location,
+          room_type: payloadToValidate.roomType,
+        });
         onSuccess?.();
       }
     } catch (err) {
@@ -981,7 +993,11 @@ export const PostRoommateModal: React.FC<PostRoommateModalProps> = ({
                         key={`kept-${idx}`}
                         className="relative h-16 w-16 overflow-hidden rounded-xl border border-[#090A14]/12"
                       >
-                        <SafeImage src={img} alt="Room photo" className="h-full w-full object-cover" />
+                        <SafeImage
+                          src={img}
+                          alt={`Uploaded ${form.roomType} photo ${idx + 1}${form.location ? ` in ${form.location}` : ''}`}
+                          className="h-full w-full object-cover"
+                        />
                         <button
                           type="button"
                           onClick={() => setKeptImages((prev) => prev.filter((_, i) => i !== idx))}
@@ -997,7 +1013,11 @@ export const PostRoommateModal: React.FC<PostRoommateModalProps> = ({
                         key={`new-${idx}`}
                         className="relative h-16 w-16 overflow-hidden rounded-xl border border-[#090A14]/12"
                       >
-                        <img src={url} alt="Selected room" className="h-full w-full object-cover" />
+                        <img
+                          src={url}
+                          alt={`Selected ${form.roomType} photo preview ${idx + 1}${form.location ? ` in ${form.location}` : ''}`}
+                          className="h-full w-full object-cover"
+                        />
                         <button
                           type="button"
                           onClick={() => removeNewPhoto(idx)}

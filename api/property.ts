@@ -2,10 +2,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   buildNotFoundHtml,
   buildStandalonePropertyFallbackHtml,
+  createRequestDeadline,
+  fetchActiveSeoInventory,
   fetchPublicPropertyForOgWithStatus,
   getProductionSpaHtml,
   injectPropertyOgIntoHtml,
   isNonCanonicalVercelHost,
+  logSsrEvent,
   resolveRequestOrigin,
 } from '../src/lib/propertyOg.ts';
 
@@ -39,13 +42,15 @@ function extractPropertyId(req: VercelRequest): string {
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  const startedAt = Date.now();
+  const deadlineMs = createRequestDeadline();
   try {
     const propertyId = extractPropertyId(req);
     const origin = resolveRequestOrigin(req.headers, DEFAULT_ORIGIN);
     const previewHost = isNonCanonicalVercelHost(req.headers);
 
     if (!propertyId) {
-      const builtHtml = await getProductionSpaHtml(origin);
+      const builtHtml = await getProductionSpaHtml(origin, deadlineMs);
       res.statusCode = 404;
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
@@ -54,9 +59,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return;
     }
 
-    const [lookup, builtHtml] = await Promise.all([
-      fetchPublicPropertyForOgWithStatus(propertyId),
-      getProductionSpaHtml(origin),
+    const [lookup, builtHtml, inventory] = await Promise.all([
+      fetchPublicPropertyForOgWithStatus(propertyId, deadlineMs),
+      getProductionSpaHtml(origin, deadlineMs),
+      fetchActiveSeoInventory(deadlineMs).catch(() => null),
     ]);
 
     if (lookup.status === 'not_found') {
@@ -69,6 +75,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     if (lookup.status === 'error') {
+      logSsrEvent('error', 'property_ssr_503', {
+        durationMs: Date.now() - startedAt,
+        reason: lookup.reason,
+      });
       res.statusCode = 503;
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       res.setHeader('Retry-After', '30');
@@ -77,8 +87,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return;
     }
 
+    const targetLoc = lookup.data.locality.toLowerCase();
+    const relatedProperties = inventory
+      ? inventory.properties
+          .filter((p) => p.propertyCode !== lookup.data.propertyCode)
+          .sort((a, b) => {
+            const aSame = a.locality.toLowerCase().includes(targetLoc) || targetLoc.includes(a.locality.toLowerCase()) ? 1 : 0;
+            const bSame = b.locality.toLowerCase().includes(targetLoc) || targetLoc.includes(b.locality.toLowerCase()) ? 1 : 0;
+            return bSame - aSame;
+          })
+          .slice(0, 4)
+      : undefined;
+
     const html = builtHtml
-      ? injectPropertyOgIntoHtml(builtHtml, lookup.data, origin)
+      ? injectPropertyOgIntoHtml(builtHtml, lookup.data, origin, { relatedProperties })
       : buildStandalonePropertyFallbackHtml(lookup.data, origin, propertyId);
 
     res.statusCode = 200;
@@ -89,7 +111,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
     res.end(html);
   } catch (err) {
-    console.error('api/property unexpected error:', err);
+    logSsrEvent('error', 'property_ssr_unexpected', {
+      durationMs: Date.now() - startedAt,
+      errorType: err instanceof Error ? err.name : 'Error',
+    });
     res.statusCode = 503;
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Retry-After', '30');

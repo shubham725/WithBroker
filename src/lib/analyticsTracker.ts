@@ -1,12 +1,29 @@
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import type { CrmAnalyticsEventName } from '../types/crm';
+import {
+  type AnalyticsConsentState,
+  type RawAnalyticsExtras,
+  isAdminAnalyticsPath,
+  isDuplicateAnalyticsEvent,
+  resetAnalyticsDedupForTest,
+  sanitizeAnalyticsExtras,
+  sanitizeDataLayerPayload,
+  shouldSendAnalyticsForConsent,
+} from '../utils/analyticsPolicy';
 import { db } from './firebase';
 
 const CONSENT_KEY = 'wb_analytics_consent';
 const SESSION_KEY = 'wb_anon_sid';
 const UTM_KEY = 'wb_session_utm';
 
-export type AnalyticsConsentState = 'accepted' | 'opted_out' | 'unset';
+export type { AnalyticsConsentState };
+
+declare global {
+  interface Window {
+    dataLayer?: unknown[];
+    gtag?: (...args: unknown[]) => void;
+  }
+}
 
 export interface StoredUtmParams {
   utmSource: string;
@@ -24,8 +41,33 @@ const EMPTY_UTM: StoredUtmParams = {
   utmTerm: '',
 };
 
-let lastEventFingerprint = '';
-let lastEventTime = 0;
+function updateGtagConsent(state: 'accepted' | 'opted_out'): void {
+  if (typeof window === 'undefined') return;
+  const analyticsStorage = state === 'accepted' ? 'granted' : 'denied';
+  try {
+    if (typeof window.gtag === 'function') {
+      window.gtag('consent', 'update', {
+        analytics_storage: analyticsStorage,
+        ad_storage: 'denied',
+        ad_user_data: 'denied',
+        ad_personalization: 'denied',
+      });
+    } else if (Array.isArray(window.dataLayer)) {
+      window.dataLayer.push([
+        'consent',
+        'update',
+        {
+          analytics_storage: analyticsStorage,
+          ad_storage: 'denied',
+          ad_user_data: 'denied',
+          ad_personalization: 'denied',
+        },
+      ]);
+    }
+  } catch {
+    // Non-blocking
+  }
+}
 
 export function getAnalyticsConsent(): AnalyticsConsentState {
   if (typeof window === 'undefined') return 'unset';
@@ -38,15 +80,56 @@ export function getAnalyticsConsent(): AnalyticsConsentState {
   return 'unset';
 }
 
+export function syncConsentModeOnLoad(): void {
+  const consent = getAnalyticsConsent();
+  if (consent === 'accepted') {
+    updateGtagConsent('accepted');
+  } else {
+    updateGtagConsent('opted_out');
+  }
+}
+
 export function setAnalyticsConsent(state: 'accepted' | 'opted_out'): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(CONSENT_KEY, state);
+    if (state === 'opted_out') {
+      window.sessionStorage.removeItem(SESSION_KEY);
+      window.sessionStorage.removeItem(UTM_KEY);
+      resetAnalyticsDedupForTest();
+    }
   } catch {
     // Ignore storage errors
   }
+  updateGtagConsent(state);
   if (state === 'accepted') {
     void trackAnalyticsEvent('consent_updated', { channel: 'accepted' }, true);
+  }
+}
+
+/**
+ * Pushes a semantic conversion event to `window.dataLayer` strictly when consent === 'accepted'.
+ * Never includes PII, phone numbers, emails, names, or sensitive free-text fields.
+ */
+export function pushDataLayerEvent(
+  eventName: string,
+  payload: Record<string, string | number | boolean | null | undefined> = {}
+): void {
+  if (typeof window === 'undefined') return;
+  if (isAdminAnalyticsPath(window.location.pathname || '/')) return;
+  if (!shouldSendAnalyticsForConsent(getAnalyticsConsent(), false)) return;
+
+  try {
+    if (!Array.isArray(window.dataLayer)) {
+      window.dataLayer = [];
+    }
+    const safePayload = sanitizeDataLayerPayload(payload);
+    window.dataLayer.push({
+      event: String(eventName || '').trim().slice(0, 64),
+      ...safePayload,
+    });
+  } catch {
+    // Non-blocking
   }
 }
 
@@ -71,6 +154,7 @@ function getOrCreateSessionId(): { sessionId: string; isNew: boolean } {
 
 export function captureAndGetUtmParams(): StoredUtmParams {
   if (typeof window === 'undefined') return EMPTY_UTM;
+  if (!shouldSendAnalyticsForConsent(getAnalyticsConsent(), false)) return EMPTY_UTM;
   try {
     const params = new URLSearchParams(window.location.search);
     const fromUrl: StoredUtmParams = {
@@ -128,22 +212,14 @@ function extractReferrerDomain(): string {
   }
 }
 
-export interface AnalyticsEventExtras {
-  pagePath?: string;
-  propertyCode?: string;
-  locality?: string;
-  propertyType?: string;
-  searchQuery?: string;
-  budgetBucket?: string;
-  channel?: string;
-}
+export type AnalyticsEventExtras = RawAnalyticsExtras;
 
 /**
  * Privacy-conscious first-party analytics writer.
  * - Never collects PII (no names, phones, emails, GPS, or browser fingerprints)
- * - Respects user opt-out immediately
- * - Deduplicates rapid identical events within 800ms
- * - Never blocks or disrupts public website UI
+ * - Strictly opt-in: `unset` and `opted_out` do NOT send events
+ * - Deduplicates rapid identical events within 800ms using a bounded Map
+ * - Keeps Firestore eventName strictly inside CRM_ANALYTICS_EVENT_NAMES (rules validated)
  */
 export async function trackAnalyticsEvent(
   eventName: CrmAnalyticsEventName,
@@ -151,22 +227,20 @@ export async function trackAnalyticsEvent(
   bypassConsentCheck = false
 ): Promise<void> {
   if (typeof window === 'undefined') return;
-  // Never track internal admin dashboard browsing as public visitor traffic
-  const currentPath = (extras.pagePath || window.location.pathname || '/').slice(0, 200);
-  if (currentPath.toLowerCase().startsWith('/admin')) return;
+  const sanitized = sanitizeAnalyticsExtras(extras);
+  const currentPath = (sanitized.pagePath || window.location.pathname || '/').slice(0, 200);
+  if (isAdminAnalyticsPath(currentPath)) return;
 
   const consent = getAnalyticsConsent();
-  if (!bypassConsentCheck && consent === 'opted_out') {
+  if (!shouldSendAnalyticsForConsent(consent, bypassConsentCheck)) {
     return;
   }
 
-  const fingerprint = `${eventName}|${currentPath}|${extras.propertyCode || ''}|${extras.locality || ''}|${extras.searchQuery || ''}`;
+  const fingerprint = `${eventName}|${currentPath}|${sanitized.propertyCode}|${sanitized.locality}|${sanitized.channel}|${sanitized.searchQuery}`;
   const now = Date.now();
-  if (fingerprint === lastEventFingerprint && now - lastEventTime < 800) {
+  if (isDuplicateAnalyticsEvent(fingerprint, now)) {
     return;
   }
-  lastEventFingerprint = fingerprint;
-  lastEventTime = now;
 
   const { sessionId, isNew } = getOrCreateSessionId();
   const utm = captureAndGetUtmParams();
@@ -181,12 +255,12 @@ export async function trackAnalyticsEvent(
     utmCampaign: utm.utmCampaign,
     utmContent: utm.utmContent,
     utmTerm: utm.utmTerm,
-    propertyCode: String(extras.propertyCode || '').trim().slice(0, 32),
-    locality: String(extras.locality || '').trim().slice(0, 100),
-    propertyType: String(extras.propertyType || '').trim().slice(0, 32),
-    searchQuery: String(extras.searchQuery || '').trim().slice(0, 160),
-    budgetBucket: String(extras.budgetBucket || '').trim().slice(0, 48),
-    channel: String(extras.channel || '').trim().slice(0, 40),
+    propertyCode: sanitized.propertyCode,
+    locality: sanitized.locality,
+    propertyType: sanitized.propertyType,
+    searchQuery: sanitized.searchQuery,
+    budgetBucket: sanitized.budgetBucket,
+    channel: sanitized.channel,
     createdAt: serverTimestamp(),
   };
 

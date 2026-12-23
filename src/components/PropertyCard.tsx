@@ -21,6 +21,7 @@ import {
 } from '../utils/propertyLogic';
 import { SafeImage } from './SafeImage';
 import { WhatsAppIcon } from './WhatsAppButton';
+import { pushDataLayerEvent, trackAnalyticsEvent } from '../lib/analyticsTracker';
 
 interface PropertyCardProps {
   property: PropertyListing;
@@ -266,6 +267,20 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
               href={whatsAppUrl}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={() => {
+                void trackAnalyticsEvent('whatsapp_click', {
+                  propertyCode: property.propertyCode || property.id,
+                  locality: property.locality,
+                  propertyType: property.propertyType,
+                  channel: 'property_card_similar',
+                });
+                pushDataLayerEvent('property_whatsapp_click', {
+                  property_code: property.propertyCode || property.id,
+                  locality: property.locality,
+                  property_type: property.propertyType,
+                  source: 'card_similar',
+                });
+              }}
               aria-label={`Ask WithBroker on WhatsApp for flats similar to ${property.title}`}
               className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-[#140A29]/14 bg-white px-4 py-2 text-xs font-semibold text-[#140A29] transition-colors duration-150 hover:border-[#16A34A] hover:text-[#15803D] sm:text-[13px]"
             >
@@ -276,7 +291,20 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
             <>
               <button
                 type="button"
-                onClick={() => onShare(property)}
+                onClick={() => {
+                  void trackAnalyticsEvent('property_shared', {
+                    propertyCode: property.propertyCode || property.id,
+                    locality: property.locality,
+                    propertyType: property.propertyType,
+                    channel: 'property_card_share',
+                  });
+                  pushDataLayerEvent('property_share', {
+                    property_code: property.propertyCode || property.id,
+                    locality: property.locality,
+                    channel: 'card_share',
+                  });
+                  onShare(property);
+                }}
                 aria-label={`Share ${property.title} as text post`}
                 className="inline-flex min-h-[42px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-[#140A29]/12 bg-white px-3.5 py-2 text-xs font-semibold text-[#140A29] transition-colors duration-150 hover:border-[#6B1CD4]/45 hover:bg-[#FAF7FF] hover:text-[#6B1CD4] sm:text-[13px]"
               >
@@ -288,6 +316,20 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
                 href={whatsAppUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={() => {
+                  void trackAnalyticsEvent('whatsapp_click', {
+                    propertyCode: property.propertyCode || property.id,
+                    locality: property.locality,
+                    propertyType: property.propertyType,
+                    channel: 'property_card_whatsapp',
+                  });
+                  pushDataLayerEvent('property_whatsapp_click', {
+                    property_code: property.propertyCode || property.id,
+                    locality: property.locality,
+                    property_type: property.propertyType,
+                    source: 'card',
+                  });
+                }}
                 aria-label={`Contact WithBroker on WhatsApp about ${property.title}`}
                 className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-[#16A34A] px-4 py-2 text-xs font-semibold text-white shadow-[0_8px_18px_-10px_rgba(22,163,74,0.65)] transition-colors duration-150 hover:bg-[#15803D] sm:text-[13px]"
               >

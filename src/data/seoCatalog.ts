@@ -109,15 +109,24 @@ export type SeoLandingMatch =
       canonicalPath: '/data-deletion';
     };
 
+export const STATIC_SEO_LASTMOD = '2026-12-01';
+
 export const CORE_PUNE_TARGET_AREA_SLUGS = [
   'wadgaon-sheri',
   'viman-nagar',
   'kharadi',
+  'chandan-nagar',
   'lohegaon',
+  'mundhwa',
+  'keshav-nagar',
   'kalyani-nagar',
   'koregaon-park',
   'dhanori',
   'hadapsar',
+  'kothrud',
+  'karve-nagar',
+  'hinjewadi',
+  'wakad',
 ] as const;
 
 export const ABOUT_PAGE_META = {
@@ -938,13 +947,13 @@ export const PUNE_SEO_AREAS: PuneSeoArea[] = [
     slug: 'kothrud',
     name: 'Kothrud',
     zone: 'West-Central Pune',
-    nearbySlugs: ['aundh', 'baner', 'wakad', 'hinjewadi', 'pimple-saudagar'],
+    nearbySlugs: ['karve-nagar', 'aundh', 'baner', 'wakad', 'hinjewadi'],
     landmarks: ['Vanaz & Anand Nagar Metro Stations', 'MIT-WPU', 'Karve Road', 'Paud Road'],
     intro:
       'Kothrud is one of Pune’s most established, family-friendly and student-friendly neighbourhoods, connected by the Pune Metro Aqua Line. Students at MIT-WPU and Cummins, along with families, search Kothrud for peaceful 1RK, 1BHK, and 2BHK flats and shared student rooms.',
     commuteNote:
       'Direct Pune Metro Aqua Line access via Vanaz, Anand Nagar, and Ideal Colony stations to Deccan, Shivajinagar, and East Pune.',
-    matchKeywords: ['kothrud', 'paud road', 'karve nagar', 'vanaz', 'bavdhan', 'warje'],
+    matchKeywords: ['kothrud', 'paud road', 'vanaz', 'bavdhan', 'warje'],
     faqs: [
       {
         question: 'Is Kothrud a good area for students and families renting in Pune?',
@@ -1134,6 +1143,35 @@ export const PUNE_SEO_AREAS: PuneSeoArea[] = [
         question: 'Which nearby localities can I also browse?',
         answer:
           'Adjacent Wadgaon Sheri, Kharadi, Viman Nagar, and Keshav Nagar are minutes away and regularly have live rental flats on WithBroker.',
+      },
+    ],
+  },
+  {
+    slug: 'karve-nagar',
+    name: 'Karve Nagar',
+    zone: 'West-Central Pune',
+    nearbySlugs: ['kothrud', 'aundh', 'baner', 'hinjewadi', 'wakad'],
+    landmarks: ['Cummins College of Engineering', 'Karve Road corridor', 'Hingne Home Colony', 'Near Kothrud & Warje'],
+    intro:
+      'Karve Nagar is a well-established West-Central Pune residential locality popular with students, young professionals, and families. Situated near Kothrud, Warje, and Karve Road, it offers everyday civic conveniences alongside 1RK rooms, 1BHK apartments, 2BHK flats, and shared flatmate options.',
+    commuteNote:
+      'Connected via Karve Road, Paud Road, and the Mumbai-Pune Bypass (NH-48), with nearby Pune Metro Aqua Line access through Kothrud stations.',
+    matchKeywords: ['karve nagar', 'karvenagar', 'hingne home colony', 'cummins college'],
+    faqs: [
+      {
+        question: 'What types of rental properties are commonly searched in Karve Nagar, Pune?',
+        answer:
+          'Students and working professionals regularly look for 1RK rooms, 1BHK flats, 2BHK apartments, and shared roommate accommodations in Karve Nagar. Browse active WithBroker listings for current availability, rent, and deposit terms.',
+      },
+      {
+        question: 'Which nearby Pune localities can I check alongside Karve Nagar?',
+        answer:
+          'Adjacent Kothrud (along with Aundh, Baner, Hinjewadi, and Wakad along the western corridor) offers additional verified flats and roommate openings on WithBroker.',
+      },
+      {
+        question: 'How can owners list a vacant flat in Karve Nagar on WithBroker?',
+        answer:
+          'Property owners can submit 1RK, 1BHK, 2BHK, or 3BHK flats in Karve Nagar free of charge on WithBroker. Listings are reviewed before appearing publicly.',
       },
     ],
   },
@@ -1952,7 +1990,7 @@ export function propertyMatchesSeoArea(property: PropertyListing, area: PuneSeoA
     .join(' ')
     .toLowerCase();
 
-  if (property.localitySlug.toLowerCase() === area.slug) {
+  if ((property.localitySlug || '').toLowerCase() === area.slug) {
     return true;
   }
   return area.matchKeywords.some((kw) => haystack.includes(kw.toLowerCase()));

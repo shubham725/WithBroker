@@ -35,6 +35,7 @@ import {
 } from '../utils/instagramAttributionClient';
 import { SafeImage } from './SafeImage';
 import { WhatsAppIcon } from './WhatsAppButton';
+import { pushDataLayerEvent, trackAnalyticsEvent } from '../lib/analyticsTracker';
 
 interface RoommateDetailModalProps {
   listing: PublicRoommateListing | null;
@@ -325,6 +326,18 @@ export const RoommateDetailModal: React.FC<RoommateDetailModalProps> = ({
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <a
                   href={`tel:+91${listing.publicWhatsappNumber}`}
+                  onClick={() => {
+                    void trackAnalyticsEvent('phone_call_click', {
+                      propertyCode: listing.listingCode,
+                      locality: listing.location,
+                      propertyType: listing.roomType,
+                      channel: 'roommate_direct_call',
+                    });
+                    pushDataLayerEvent('roommate_call_click', {
+                      listing_code: listing.listingCode,
+                      locality: listing.location,
+                    });
+                  }}
                   className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-white px-3 text-xs font-bold text-[#090A14] ring-1 ring-emerald-300 tabular-nums hover:bg-emerald-100"
                 >
                   <Phone className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
@@ -333,6 +346,18 @@ export const RoommateDetailModal: React.FC<RoommateDetailModalProps> = ({
                 {listing.publicSecondaryContact && (
                   <a
                     href={`tel:+91${listing.publicSecondaryContact}`}
+                    onClick={() => {
+                      void trackAnalyticsEvent('phone_call_click', {
+                        propertyCode: listing.listingCode,
+                        locality: listing.location,
+                        propertyType: listing.roomType,
+                        channel: 'roommate_secondary_call',
+                      });
+                      pushDataLayerEvent('roommate_call_click', {
+                        listing_code: listing.listingCode,
+                        locality: listing.location,
+                      });
+                    }}
                     className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-white px-3 text-xs font-bold text-[#090A14] ring-1 ring-emerald-300 tabular-nums hover:bg-emerald-100"
                   >
                     <Phone className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
@@ -428,7 +453,20 @@ export const RoommateDetailModal: React.FC<RoommateDetailModalProps> = ({
             target="_blank"
             rel="noopener noreferrer"
             data-testid="roommate-whatsapp-cta"
-            onClick={() => trackInstagramWhatsAppClick(listing.listingCode)}
+            onClick={() => {
+              trackInstagramWhatsAppClick(listing.listingCode);
+              void trackAnalyticsEvent('whatsapp_click', {
+                propertyCode: listing.listingCode,
+                locality: listing.location,
+                propertyType: listing.roomType,
+                channel: 'roommate_whatsapp',
+              });
+              pushDataLayerEvent('roommate_whatsapp_click', {
+                listing_code: listing.listingCode,
+                locality: listing.location,
+                source: 'helpdesk',
+              });
+            }}
             className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-[#16A34A] px-4 text-xs font-bold text-white shadow-xs transition-colors hover:bg-[#15803D] sm:text-sm"
           >
             <WhatsAppIcon className="h-4 w-4 text-white" />
@@ -440,6 +478,19 @@ export const RoommateDetailModal: React.FC<RoommateDetailModalProps> = ({
               href={directWaUrl}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={() => {
+                void trackAnalyticsEvent('whatsapp_click', {
+                  propertyCode: listing.listingCode,
+                  locality: listing.location,
+                  propertyType: listing.roomType,
+                  channel: 'roommate_direct_wa',
+                });
+                pushDataLayerEvent('roommate_whatsapp_click', {
+                  listing_code: listing.listingCode,
+                  locality: listing.location,
+                  source: 'direct',
+                });
+              }}
               className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
             >
               <WhatsAppIcon className="h-4 w-4 text-[#16A34A]" />
@@ -449,7 +500,20 @@ export const RoommateDetailModal: React.FC<RoommateDetailModalProps> = ({
 
           <button
             type="button"
-            onClick={() => void handleCopyShare()}
+            onClick={() => {
+              void trackAnalyticsEvent('property_shared', {
+                propertyCode: listing.listingCode,
+                locality: listing.location,
+                propertyType: listing.roomType,
+                channel: 'roommate_copy',
+              });
+              pushDataLayerEvent('property_share', {
+                listing_code: listing.listingCode,
+                locality: listing.location,
+                channel: 'roommate_copy',
+              });
+              void handleCopyShare();
+            }}
             className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-[#090A14]/12 bg-[#F9F8FC] px-3.5 text-xs font-semibold text-[#090A14] hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
           >
             {copied ? (
@@ -469,6 +533,19 @@ export const RoommateDetailModal: React.FC<RoommateDetailModalProps> = ({
             href={shareWaUrl}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={() => {
+              void trackAnalyticsEvent('property_shared', {
+                propertyCode: listing.listingCode,
+                locality: listing.location,
+                propertyType: listing.roomType,
+                channel: 'roommate_wa_share',
+              });
+              pushDataLayerEvent('property_share', {
+                listing_code: listing.listingCode,
+                locality: listing.location,
+                channel: 'roommate_wa_share',
+              });
+            }}
             aria-label="Share vacancy on WhatsApp"
             className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-[#090A14]/12 bg-white text-[#6B1CD4] hover:bg-[#F5EFFD]"
           >

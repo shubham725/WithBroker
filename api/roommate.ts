@@ -2,10 +2,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   buildNotFoundHtml,
   buildStandaloneRoommateFallbackHtml,
+  createRequestDeadline,
+  fetchActiveSeoInventory,
   fetchPublicRoommateForOgWithStatus,
   getProductionSpaHtml,
   injectRoommateOgIntoHtml,
   isNonCanonicalVercelHost,
+  logSsrEvent,
   resolveRequestOrigin,
 } from '../src/lib/propertyOg.ts';
 
@@ -39,13 +42,15 @@ function extractRoommateCode(req: VercelRequest): string {
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  const startedAt = Date.now();
+  const deadlineMs = createRequestDeadline();
   try {
     const roommateCode = extractRoommateCode(req);
     const origin = resolveRequestOrigin(req.headers, DEFAULT_ORIGIN);
     const previewHost = isNonCanonicalVercelHost(req.headers);
 
     if (!roommateCode) {
-      const builtHtml = await getProductionSpaHtml(origin);
+      const builtHtml = await getProductionSpaHtml(origin, deadlineMs);
       res.statusCode = 404;
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
@@ -54,9 +59,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return;
     }
 
-    const [lookup, builtHtml] = await Promise.all([
-      fetchPublicRoommateForOgWithStatus(roommateCode),
-      getProductionSpaHtml(origin),
+    const [lookup, builtHtml, inventory] = await Promise.all([
+      fetchPublicRoommateForOgWithStatus(roommateCode, deadlineMs),
+      getProductionSpaHtml(origin, deadlineMs),
+      fetchActiveSeoInventory(deadlineMs).catch(() => null),
     ]);
 
     if (lookup.status === 'not_found') {
@@ -69,6 +75,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     if (lookup.status === 'error') {
+      logSsrEvent('error', 'roommate_ssr_503', {
+        durationMs: Date.now() - startedAt,
+        reason: lookup.reason,
+      });
       res.statusCode = 503;
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       res.setHeader('Retry-After', '30');
@@ -77,8 +87,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return;
     }
 
+    const targetLoc = lookup.data.location.toLowerCase();
+    const relatedRoommates = inventory
+      ? inventory.roommates
+          .filter((r) => r.listingCode !== lookup.data.listingCode)
+          .sort((a, b) => {
+            const aSame = a.location.toLowerCase().includes(targetLoc) || targetLoc.includes(a.location.toLowerCase()) ? 1 : 0;
+            const bSame = b.location.toLowerCase().includes(targetLoc) || targetLoc.includes(b.location.toLowerCase()) ? 1 : 0;
+            return bSame - aSame;
+          })
+          .slice(0, 4)
+      : undefined;
+
     const html = builtHtml
-      ? injectRoommateOgIntoHtml(builtHtml, lookup.data, origin)
+      ? injectRoommateOgIntoHtml(builtHtml, lookup.data, origin, { relatedRoommates })
       : buildStandaloneRoommateFallbackHtml(lookup.data, origin, roommateCode);
 
     res.statusCode = 200;
@@ -89,7 +111,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
     res.end(html);
   } catch (err) {
-    console.error('api/roommate unexpected error:', err);
+    logSsrEvent('error', 'roommate_ssr_unexpected', {
+      durationMs: Date.now() - startedAt,
+      errorType: err instanceof Error ? err.name : 'Error',
+    });
     res.statusCode = 503;
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Retry-After', '30');

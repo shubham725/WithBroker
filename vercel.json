@@ -105,7 +105,7 @@
   "rewrites": [
     {
       "source": "/",
-      "destination": "/index.html"
+      "destination": "/api/seo-page?path=/"
     },
     {
       "source": "/sitemap.xml",

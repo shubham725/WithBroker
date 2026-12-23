@@ -19,7 +19,7 @@ import { SharePropertyModal } from './components/SharePropertyModal';
 import { FloatingWhatsAppButton } from './components/WhatsAppButton';
 import { PrivacyNoticeBar } from './components/PrivacyNoticeBar';
 import { AuthProvider } from './contexts/AuthContext';
-import { trackAnalyticsEvent } from './lib/analyticsTracker';
+import { pushDataLayerEvent, trackAnalyticsEvent } from './lib/analyticsTracker';
 import {
   type SeoLandingMatch,
   propertyMatchesSeoArea,
@@ -288,6 +288,11 @@ function WithBrokerAppContent() {
       locality: selectedRoommate.location,
       propertyType: selectedRoommate.roomType,
     });
+    pushDataLayerEvent('roommate_view', {
+      listing_code: selectedRoommate.listingCode,
+      locality: selectedRoommate.location,
+      room_type: selectedRoommate.roomType,
+    });
   }, [selectedRoommate, view]);
 
   // Track search/filter changes when user narrows location, type, or budget
@@ -304,6 +309,12 @@ function WithBrokerAppContent() {
         locality: filters.location !== 'all' ? filters.location : '',
         propertyType: filters.propertyType !== 'all' ? filters.propertyType : '',
         budgetBucket: filters.maxRent ? `<=₹${filters.maxRent}` : '',
+      });
+      pushDataLayerEvent(filters.location !== 'all' ? 'locality_selected' : 'filter_applied', {
+        locality: filters.location !== 'all' ? filters.location : '',
+        property_type: filters.propertyType !== 'all' ? filters.propertyType : '',
+        budget_bucket: filters.maxRent ? `<=₹${filters.maxRent}` : '',
+        furnishing: filters.furnishing !== 'all' ? filters.furnishing : '',
       });
     }, 900);
     return () => window.clearTimeout(timer);

@@ -237,6 +237,8 @@ export function isRawCoordinateOrCode(value: string): boolean {
   }
   // Catch coordinate-like slugs such as "18-5529-73-9277" or "18-55"
   if (/^\d{1,3}(?:[-.\s]\d+)+$/.test(trimmed)) return true;
+  // Catch malformed short/code locality tokens such as "2b", "1a", "b2", "2/"
+  if (trimmed.length < 3 || /^(?:\d+[a-z]?|[a-z]\d?|[a-z]{1,2})$/i.test(trimmed)) return true;
   return false;
 }
 
