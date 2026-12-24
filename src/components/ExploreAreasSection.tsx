@@ -29,14 +29,14 @@ export const ExploreAreasSection: React.FC<ExploreAreasSectionProps> = ({
   }
 
   return (
-    <section id="areas" className="scroll-mt-20 bg-[#F8F6FC] pt-7 pb-8 sm:pt-9 sm:pb-10">
-      <div className="mx-auto max-w-7xl px-4 sm:px-6">
+    <section id="areas" className="scroll-mt-20 border-t border-[#E5E2E9]/70 bg-[#F8F7FA] pt-8 pb-9 sm:pt-10 sm:pb-11">
+      <div className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-10">
         <div className="flex items-end justify-between gap-3">
           <div>
-            <h2 className="font-display text-xl font-bold tracking-[-0.02em] text-[#140A29] sm:text-2xl">
-              Explore Flats by <span className="text-[#6B1CD4]">Area</span>
+            <h2 className="text-[21px] font-bold tracking-[-0.02em] text-[#181627] sm:text-[24px]">
+              Explore Flats by <span className="text-[#6D28D9]">Area</span>
             </h2>
-            <p className="mt-1 text-xs text-[#58526A] sm:text-sm">
+            <p className="mt-1 text-xs text-[#575466] sm:text-sm">
               Find verified rental flats across top Pune neighborhoods.
             </p>
           </div>
@@ -48,7 +48,7 @@ export const ExploreAreasSection: React.FC<ExploreAreasSectionProps> = ({
               e.preventDefault();
               onSelectLocation('all');
             }}
-            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-semibold text-[#6B1CD4] transition-colors hover:text-[#5412AD] sm:text-sm"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-semibold text-[#6D28D9] transition-colors hover:text-[#5B21B6] sm:text-sm"
           >
             <span>View All Areas</span>
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -84,13 +84,13 @@ export const ExploreAreasSection: React.FC<ExploreAreasSectionProps> = ({
                     onSelectLocation(loc.slug);
                   }
                 }}
-                className={`group flex w-[132px] shrink-0 snap-start flex-col overflow-hidden rounded-2xl border bg-white text-left transition-all duration-150 sm:w-auto ${
+                className={`group flex w-[132px] shrink-0 snap-start flex-col overflow-hidden rounded-[12px] border bg-white text-left transition-colors duration-150 sm:w-auto ${
                   isSelected
-                    ? 'border-[#6B1CD4] bg-[#F7F2FF] shadow-[0_12px_26px_-16px_rgba(107,28,212,0.38)] ring-1 ring-[#6B1CD4]/25'
-                    : 'border-[#140A29]/[0.07] shadow-[0_8px_22px_-18px_rgba(42,19,86,0.2)] hover:border-[#6B1CD4]/35 hover:shadow-[0_14px_28px_-18px_rgba(95,24,200,0.26)]'
+                    ? 'border-[#6D28D9] bg-[#F3EDFF]'
+                    : 'border-[#E5E2E9] hover:border-[#6D28D9]/45'
                 }`}
               >
-                <div className="aspect-[16/10] w-full overflow-hidden bg-[#EFEAF9]">
+                <div className="aspect-[16/10] w-full overflow-hidden bg-[#F3EDFF]">
                   <SafeImage
                     src={loc.image}
                     alt={`Flats for rent in ${displayName}, Pune`}
@@ -101,13 +101,13 @@ export const ExploreAreasSection: React.FC<ExploreAreasSectionProps> = ({
                 </div>
 
                 <div className="flex flex-1 flex-col justify-between p-2.5 sm:p-3">
-                  <span className="line-clamp-1 font-display text-[13px] font-bold leading-snug text-[#140A29] transition-colors group-hover:text-[#6B1CD4]">
+                  <span className="line-clamp-1 text-[13px] font-bold leading-snug text-[#181627] transition-colors group-hover:text-[#6D28D9]">
                     {displayName}
                   </span>
-                  <p className="mt-0.5 text-[11px] font-semibold text-[#6B1CD4] tabular-nums">
+                  <p className="mt-0.5 text-[11px] font-semibold text-[#6D28D9] tabular-nums">
                     {availCount} Available
                     {totalInArea > availCount ? (
-                      <span className="font-normal text-[#756E87]">
+                      <span className="font-normal text-[#575466]">
                         {' '}
                         · {totalInArea - availCount} Rented
                       </span>

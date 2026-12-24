@@ -5,8 +5,9 @@ import { ContactModal } from './components/ContactModal';
 import { ExploreAreasSection } from './components/ExploreAreasSection';
 import { Footer } from './components/Footer';
 import { HeroSection } from './components/HeroSection';
+import { MobileBottomNav, type MobileNavSection } from './components/MobileBottomNav';
 import { MyRoommateDashboardModal } from './components/MyRoommateDashboardModal';
-import { Navbar } from './components/Navbar';
+import { Navbar, type DesktopNavSection } from './components/Navbar';
 import { PostPropertyModal } from './components/PostPropertyModal';
 import { PostRoommateModal } from './components/PostRoommateModal';
 import { PropertyDetails } from './components/PropertyDetails';
@@ -128,6 +129,9 @@ function WithBrokerAppContent() {
   const [shareProperty, setShareProperty] = useState<PropertyListing | null>(null);
   const [postModalOpen, setPostModalOpen] = useState(() => initialRoute.openPostModal);
   const [contactModalOpen, setContactModalOpen] = useState(false);
+  const [desktopNav, setDesktopNav] = useState<DesktopNavSection>('home');
+  const [mobileNavSection, setMobileNavSection] = useState<MobileNavSection>('home');
+  const [mobileView, setMobileView] = useState<'home' | 'roommates'>('home');
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
   const [savedIds, setSavedIds] = useState<string[]>(() => {
     if (typeof window === 'undefined') return [];
@@ -542,11 +546,15 @@ function WithBrokerAppContent() {
   };
 
   const scrollToFlats = () => {
+    setDesktopNav('flats');
+    setMobileView('home');
     if (typeof document === 'undefined') return;
-    const el = document.getElementById('flats');
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+    window.setTimeout(() => {
+      const el = document.getElementById('flats');
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 40);
   };
 
   const scrollToRoommates = (preset?: {
@@ -556,10 +564,27 @@ function WithBrokerAppContent() {
     if (preset) {
       setRoommateFilterPreset({ ...preset, ts: Date.now() });
     }
+    setDesktopNav('roommates');
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      setMobileView('roommates');
+      setMobileNavSection('roommates');
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+      return;
+    }
     if (typeof document === 'undefined') return;
     const el = document.getElementById('roommates');
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const openMobileRoommatesView = () => {
+    setActiveSeoLanding(null);
+    setDesktopNav('roommates');
+    setMobileNavSection('roommates');
+    setMobileView('roommates');
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     }
   };
 
@@ -632,6 +657,9 @@ function WithBrokerAppContent() {
     setSelectedRoommate(null);
     setRequestedRoommateId(null);
     setRouteNotice(null);
+    setDesktopNav('flats');
+    setMobileNavSection('home');
+    setMobileView('home');
     if (typeof window !== 'undefined') {
       if (window.location.pathname !== '/' || window.location.search || window.location.hash) {
         window.history.pushState(null, '', '/');
@@ -725,7 +753,7 @@ function WithBrokerAppContent() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#F9F7FD] text-[#140A29]">
+    <div className="flex min-h-screen flex-col bg-[#FAF9FC] text-[#151126]">
       {mapsQuotaExceeded && (
         <div
           role="status"
@@ -777,6 +805,33 @@ function WithBrokerAppContent() {
       )}
 
       <Navbar
+        activeNav={desktopNav}
+        onSelectNav={(section) => {
+          setDesktopNav(section);
+          if (section === 'home') {
+            setMobileView('home');
+            setMobileNavSection('home');
+            handleResetHome();
+          } else if (section === 'flats') {
+            setMobileView('home');
+            setMobileNavSection('flats');
+            if (activeSeoLanding) handleNavigateHomeSection('flats');
+            else scrollToFlats();
+          } else if (section === 'roommates') {
+            if (activeSeoLanding) {
+              setActiveSeoLanding(null);
+              if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                openMobileRoommatesView();
+              } else {
+                handleNavigateHomeSection('roommates');
+              }
+            } else {
+              scrollToRoommates();
+            }
+          } else if (section === 'owners') {
+            setPostModalOpen(true);
+          }
+        }}
         onOpenPostModal={() => setPostModalOpen(true)}
         onOpenPostRoommate={() => handleOpenPostRoommate()}
         onOpenMyRoommates={() => setMyRoommatesOpen(true)}
@@ -807,72 +862,91 @@ function WithBrokerAppContent() {
           />
         ) : (
           <>
-            <HeroSection
-              filters={filters}
-              localities={dynamicLocalities}
-              onFilterChange={setFilters}
-              onSearchSubmit={handleHeroSearchSubmit}
-              onOpenPostModal={() => setPostModalOpen(true)}
-              onScrollToRoommates={() => scrollToRoommates()}
-            />
-
-            <ExploreAreasSection
-              allProperties={allProperties}
-              localities={dynamicLocalities}
-              selectedLocation={filters.location}
-              onSelectLocation={handleSelectArea}
-              onNavigatePath={navigateToSeoPath}
-            />
-
-            {loadError ? (
-              <section id="flats" className="bg-[#F8F6FC] py-12">
-                <div className="mx-auto max-w-2xl px-4 text-center">
-                  <div className="rounded-2xl border border-red-200 bg-white p-8 shadow-xs">
-                    <h2 className="font-display text-lg font-bold text-[#140A29]">
-                      Unable to Load Rental Flats
-                    </h2>
-                    <p className="mt-1.5 text-sm text-[#58526A]">{loadError}</p>
-                    <button
-                      type="button"
-                      onClick={triggerPublicRefresh}
-                      className="mt-4 inline-flex h-10 items-center gap-2 rounded-xl bg-[#6B1CD4] px-5 text-sm font-semibold text-white hover:bg-[#5814B5]"
-                    >
-                      <RefreshCw className="h-4 w-4" />
-                      <span>Try Again</span>
-                    </button>
-                  </div>
-                </div>
-              </section>
-            ) : loadingListings && allProperties.length === 0 ? (
-              <section id="flats" className="bg-[#F8F6FC] py-14">
-                <div className="mx-auto flex max-w-7xl flex-col items-center justify-center gap-3 px-4 text-center">
-                  <Loader2 className="h-7 w-7 animate-spin text-[#6B1CD4]" />
-                  <p className="text-sm font-medium text-[#58526A]">
-                    Loading verified Pune rental listings...
-                  </p>
-                </div>
-              </section>
-            ) : (
-              <PropertyGrid
-                allProperties={allProperties}
-                properties={filteredListings}
-                localities={dynamicLocalities}
+            <div className={mobileView === 'roommates' ? 'hidden md:block' : 'block'}>
+              <HeroSection
                 filters={filters}
-                savedIds={savedIds}
-                onToggleSave={handleToggleSave}
+                localities={dynamicLocalities}
                 onFilterChange={setFilters}
-                onResetFilters={() => setFilters(INITIAL_FILTERS)}
-                onViewDetails={handleOpenPropertyDetails}
-                onShare={(property) => setShareProperty(property)}
+                onSearchSubmit={() => {
+                  setMobileNavSection('flats');
+                  setMobileView('home');
+                  handleHeroSearchSubmit();
+                }}
+                onOpenPostModal={() => setPostModalOpen(true)}
+                onSwitchToMobileRoommates={openMobileRoommatesView}
+                onScrollToRoommates={(preset) => {
+                  setMobileNavSection('roommates');
+                  scrollToRoommates(preset);
+                }}
+                onSelectPopularArea={(slug) => {
+                  setMobileNavSection('flats');
+                  setMobileView('home');
+                  handleSelectArea(slug);
+                }}
               />
-            )}
 
-            <RoommateBannerSection
-              activeRoommateCount={allRoommates.length}
-              onScrollToRoommates={scrollToRoommates}
-              onOpenPostRoommate={handleOpenPostRoommate}
-              onOpenMyRoommates={() => setMyRoommatesOpen(true)}
-            />
+              {loadError ? (
+                <section id="flats" className="bg-white py-12">
+                  <div className="mx-auto max-w-2xl px-4 text-center">
+                    <div className="rounded-[14px] border border-red-200 bg-white p-8">
+                      <h2 className="text-lg font-bold text-[#181627]">
+                        Unable to Load Rental Flats
+                      </h2>
+                      <p className="mt-1.5 text-sm text-[#575466]">{loadError}</p>
+                      <button
+                        type="button"
+                        onClick={triggerPublicRefresh}
+                        className="mt-4 inline-flex h-10 items-center gap-2 rounded-[10px] bg-[#6D28D9] px-5 text-sm font-semibold text-white hover:bg-[#5B21B6]"
+                      >
+                        <RefreshCw className="h-4 w-4" />
+                        <span>Try Again</span>
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              ) : loadingListings && allProperties.length === 0 ? (
+                <section id="flats" className="bg-white py-14">
+                  <div className="mx-auto flex max-w-[1440px] flex-col items-center justify-center gap-3 px-4 text-center">
+                    <Loader2 className="h-7 w-7 animate-spin text-[#6D28D9]" />
+                    <p className="text-sm font-medium text-[#575466]">
+                      Loading verified Pune rental listings...
+                    </p>
+                  </div>
+                </section>
+              ) : (
+                <PropertyGrid
+                  allProperties={allProperties}
+                  properties={filteredListings}
+                  localities={dynamicLocalities}
+                  filters={filters}
+                  savedIds={savedIds}
+                  onToggleSave={handleToggleSave}
+                  onFilterChange={setFilters}
+                  onResetFilters={() => setFilters(INITIAL_FILTERS)}
+                  onViewDetails={handleOpenPropertyDetails}
+                  onShare={(property) => setShareProperty(property)}
+                />
+              )}
+
+              <RoommateBannerSection
+                activeRoommateCount={allRoommates.length}
+                onOpenPostModal={() => setPostModalOpen(true)}
+                onScrollToRoommates={(preset) => {
+                  setMobileNavSection('roommates');
+                  scrollToRoommates(preset);
+                }}
+                onOpenPostRoommate={handleOpenPostRoommate}
+                onOpenMyRoommates={() => setMyRoommatesOpen(true)}
+              />
+
+              <ExploreAreasSection
+                allProperties={allProperties}
+                localities={dynamicLocalities}
+                selectedLocation={filters.location}
+                onSelectLocation={handleSelectArea}
+                onNavigatePath={navigateToSeoPath}
+              />
+            </div>
 
             <RoommateSection
               allRoommates={allRoommates}
@@ -884,7 +958,9 @@ function WithBrokerAppContent() {
               onOpenMyRoommates={() => setMyRoommatesOpen(true)}
             />
 
-            <BottomSections onOpenPostModal={() => setPostModalOpen(true)} />
+            <div className={mobileView === 'roommates' ? 'hidden md:block' : 'block'}>
+              <BottomSections onOpenPostModal={() => setPostModalOpen(true)} />
+            </div>
           </>
         )}
       </main>
@@ -905,7 +981,31 @@ function WithBrokerAppContent() {
         !postRoommateOpen &&
         !myRoommatesOpen &&
         !contactModalOpen &&
-        !shareProperty && <FloatingWhatsAppButton />}
+        !shareProperty && (
+          <>
+            <FloatingWhatsAppButton />
+            <MobileBottomNav
+              activeSection={mobileNavSection}
+              onGoHome={() => {
+                setMobileNavSection('home');
+                setMobileView('home');
+                handleResetHome();
+              }}
+              onGoFlats={() => {
+                setMobileNavSection('flats');
+                setMobileView('home');
+                if (activeSeoLanding) handleNavigateHomeSection('flats');
+                else scrollToFlats();
+              }}
+              onGoRoommates={() => {
+                openMobileRoommatesView();
+              }}
+              onOpenPostProperty={() => setPostModalOpen(true)}
+              onOpenPostRoommate={() => handleOpenPostRoommate()}
+              onOpenContact={() => setContactModalOpen(true)}
+            />
+          </>
+        )}
 
       <PropertyDetails
         property={selectedProperty}

@@ -13,10 +13,14 @@ import {
   X,
 } from 'lucide-react';
 import { WHATSAPP_NUMBER_DISPLAY, WITHBROKER_LOGO_URL } from '../data/properties';
-import { buildGeneralWhatsAppUrl } from '../utils/propertyLogic';
+
 import { WhatsAppIcon } from './WhatsAppButton';
 
+export type DesktopNavSection = 'home' | 'flats' | 'roommates' | 'owners' | 'contact';
+
 interface NavbarProps {
+  activeNav?: DesktopNavSection;
+  onSelectNav?: (section: DesktopNavSection) => void;
   onOpenPostModal: () => void;
   onOpenPostRoommate: () => void;
   onOpenMyRoommates: () => void;
@@ -29,6 +33,8 @@ interface NavbarProps {
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
+  activeNav = 'home',
+  onSelectNav,
   onOpenPostModal,
   onOpenPostRoommate,
   onOpenMyRoommates,
@@ -89,138 +95,156 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   const normalizedPath = (activePath || '/').toLowerCase();
-  const isHomeActive = normalizedPath === '/' || normalizedPath === '';
-  const isAboutActive = normalizedPath === '/about';
-  const isContactActive = normalizedPath === '/contact';
+  const isHomeRoute = normalizedPath === '/' || normalizedPath === '';
+  const isHomeActive = activeNav === 'home' && isHomeRoute;
+  const isFlatsActive =
+    (activeNav === 'flats' && !normalizedPath.includes('roommate')) ||
+    normalizedPath.includes('flats-for-rent') ||
+    normalizedPath.includes('1bhk') ||
+    normalizedPath.includes('2bhk');
+  const isRoommatesActive =
+    activeNav === 'roommates' ||
+    normalizedPath.includes('roommate') ||
+    normalizedPath.includes('shared-room');
+  const isOwnersActive = activeNav === 'owners' || normalizedPath.includes('list-your-property');
+  const isContactActive = activeNav === 'contact' || normalizedPath === '/contact';
+
+  const navItemClass = (active: boolean, displayClass = 'inline-flex') =>
+    `${displayClass} h-9 shrink-0 items-center whitespace-nowrap rounded-[8px] px-2.5 text-[13px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7024D8] lg:px-3.5 lg:text-[14px] ${
+      active
+        ? 'bg-[#F4EFFF] font-semibold text-[#7024D8]'
+        : 'font-medium text-[#151126] hover:bg-[#F4EFFF]/65 hover:text-[#7024D8]'
+    }`;
 
   return (
-    <header className="sticky top-0 z-40 border-b border-[#140A29]/[0.07] bg-white/95 backdrop-blur-md">
-      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:h-[72px] sm:px-6 lg:gap-8">
-        {/* Zone 1: Brand Logo */}
+    <header className="sticky top-0 z-40 border-b border-[#E8E5ED] bg-white/98 backdrop-blur-sm">
+      <div className="mx-auto flex h-[64px] max-w-[1440px] items-center justify-between gap-3 px-4 sm:px-6 md:h-[72px] lg:gap-6 lg:px-10">
+        {/* Left: Original WithBroker Logo */}
         <a
           href="/"
           onClick={(e) => {
             if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
             e.preventDefault();
-            handleAction(onResetHome);
+            if (onSelectNav) onSelectNav('home');
+            else handleAction(onResetHome);
           }}
           aria-label="WithBroker Home"
-          className="flex shrink-0 items-center whitespace-nowrap rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6B1CD4]"
+          className="flex shrink-0 items-center whitespace-nowrap rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7024D8]"
         >
           <img
             src={WITHBROKER_LOGO_URL}
-            alt="WithBroker Pune — Rent, Search, Connect"
-            width={152}
-            height={40}
-            className="h-8 w-auto max-w-[146px] object-contain sm:h-9 sm:max-w-none"
+            alt="WithBroker — Rent, Search, Connect"
+            width={168}
+            height={42}
+            className="h-[36px] w-auto object-contain sm:h-[38px] md:h-[32px] lg:h-[42px]"
           />
         </a>
 
-        {/* Zone 2: Clean Single-Line Primary Navigation */}
+        {/* Center: Clean Desktop Navigation with Lavender Active Pill */}
         <nav
           aria-label="Primary navigation"
-          className="hidden items-center gap-6 text-[13.5px] font-medium text-[#3F3A52] lg:flex xl:gap-7"
+          className="hidden items-center gap-0.5 md:flex lg:gap-2"
         >
           <a
             href="/"
             onClick={(e) => {
               if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
               e.preventDefault();
-              handleAction(onResetHome);
+              if (onSelectNav) onSelectNav('home');
+              else handleAction(onResetHome);
             }}
-            className={`whitespace-nowrap shrink-0 rounded-lg px-3 py-1.5 transition-colors ${
-              isHomeActive
-                ? 'bg-[#F4EEFE] font-semibold text-[#6B1CD4]'
-                : 'hover:text-[#6B1CD4]'
-            }`}
+            className={navItemClass(isHomeActive)}
           >
             Home
           </a>
+
           <a
             href="/flats-for-rent-in-pune"
             onClick={(e) => {
               if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
               e.preventDefault();
-              scrollToSection('flats');
+              if (onSelectNav) onSelectNav('flats');
+              else scrollToSection('flats');
             }}
-            className="whitespace-nowrap shrink-0 py-1.5 transition-colors hover:text-[#6B1CD4]"
+            className={navItemClass(isFlatsActive)}
           >
-            Available Flats
+            Find Flats
           </a>
-          <a
-            href="/#areas"
-            onClick={(e) => {
-              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-              e.preventDefault();
-              scrollToSection('areas');
-            }}
-            className="whitespace-nowrap shrink-0 py-1.5 transition-colors hover:text-[#6B1CD4]"
-          >
-            Areas
-          </a>
+
           <a
             href="/roommates-in-pune"
             onClick={(e) => {
               if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
               e.preventDefault();
-              scrollToSection('roommates');
+              if (onSelectNav) onSelectNav('roommates');
+              else scrollToSection('roommates');
             }}
-            className="whitespace-nowrap shrink-0 py-1.5 transition-colors hover:text-[#6B1CD4]"
+            className={navItemClass(isRoommatesActive)}
           >
             Roommates
           </a>
+
           <a
-            href="/about"
-            onClick={(e) => navigateOrScroll(e, '/about', 'about')}
-            className={`whitespace-nowrap shrink-0 rounded-lg px-2.5 py-1.5 transition-colors ${
-              isAboutActive
-                ? 'bg-[#F4EEFE] font-semibold text-[#6B1CD4]'
-                : 'hover:text-[#6B1CD4]'
-            }`}
+            href="#areas"
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+              e.preventDefault();
+              scrollToSection('areas');
+            }}
+            className={navItemClass(false, 'hidden xl:inline-flex')}
           >
-            About
+            Areas
           </a>
+
+          <a
+            href="/list-your-property-in-pune"
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+              e.preventDefault();
+              if (onSelectNav) onSelectNav('owners');
+              handleAction(onOpenPostModal);
+            }}
+            className={navItemClass(isOwnersActive)}
+          >
+            For Owners
+          </a>
+
           <a
             href="/contact"
-            onClick={(e) => navigateOrScroll(e, '/contact', undefined, onOpenContactModal)}
-            className={`whitespace-nowrap shrink-0 rounded-lg px-2.5 py-1.5 transition-colors ${
-              isContactActive
-                ? 'bg-[#F4EEFE] font-semibold text-[#6B1CD4]'
-                : 'hover:text-[#6B1CD4]'
-            }`}
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+              e.preventDefault();
+              handleAction(onOpenContactModal);
+            }}
+            className={navItemClass(isContactActive)}
           >
             Contact
           </a>
         </nav>
 
-        {/* Zone 3: Admin + Primary WhatsApp CTA + Mobile Trigger */}
-        <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
+        {/* Right: Circular Green WhatsApp Button + Rounded Purple List Property Free Button */}
+        <div className="flex shrink-0 items-center gap-2 lg:gap-3">
           <button
             type="button"
-            data-testid="navbar-admin-btn"
-            onClick={() => handleAction(onOpenAdmin)}
-            aria-label="Open WithBroker Admin Dashboard"
-            className="hidden h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[#140A29]/12 bg-white px-3.5 text-xs font-semibold text-[#3F3A52] transition-colors hover:border-[#6B1CD4]/45 hover:bg-[#FAF7FF] hover:text-[#6B1CD4] sm:inline-flex"
+            data-testid="navbar-contact-btn"
+            onClick={() => handleAction(onOpenContactModal)}
+            aria-label={`Contact WithBroker on WhatsApp (${WHATSAPP_NUMBER_DISPLAY})`}
+            title={`WhatsApp & Contact ${WHATSAPP_NUMBER_DISPLAY}`}
+            className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#16A34A] text-white shadow-xs transition-colors duration-150 hover:bg-[#15803D] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#16A34A] md:inline-flex lg:h-10 lg:w-10"
           >
-            <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Admin</span>
+            <WhatsAppIcon className="h-[18px] w-[18px] lg:h-[20px] lg:w-[20px]" />
           </button>
 
-          <a
-            href={buildGeneralWhatsAppUrl()}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex h-9 shrink-0 items-center gap-2 whitespace-nowrap rounded-full bg-[#6B1CD4] px-3.5 text-xs font-semibold text-white shadow-[0_8px_20px_-10px_rgba(107,28,212,0.58)] transition-colors duration-150 hover:bg-[#5814B5] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6B1CD4] sm:h-10 sm:gap-2.5 sm:px-4"
+          <button
+            type="button"
+            data-testid="navbar-post-free-btn"
+            onClick={() => handleAction(onOpenPostModal)}
+            className="hidden h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-[#7024D8] px-3.5 text-[13px] font-semibold text-white shadow-[0_2px_10px_-2px_rgba(112,36,216,0.4)] transition-colors duration-150 hover:bg-[#5B16B8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7024D8] md:inline-flex lg:h-10 lg:px-5 lg:text-[14px]"
           >
-            <WhatsAppIcon className="h-4 w-4 text-white" />
-            <span className="hidden text-left leading-tight sm:inline">
-              <span className="block text-[10px] font-medium text-white/80">WhatsApp</span>
-              <span className="block text-xs font-bold tabular-nums">
-                {WHATSAPP_NUMBER_DISPLAY}
-              </span>
-            </span>
-            <span className="sm:hidden">WhatsApp</span>
-          </a>
+            <PlusCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="lg:hidden">List Free</span>
+            <span className="hidden lg:inline">List Property Free</span>
+          </button>
 
           <button
             type="button"
@@ -228,136 +252,148 @@ export const Navbar: React.FC<NavbarProps> = ({
             onClick={() => setMobileMenuOpen((prev) => !prev)}
             aria-expanded={mobileMenuOpen}
             aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-            className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[#140A29]/12 bg-white text-[#140A29] transition-colors hover:border-[#6B1CD4]/35 hover:bg-[#F8F6FC] lg:hidden"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-[10px] text-[#151126] transition-colors hover:bg-[#F4EFFF] md:hidden"
           >
-            {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-[22px] w-[22px]" />}
           </button>
         </div>
       </div>
 
-      {/* Mobile & Tablet Slide-Down Drawer with Backdrop */}
+      {/* Mobile Slide-Down Drawer with Backdrop */}
       {mobileMenuOpen && (
         <>
           <div
             aria-hidden="true"
             onClick={() => setMobileMenuOpen(false)}
-            className="fixed inset-x-0 top-16 bottom-0 z-30 bg-[#140A29]/35 backdrop-blur-[2px] sm:top-[72px] lg:hidden"
+            className="fixed inset-x-0 top-[64px] bottom-0 z-30 bg-[#151126]/35 backdrop-blur-[1px] md:hidden"
           />
           <div
             data-testid="mobile-nav-drawer"
-            className="relative z-40 max-h-[calc(100dvh-4rem)] overflow-y-auto border-t border-[#140A29]/8 bg-white px-4 pt-4 pb-6 shadow-[0_24px_48px_-20px_rgba(20,10,41,0.28)] lg:hidden"
+            className="relative z-40 max-h-[calc(100dvh-64px)] overflow-y-auto border-t border-[#E8E5ED] bg-white px-4 pt-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] shadow-[0_18px_40px_-20px_rgba(21,17,38,0.28)] md:hidden"
           >
             <div className="space-y-4">
-              {/* Primary Navigation Group */}
               <div>
-                <p className="px-2 pb-1.5 text-[11px] font-semibold tracking-wide text-[#756E87]">
+                <p className="px-2 pb-1.5 text-[11px] font-semibold tracking-wide text-[#4B465A]">
                   Explore Pune Rentals
                 </p>
-                <div className="space-y-0.5 text-sm font-medium text-[#140A29]">
+                <div className="space-y-0.5 text-sm font-medium text-[#151126]">
                   <button
                     type="button"
                     onClick={() => handleAction(onResetHome)}
-                    className={`flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 text-left transition-colors ${
+                    className={`flex min-h-[44px] w-full items-center gap-3 rounded-[10px] px-3 text-left transition-colors ${
                       isHomeActive
-                        ? 'bg-[#F4EEFE] font-semibold text-[#6B1CD4]'
-                        : 'hover:bg-[#F8F6FC]'
+                        ? 'bg-[#F4EFFF] font-semibold text-[#7024D8]'
+                        : 'hover:bg-[#F4F2F8]'
                     }`}
                   >
-                    <Home className="h-4 w-4 text-[#6B1CD4]" aria-hidden="true" />
+                    <Home className="h-4 w-4 text-[#7024D8]" aria-hidden="true" />
                     <span>Home</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => scrollToSection('flats')}
-                    className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 text-left transition-colors hover:bg-[#F8F6FC]"
+                    onClick={() => {
+                      if (onSelectNav) {
+                        setMobileMenuOpen(false);
+                        onSelectNav('flats');
+                      } else {
+                        scrollToSection('flats');
+                      }
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-3 rounded-[10px] px-3 text-left transition-colors hover:bg-[#F4F2F8]"
                   >
-                    <Building2 className="h-4 w-4 text-[#6B1CD4]" aria-hidden="true" />
-                    <span>Available Flats</span>
+                    <Building2 className="h-4 w-4 text-[#7024D8]" aria-hidden="true" />
+                    <span>Find Flats</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => scrollToSection('areas')}
-                    className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 text-left transition-colors hover:bg-[#F8F6FC]"
+                    className="flex min-h-[44px] w-full items-center gap-3 rounded-[10px] px-3 text-left transition-colors hover:bg-[#F4F2F8]"
                   >
-                    <Compass className="h-4 w-4 text-[#6B1CD4]" aria-hidden="true" />
+                    <Compass className="h-4 w-4 text-[#7024D8]" aria-hidden="true" />
                     <span>Top Areas in Pune</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => scrollToSection('roommates')}
-                    className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 text-left transition-colors hover:bg-[#F8F6FC]"
+                    onClick={() => {
+                      if (onSelectNav) {
+                        setMobileMenuOpen(false);
+                        onSelectNav('roommates');
+                      } else {
+                        scrollToSection('roommates');
+                      }
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-3 rounded-[10px] px-3 text-left transition-colors hover:bg-[#F4F2F8]"
                   >
-                    <Users className="h-4 w-4 text-[#6B1CD4]" aria-hidden="true" />
-                    <span>Find a Roommate</span>
+                    <Users className="h-4 w-4 text-[#7024D8]" aria-hidden="true" />
+                    <span>Roommates</span>
                   </button>
                 </div>
               </div>
 
-              {/* Support & Account Group */}
-              <div className="border-t border-[#140A29]/8 pt-3.5">
-                <p className="px-2 pb-1.5 text-[11px] font-semibold tracking-wide text-[#756E87]">
+              <div className="border-t border-[#E8E5ED] pt-3.5">
+                <p className="px-2 pb-1.5 text-[11px] font-semibold tracking-wide text-[#4B465A]">
                   Account &amp; Support
                 </p>
-                <div className="space-y-0.5 text-sm font-medium text-[#3F3A52]">
+                <div className="space-y-0.5 text-sm font-medium text-[#4B465A]">
                   <button
                     type="button"
                     onClick={() => handleAction(onOpenMyRoommates)}
-                    className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 text-left transition-colors hover:bg-[#F8F6FC] hover:text-[#140A29]"
+                    className="flex min-h-[44px] w-full items-center gap-3 rounded-[10px] px-3 text-left transition-colors hover:bg-[#F4F2F8] hover:text-[#151126]"
                   >
-                    <LayoutDashboard className="h-4 w-4 text-[#6E6782]" aria-hidden="true" />
+                    <LayoutDashboard className="h-4 w-4 text-[#4B465A]" aria-hidden="true" />
                     <span>My Roommate Listings</span>
                   </button>
                   <a
                     href="/about"
                     onClick={(e) => navigateOrScroll(e, '/about', 'about')}
-                    className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 text-left transition-colors hover:bg-[#F8F6FC] hover:text-[#140A29]"
+                    className="flex min-h-[44px] w-full items-center gap-3 rounded-[10px] px-3 text-left transition-colors hover:bg-[#F4F2F8] hover:text-[#151126]"
                   >
-                    <Building2 className="h-4 w-4 text-[#6E6782]" aria-hidden="true" />
+                    <Building2 className="h-4 w-4 text-[#4B465A]" aria-hidden="true" />
                     <span>About WithBroker Pune</span>
                   </a>
                   <a
                     href="/faq"
                     onClick={(e) => navigateOrScroll(e, '/faq')}
-                    className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 text-left transition-colors hover:bg-[#F8F6FC] hover:text-[#140A29]"
+                    className="flex min-h-[44px] w-full items-center gap-3 rounded-[10px] px-3 text-left transition-colors hover:bg-[#F4F2F8] hover:text-[#151126]"
                   >
-                    <HelpCircle className="h-4 w-4 text-[#6E6782]" aria-hidden="true" />
+                    <HelpCircle className="h-4 w-4 text-[#4B465A]" aria-hidden="true" />
                     <span>FAQ</span>
                   </a>
                   <a
                     href="/contact"
                     onClick={(e) => navigateOrScroll(e, '/contact', undefined, onOpenContactModal)}
-                    className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 text-left transition-colors hover:bg-[#F8F6FC] hover:text-[#140A29]"
+                    className="flex min-h-[44px] w-full items-center gap-3 rounded-[10px] px-3 text-left transition-colors hover:bg-[#F4F2F8] hover:text-[#151126]"
                   >
-                    <MessageCircle className="h-4 w-4 text-[#6E6782]" aria-hidden="true" />
+                    <MessageCircle className="h-4 w-4 text-[#4B465A]" aria-hidden="true" />
                     <span>Contact &amp; WhatsApp Group</span>
                   </a>
                   <button
                     type="button"
+                    data-testid="navbar-admin-btn"
                     onClick={() => handleAction(onOpenAdmin)}
-                    className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 text-left transition-colors hover:bg-[#F8F6FC] hover:text-[#140A29]"
+                    className="flex min-h-[44px] w-full items-center gap-3 rounded-[10px] px-3 text-left transition-colors hover:bg-[#F4F2F8] hover:text-[#151126]"
                   >
-                    <ShieldCheck className="h-4 w-4 text-[#6E6782]" aria-hidden="true" />
+                    <ShieldCheck className="h-4 w-4 text-[#4B465A]" aria-hidden="true" />
                     <span>Admin Dashboard</span>
                   </button>
                 </div>
               </div>
 
-              {/* Action Buttons */}
-              <div className="grid grid-cols-1 gap-2.5 border-t border-[#140A29]/8 pt-4 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-2.5 border-t border-[#E8E5ED] pt-4 sm:grid-cols-2">
                 <button
                   type="button"
                   onClick={() => handleAction(onOpenPostModal)}
-                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#6B1CD4] px-4 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-[#5814B5]"
+                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-[10px] bg-[#7024D8] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#5B16B8]"
                 >
                   <PlusCircle className="h-4 w-4" aria-hidden="true" />
-                  <span>Add Your Property Free</span>
+                  <span>List Property Free</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => handleAction(onOpenPostRoommate)}
-                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-[#140A29]/14 bg-white px-4 text-sm font-semibold text-[#140A29] transition-colors hover:border-[#6B1CD4] hover:bg-[#FAF7FF] hover:text-[#6B1CD4]"
+                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-[10px] border border-[#E8E5ED] bg-white px-4 text-sm font-semibold text-[#151126] transition-colors hover:border-[#7024D8] hover:text-[#7024D8]"
                 >
-                  <Users className="h-4 w-4 text-[#6B1CD4]" aria-hidden="true" />
+                  <Users className="h-4 w-4 text-[#7024D8]" aria-hidden="true" />
                   <span>Post Roommate Vacancy</span>
                 </button>
               </div>

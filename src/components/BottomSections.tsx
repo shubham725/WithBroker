@@ -55,24 +55,24 @@ export const BottomSections: React.FC<BottomSectionsProps> = ({ onOpenPostModal 
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
 
   return (
-    <div className="bg-[#F8F6FC] pt-10 pb-14 sm:pt-12 sm:pb-18">
-      <div className="mx-auto max-w-7xl space-y-10 px-4 sm:space-y-14 sm:px-6">
+    <div className="border-t border-[#E8E5ED] bg-[#FAF9FC] pt-10 pb-14 sm:pt-12 sm:pb-16">
+      <div className="mx-auto max-w-[1440px] space-y-10 px-4 sm:space-y-12 sm:px-6 lg:px-10">
         {/* Owner / Broker List Property Banner */}
         <section
           id="list-property"
           aria-labelledby="owner-banner-title"
-          className="scroll-mt-24 rounded-2xl border border-[#140A29]/[0.08] bg-gradient-to-r from-white via-[#FBF9FF] to-[#F4EEFE] px-6 py-6 shadow-[0_12px_30px_-22px_rgba(42,19,86,0.2)] sm:px-8 sm:py-7"
+          className="scroll-mt-24 rounded-[16px] border border-[#EAB94F]/45 bg-[#FDF3DA] px-6 py-6 sm:px-8 sm:py-7"
         >
           <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
             <div className="max-w-2xl">
-              <p className="text-xs font-semibold text-[#6B1CD4]">For Property Owners &amp; Brokers</p>
+              <p className="text-xs font-semibold text-[#7024D8]">For Property Owners &amp; Brokers</p>
               <h2
                 id="owner-banner-title"
-                className="mt-1 font-display text-xl font-bold tracking-[-0.015em] text-[#140A29] sm:text-2xl"
+                className="mt-1 text-xl font-bold tracking-[-0.02em] text-[#151126] sm:text-2xl"
               >
-                Have a Flat Available for Rent in Pune?
+                Have a Property to Rent?
               </h2>
-              <p className="mt-1.5 text-sm leading-relaxed text-[#58526A]">
+              <p className="mt-1.5 text-sm leading-relaxed text-[#4B465A]">
                 Submit your flat photos and rental details in under a minute. Listings are reviewed
                 and published directly on WithBroker with zero listing fees.
               </p>
@@ -81,26 +81,26 @@ export const BottomSections: React.FC<BottomSectionsProps> = ({ onOpenPostModal 
             <button
               type="button"
               onClick={onOpenPostModal}
-              className="inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-[#6B1CD4] px-6 py-2.5 text-sm font-semibold text-white shadow-[0_10px_22px_-12px_rgba(107,28,212,0.58)] transition-colors duration-150 hover:bg-[#5814B5] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6B1CD4]"
+              className="inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-[10px] bg-[#7024D8] px-6 py-2.5 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[#5B16B8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7024D8]"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
-              <span>List Your Property Free</span>
+              <span>List Property Free</span>
             </button>
           </div>
         </section>
 
         {/* Clean Editorial 3-Column Platform Proof Row */}
         <section id="about" aria-label="Why use WithBroker" className="scroll-mt-24 py-1">
-          <div className="grid grid-cols-1 gap-8 border-t border-[#6B1CD4]/14 pt-8 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-8 border-t border-[#E8E5ED] pt-8 sm:grid-cols-3">
             {VALUE_PILLARS.map((item) => (
               <div key={item.index}>
-                <span className="font-display text-xs font-bold tracking-wider text-[#6B1CD4] tabular-nums">
+                <span className="text-xs font-bold tracking-wider text-[#7024D8] tabular-nums">
                   {item.index}
                 </span>
-                <h3 className="mt-2 font-display text-base font-bold text-[#140A29]">
+                <h3 className="mt-2 text-base font-bold text-[#151126]">
                   {item.title}
                 </h3>
-                <p className="mt-1.5 text-sm leading-relaxed text-[#544E66]">
+                <p className="mt-1.5 text-sm leading-relaxed text-[#4B465A]">
                   {item.description}
                 </p>
               </div>
@@ -111,16 +111,16 @@ export const BottomSections: React.FC<BottomSectionsProps> = ({ onOpenPostModal 
         {/* On-Page SEO Frequently Asked Questions */}
         <section id="faq" aria-labelledby="faq-section-title" className="scroll-mt-24">
           <div className="mb-5">
-            <p className="text-xs font-semibold text-[#6B1CD4]">Quick Answers</p>
+            <p className="text-xs font-semibold text-[#7024D8]">Quick Answers</p>
             <h2
               id="faq-section-title"
-              className="mt-1 font-display text-xl font-bold tracking-[-0.015em] text-[#140A29] sm:text-2xl"
+              className="mt-1 text-xl font-bold tracking-[-0.02em] text-[#151126] sm:text-2xl"
             >
               Frequently Asked Questions about Renting in Pune
             </h2>
           </div>
 
-          <div className="divide-y divide-[#6B1CD4]/12 overflow-hidden rounded-2xl border border-[#6B1CD4]/14 bg-white shadow-[0_10px_26px_-22px_rgba(95,24,200,0.2)]">
+          <div className="divide-y divide-[#E8E5ED] overflow-hidden rounded-[14px] border border-[#E8E5ED] bg-white">
             {SEO_FAQS.map((item, idx) => {
               const isOpen = openFaqIndex === idx;
               return (
@@ -129,20 +129,20 @@ export const BottomSections: React.FC<BottomSectionsProps> = ({ onOpenPostModal 
                     type="button"
                     aria-expanded={isOpen}
                     onClick={() => setOpenFaqIndex(isOpen ? null : idx)}
-                    className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left transition-colors hover:bg-[#FAF7FF] sm:px-6"
+                    className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left transition-colors hover:bg-[#FAF9FC] sm:px-6"
                   >
-                    <h3 className="font-display text-sm font-semibold text-[#140A29] sm:text-[15px]">
+                    <h3 className="text-sm font-semibold text-[#151126] sm:text-[15px]">
                       {item.question}
                     </h3>
                     <ChevronDown
-                      className={`h-4 w-4 shrink-0 text-[#6B1CD4] transition-transform duration-200 ${
+                      className={`h-4 w-4 shrink-0 text-[#7024D8] transition-transform duration-200 ${
                         isOpen ? 'rotate-180' : ''
                       }`}
                       aria-hidden="true"
                     />
                   </button>
                   {isOpen && (
-                    <div className="px-5 pb-4 text-sm leading-relaxed text-[#544E66] sm:px-6">
+                    <div className="px-5 pb-4 text-sm leading-relaxed text-[#4B465A] sm:px-6">
                       {item.answer}
                     </div>
                   )}
@@ -152,24 +152,24 @@ export const BottomSections: React.FC<BottomSectionsProps> = ({ onOpenPostModal 
           </div>
         </section>
 
-        {/* Deep Royal Plum WhatsApp Community Banner */}
+        {/* Deep Purple WhatsApp Community Banner */}
         <section
           aria-labelledby="community-banner-title"
-          className="rounded-2xl bg-gradient-to-r from-[#1A0B36] via-[#2A1356] to-[#411982] px-6 py-6 text-white shadow-[0_22px_44px_-22px_rgba(42,19,86,0.55)] ring-1 ring-[#8B5CF6]/25 sm:px-8 sm:py-7"
+          className="rounded-[16px] bg-[#4A1196] px-6 py-6 text-white sm:px-8 sm:py-7"
         >
           <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-start gap-4 sm:items-center">
-              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#25D366] text-white shadow-[0_8px_18px_-6px_rgba(37,211,102,0.55)]">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] bg-[#16A34A] text-white">
                 <WhatsAppIcon className="h-5 w-5" />
               </span>
               <div>
                 <h2
                   id="community-banner-title"
-                  className="font-display text-lg font-bold tracking-[-0.01em] text-white sm:text-xl"
+                  className="text-lg font-bold tracking-[-0.015em] text-white sm:text-xl"
                 >
                   Join the WithBroker Rental Community
                 </h2>
-                <p className="mt-1 text-xs sm:text-sm text-[#E4D9F7]">
+                <p className="mt-1 text-xs text-[#EBE2FF] sm:text-sm">
                   Receive instant alerts when new flats and roommate vacancies go live in Pune.
                 </p>
               </div>
@@ -179,10 +179,10 @@ export const BottomSections: React.FC<BottomSectionsProps> = ({ onOpenPostModal 
               href={WHATSAPP_COMMUNITY_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-white px-5 py-2.5 text-sm font-semibold text-[#2A1356] transition-colors duration-150 hover:bg-[#F5EEFF] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+              className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-[10px] bg-white px-5 py-2.5 text-sm font-semibold text-[#4A1196] transition-colors duration-150 hover:bg-[#F4EFFF] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
             >
               <span>Join WhatsApp Group</span>
-              <ArrowRight className="h-4 w-4 text-[#6B1CD4]" aria-hidden="true" />
+              <ArrowRight className="h-4 w-4 text-[#7024D8]" aria-hidden="true" />
             </a>
           </div>
         </section>

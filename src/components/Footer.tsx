@@ -59,8 +59,8 @@ export const Footer: React.FC<FooterProps> = ({
   };
 
   return (
-    <footer className="border-t border-[#8B5CF6]/20 bg-[#140928] text-white">
-      <div className="mx-auto max-w-7xl px-4 pt-12 pb-8 sm:px-6 sm:pt-14">
+    <footer className="border-t border-[#4A1196]/35 bg-[#151126] text-white">
+      <div className="mx-auto max-w-[1440px] px-4 pt-12 pb-[calc(6.5rem+env(safe-area-inset-bottom))] sm:px-6 sm:pt-14 md:pb-8 lg:px-10">
         <div className="grid grid-cols-1 gap-8 sm:grid-cols-2 lg:grid-cols-4">
           {/* Brand Column */}
           <div>
@@ -270,7 +270,7 @@ export const Footer: React.FC<FooterProps> = ({
               href={WHATSAPP_COMMUNITY_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="mt-5 inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#7C2AE8] to-[#5F18C8] px-4 py-2.5 text-xs font-semibold text-white shadow-[0_8px_18px_-8px_rgba(124,42,232,0.55)] transition-all hover:from-[#6B1CD4] hover:to-[#4E11A8]"
+              className="mt-5 inline-flex items-center gap-2 rounded-[10px] bg-[#7024D8] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#5B16B8]"
             >
               <span>Join WhatsApp Group</span>
               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />

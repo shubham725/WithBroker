@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
+  ArrowRight,
   Building2,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -24,6 +27,7 @@ import {
 } from '../types/property';
 import {
   buildPropertySubmissionWhatsAppUrl,
+  formatINR,
   generateAutoPropertyDescription,
   validateSubmissionForm,
 } from '../utils/propertyLogic';
@@ -45,6 +49,14 @@ interface PostPropertyModalProps {
   ownerOnly?: boolean;
   standalone?: boolean;
 }
+
+type WizardStep = 1 | 2 | 3;
+
+const WIZARD_STEPS: Array<{ id: WizardStep; title: string; shortLabel: string }> = [
+  { id: 1, title: 'Property Details', shortLabel: 'Details' },
+  { id: 2, title: 'Photos & Amenities', shortLabel: 'Photos' },
+  { id: 3, title: 'Contact & Submit', shortLabel: 'Contact' },
+];
 
 const PROPERTY_TYPES: PropertyType[] = ['1RK', '1BHK', '2BHK', '3BHK'];
 
@@ -68,7 +80,7 @@ const FACILITY_CHOICES = [
 ];
 
 const FIELD_CLASS =
-  'mt-1.5 h-11 w-full rounded-xl border border-transparent bg-[#F4F4F7] px-3.5 text-base text-[#090A14] placeholder:text-[#8A8C9B] transition-colors hover:bg-[#EEEEF3] focus:border-[#6B1CD4] focus:bg-white focus:outline-none sm:text-sm';
+  'mt-1.5 h-11 w-full rounded-xl border border-[#181627]/10 bg-[#F8F7FA] px-3.5 text-base text-[#090A14] placeholder:text-[#8A8C9B] transition-colors hover:bg-[#F1EEF7] focus:border-[#6D28D9] focus:bg-white focus:outline-none sm:text-sm';
 
 const INITIAL_FORM_STATE: PropertySubmissionInput = {
   name: '',
@@ -116,6 +128,22 @@ interface SubmissionSuccess {
   submitterName: string;
 }
 
+const STEP_1_ERROR_KEYS: Array<keyof SubmissionValidationErrors> = [
+  'propertyType',
+  'location',
+  'availableFrom',
+  'monthlyRent',
+  'securityDeposit',
+  'brokerageAmount',
+];
+
+const STEP_2_ERROR_KEYS: Array<keyof SubmissionValidationErrors> = [
+  'photos',
+  'videos',
+  'description',
+  'bathrooms',
+];
+
 export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
   isOpen,
   onClose,
@@ -124,11 +152,14 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
   ownerOnly = false,
   standalone = false,
 }) => {
+  const [step, setStep] = useState<WizardStep>(1);
   const [form, setForm] = useState<PropertySubmissionInput>({
     ...INITIAL_FORM_STATE,
     submitterRole: 'Owner',
   });
   const [sameAsMobile, setSameAsMobile] = useState(true);
+  const [consentAccepted, setConsentAccepted] = useState(true);
+  const [consentError, setConsentError] = useState<string | null>(null);
   const [descriptionEdited, setDescriptionEdited] = useState(false);
   const [showMoreSpecs, setShowMoreSpecs] = useState(false);
   const [selectedPhotos, setSelectedPhotos] = useState<SelectedPhotoItem[]>([]);
@@ -271,10 +302,7 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
       }
       const previewUrl = URL.createObjectURL(file);
       previewUrlsRef.current.add(previewUrl);
-      nextPhotos.push({
-        file,
-        previewUrl,
-      });
+      nextPhotos.push({ file, previewUrl });
     }
 
     setErrors((prev) => ({ ...prev, photos: photoErr }));
@@ -370,36 +398,111 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
     setErrors((prev) => ({ ...prev, videos: undefined }));
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setServerError(null);
-
+  const buildNormalizedInput = (): PropertySubmissionInput => {
     const finalDesc =
       descriptionEdited && form.description.trim().length >= 10
         ? form.description.trim()
         : autoDescription;
-
-    const normalizedInput: PropertySubmissionInput = {
+    return {
       ...form,
       submitterRole: ownerOnly ? 'Owner' : form.submitterRole,
       whatsapp: sameAsMobile ? form.mobile : form.whatsapp,
       description: finalDesc,
     };
+  };
 
+  const validateCurrentStep = (targetStep: WizardStep): boolean => {
+    const fullErrors = validateSubmissionForm(buildNormalizedInput());
+    if (targetStep === 1) {
+      const stepErrors: SubmissionValidationErrors = {};
+      STEP_1_ERROR_KEYS.forEach((k) => {
+        if (fullErrors[k]) stepErrors[k] = fullErrors[k];
+      });
+      setErrors((prev) => {
+        const cleaned = { ...prev };
+        STEP_1_ERROR_KEYS.forEach((k) => delete cleaned[k]);
+        return { ...cleaned, ...stepErrors };
+      });
+      if (Object.keys(stepErrors).length > 0) {
+        scrollModalToTop();
+        return false;
+      }
+      return true;
+    }
+
+    if (targetStep === 2) {
+      const stepErrors: SubmissionValidationErrors = {};
+      STEP_2_ERROR_KEYS.forEach((k) => {
+        if (fullErrors[k]) stepErrors[k] = fullErrors[k];
+      });
+      setErrors((prev) => {
+        const cleaned = { ...prev };
+        STEP_2_ERROR_KEYS.forEach((k) => delete cleaned[k]);
+        return { ...cleaned, ...stepErrors };
+      });
+      if (Object.keys(stepErrors).length > 0) {
+        return false;
+      }
+      return true;
+    }
+
+    return true;
+  };
+
+  const handleNextStep = () => {
+    if (step === 1) {
+      if (!validateCurrentStep(1)) return;
+      setStep(2);
+      scrollModalToTop();
+      return;
+    }
+    if (step === 2) {
+      if (!validateCurrentStep(2)) return;
+      setStep(3);
+      scrollModalToTop();
+    }
+  };
+
+  const handlePrevStep = () => {
+    if (step === 3) setStep(2);
+    else if (step === 2) setStep(1);
+    scrollModalToTop();
+  };
+
+  const handleJumpToStep = (target: WizardStep) => {
+    if (target === step) return;
+    if (target < step) {
+      setStep(target);
+      scrollModalToTop();
+      return;
+    }
+    if (step === 1 && !validateCurrentStep(1)) return;
+    if (target === 3 && !validateCurrentStep(2)) return;
+    setStep(target);
+    scrollModalToTop();
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setServerError(null);
+    setConsentError(null);
+
+    const normalizedInput = buildNormalizedInput();
     const validationErrors = validateSubmissionForm(normalizedInput);
     setErrors(validationErrors);
+
     if (Object.keys(validationErrors).length > 0) {
-      window.requestAnimationFrame(() => {
-        const firstInvalid = overlayScrollRef.current?.querySelector<HTMLElement>(
-          '[aria-invalid="true"]'
-        );
-        if (firstInvalid) {
-          firstInvalid.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          firstInvalid.focus?.({ preventScroll: true });
-        } else {
-          scrollModalToTop();
-        }
-      });
+      const hasStep1 = STEP_1_ERROR_KEYS.some((k) => Boolean(validationErrors[k]));
+      const hasStep2 = STEP_2_ERROR_KEYS.some((k) => Boolean(validationErrors[k]));
+      if (hasStep1) setStep(1);
+      else if (hasStep2) setStep(2);
+      else setStep(3);
+      window.requestAnimationFrame(scrollModalToTop);
+      return;
+    }
+
+    if (!consentAccepted) {
+      setConsentError('Please confirm that you agree to WithBroker listing verification.');
       return;
     }
 
@@ -442,7 +545,12 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
       window.requestAnimationFrame(scrollModalToTop);
     } catch (err: unknown) {
       const msg = (err as Error)?.message || '';
-      if (msg.includes('Please wait') || msg.includes('Photo "') || msg.includes('Video "') || msg.includes('video')) {
+      if (
+        msg.includes('Please wait') ||
+        msg.includes('Photo "') ||
+        msg.includes('Video "') ||
+        msg.includes('video')
+      ) {
         setServerError(msg);
       } else {
         setServerError(
@@ -460,7 +568,10 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
     clearPhotos();
     clearVideos();
     setForm(INITIAL_FORM_STATE);
+    setStep(1);
     setSameAsMobile(true);
+    setConsentAccepted(true);
+    setConsentError(null);
     setDescriptionEdited(false);
     setShowMoreSpecs(false);
     setErrors({});
@@ -468,7 +579,7 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
     setSuccessInfo(null);
   };
 
-  const errorCount = Object.values(errors).filter(Boolean).length;
+  const activeStepErrors = Object.values(errors).filter(Boolean).length;
 
   const formHeader = standalone ? (
     <header className="sticky top-0 z-30 border-b border-[#090A14]/8 bg-white/95 backdrop-blur-xs">
@@ -486,7 +597,7 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
             >
               List Your Flat (Owners Only)
             </h1>
-            <p className="truncate text-xs text-[#5C5E6B]">Free listing · No login required</p>
+            <p className="truncate text-xs text-[#5C5E6B]">Free listing · 3 quick steps</p>
           </div>
         </div>
 
@@ -494,7 +605,7 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
           type="button"
           disabled={submitting}
           onClick={onClose}
-          className="inline-flex h-9 shrink-0 items-center justify-center rounded-xl border border-[#090A14]/14 bg-white px-3.5 text-xs font-semibold text-[#090A14] transition-colors hover:border-[#6B1CD4] hover:text-[#6B1CD4] disabled:opacity-50"
+          className="inline-flex h-9 shrink-0 items-center justify-center rounded-xl border border-[#090A14]/14 bg-white px-3.5 text-xs font-semibold text-[#090A14] transition-colors hover:border-[#6D28D9] hover:text-[#6D28D9] disabled:opacity-50"
         >
           View Website
         </button>
@@ -503,14 +614,19 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
   ) : (
     <div className="sticky top-0 z-30 flex shrink-0 items-start justify-between gap-3 border-b border-[#090A14]/8 bg-white px-5 py-4 sm:static sm:px-6">
       <div className="min-w-0">
-        <h2
-          id="post-property-modal-title"
-          className="truncate font-display text-lg font-bold tracking-[-0.015em] text-[#090A14] sm:text-xl"
-        >
-          List Your Property Free
-        </h2>
+        <div className="flex items-center gap-2">
+          <h2
+            id="post-property-modal-title"
+            className="truncate font-display text-lg font-extrabold tracking-[-0.015em] text-[#181627] sm:text-xl"
+          >
+            List Your Property
+          </h2>
+          <span className="rounded bg-[#F4B52B] px-1.5 py-0.5 text-[10px] font-extrabold tracking-wide text-[#181627] uppercase">
+            Free
+          </span>
+        </div>
         <p className="mt-0.5 text-xs text-[#5C5E6B]">
-          Owners &amp; brokers · No login required
+          Step {step} of 3 · {WIZARD_STEPS[step - 1].title}
         </p>
       </div>
 
@@ -527,16 +643,20 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
   );
 
   const outerWrapperClass = standalone
-    ? 'min-h-screen w-full bg-[#F8F8FA] text-[#090A14]'
-    : 'fixed inset-0 z-50 overflow-y-auto overscroll-contain bg-white sm:flex sm:items-center sm:justify-center sm:overflow-hidden sm:bg-[#090A14]/55 sm:p-5 sm:backdrop-blur-xs';
+    ? 'min-h-screen w-full bg-[#F8F6FC] text-[#181627]'
+    : 'fixed inset-0 z-50 overflow-y-auto overscroll-contain bg-white sm:flex sm:items-center sm:justify-center sm:overflow-hidden sm:bg-[#181627]/55 sm:p-5 sm:backdrop-blur-xs';
 
   const cardWrapperClass = standalone
-    ? 'flex min-h-screen w-full flex-col bg-[#F8F8FA]'
+    ? 'flex min-h-screen w-full flex-col bg-[#F8F6FC]'
     : 'relative flex min-h-full w-full flex-col bg-white sm:min-h-0 sm:max-h-[92vh] sm:max-w-2xl sm:overflow-hidden sm:rounded-2xl sm:bg-white sm:shadow-2xl';
 
   const bodyWrapperClass = standalone
     ? 'mx-auto w-full max-w-2xl flex-1 px-4 py-6 pb-10 sm:px-6'
-    : 'flex-1 bg-white px-5 py-5 pb-6 sm:min-h-0 sm:overflow-y-auto sm:overscroll-contain sm:px-6 sm:py-6';
+    : 'flex-1 bg-white px-5 py-5 pb-6 sm:min-h-0 sm:overflow-y-auto sm:overscroll-contain sm:px-6 sm:py-5';
+
+  const numericRent = Number(form.monthlyRent) || 0;
+  const numericDeposit = Number(form.securityDeposit) || 0;
+  const numericBrokerage = Number(form.brokerageAmount) || 0;
 
   return (
     <div
@@ -556,6 +676,58 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
         }}
       >
         {formHeader}
+
+        {/* 3-Step Wizard Progress Header */}
+        {!successInfo && (
+          <div className="border-b border-[#181627]/[0.07] bg-[#F8F7FA] px-5 py-3 sm:px-6">
+            <div className={standalone ? 'mx-auto max-w-2xl' : ''}>
+              <ol className="grid grid-cols-3 gap-2" aria-label="Submission progress">
+                {WIZARD_STEPS.map((item) => {
+                  const isCompleted = item.id < step;
+                  const isCurrent = item.id === step;
+                  return (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        onClick={() => handleJumpToStep(item.id)}
+                        data-testid={`post-wizard-step-${item.id}`}
+                        className="flex w-full items-center gap-2 text-left transition-opacity hover:opacity-90"
+                      >
+                        <span
+                          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold transition-colors ${
+                            isCompleted
+                              ? 'bg-[#16A34A] text-white'
+                              : isCurrent
+                                ? 'bg-[#6D28D9] text-white'
+                                : 'bg-[#EAE4F5] text-[#665E78]'
+                          }`}
+                        >
+                          {isCompleted ? <Check className="h-3.5 w-3.5" /> : item.id}
+                        </span>
+                        <span className="min-w-0">
+                          <span
+                            className={`block truncate text-xs font-bold sm:hidden ${
+                              isCurrent ? 'text-[#6D28D9]' : isCompleted ? 'text-[#181627]' : 'text-[#756E87]'
+                            }`}
+                          >
+                            {item.shortLabel}
+                          </span>
+                          <span
+                            className={`hidden truncate text-xs font-bold sm:block ${
+                              isCurrent ? 'text-[#6D28D9]' : isCompleted ? 'text-[#181627]' : 'text-[#756E87]'
+                            }`}
+                          >
+                            {item.title}
+                          </span>
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ol>
+            </div>
+          </div>
+        )}
 
         <div ref={desktopBodyRef} className={bodyWrapperClass}>
           {successInfo ? (
@@ -616,7 +788,7 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
                     <button
                       type="button"
                       onClick={handleResetSubmission}
-                      className="h-11 rounded-xl border border-[#090A14]/15 bg-white px-4 text-sm font-semibold text-[#090A14] transition-colors hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
+                      className="h-11 rounded-xl border border-[#090A14]/15 bg-white px-4 text-sm font-semibold text-[#090A14] transition-colors hover:border-[#6D28D9] hover:text-[#6D28D9]"
                     >
                       Submit Another Property
                     </button>
@@ -638,416 +810,299 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
               noValidate
               className={
                 standalone
-                  ? 'space-y-6 rounded-2xl border border-[#090A14]/9 bg-white p-5 sm:p-7'
-                  : 'space-y-6 pb-2'
+                  ? 'space-y-5 rounded-2xl border border-[#090A14]/9 bg-white p-5 sm:p-7'
+                  : 'space-y-5 pb-2'
               }
             >
               {serverError && (
                 <div
                   role="alert"
-                  className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs sm:text-sm font-medium text-red-700"
+                  className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700 sm:text-sm"
                 >
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                   <span>{serverError}</span>
                 </div>
               )}
 
-              {/* Clean Segmented Listing Mode Switcher */}
-              {!ownerOnly && onSwitchToRoommateForm && (
-                <div
-                  role="tablist"
-                  aria-label="Choose what to post"
-                  className="grid grid-cols-2 gap-1 rounded-xl bg-[#EFEFF4] p-1"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={true}
-                    data-testid="switch-to-property-tab"
-                    className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-white px-3 text-xs font-semibold text-[#090A14] shadow-2xs"
-                  >
-                    <Building2 className="h-3.5 w-3.5 text-[#6B1CD4]" aria-hidden="true" />
-                    <span>Full Flat for Rent</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={false}
-                    data-testid="switch-to-roommate-tab"
-                    onClick={onSwitchToRoommateForm}
-                    className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold text-[#5C5E6B] transition-colors hover:text-[#090A14]"
-                  >
-                    <Users className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Roommate Needed</span>
-                  </button>
+              {/* STEP 1: Property Details */}
+              {step === 1 && (
+                <div className="space-y-4">
+                  {/* Listing Mode Switcher */}
+                  {!ownerOnly && onSwitchToRoommateForm && (
+                    <div
+                      role="tablist"
+                      aria-label="Choose what to post"
+                      className="grid grid-cols-2 gap-1 rounded-xl bg-[#F3EDFF] p-1"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={true}
+                        data-testid="switch-to-property-tab"
+                        className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-white px-3 text-xs font-semibold text-[#181627] shadow-2xs"
+                      >
+                        <Building2 className="h-3.5 w-3.5 text-[#6D28D9]" aria-hidden="true" />
+                        <span>Full Flat for Rent</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={false}
+                        data-testid="switch-to-roommate-tab"
+                        onClick={onSwitchToRoommateForm}
+                        className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold text-[#5C5E6B] transition-colors hover:text-[#181627]"
+                      >
+                        <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Roommate Needed</span>
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                    <div>
+                      <span className="block text-xs font-semibold text-[#2E2642]">
+                        Property Type *
+                      </span>
+                      <div
+                        role="group"
+                        aria-label="Property type"
+                        className="mt-1.5 grid grid-cols-4 gap-1 rounded-xl bg-[#F3EDFF] p-1"
+                      >
+                        {PROPERTY_TYPES.map((type) => {
+                          const selected = form.propertyType === type;
+                          return (
+                            <button
+                              key={type}
+                              type="button"
+                              aria-pressed={selected}
+                              onClick={() => setForm({ ...form, propertyType: type })}
+                              className={`h-9 rounded-lg text-xs font-bold transition-all ${
+                                selected
+                                  ? 'bg-[#6D28D9] text-white shadow-2xs'
+                                  : 'text-[#5C5E6B] hover:text-[#181627]'
+                              }`}
+                            >
+                              {type}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {errors.propertyType && (
+                        <p role="alert" className="mt-1 text-xs font-medium text-red-600">
+                          {errors.propertyType}
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <span className="block text-xs font-semibold text-[#2E2642]">
+                        Furnishing *
+                      </span>
+                      <div
+                        role="group"
+                        aria-label="Furnishing status"
+                        className="mt-1.5 grid grid-cols-3 gap-1 rounded-xl bg-[#F3EDFF] p-1"
+                      >
+                        {FURNISHING_TYPES.map((status) => {
+                          const selected = form.furnishingStatus === status;
+                          const shortLabel =
+                            status === 'Fully Furnished'
+                              ? 'Furnished'
+                              : status === 'Semi-Furnished'
+                                ? 'Semi'
+                                : 'Unfurnished';
+                          return (
+                            <button
+                              key={status}
+                              type="button"
+                              aria-pressed={selected}
+                              onClick={() => setForm({ ...form, furnishingStatus: status })}
+                              className={`h-9 rounded-lg px-1 text-xs font-bold transition-all ${
+                                selected
+                                  ? 'bg-[#6D28D9] text-white shadow-2xs'
+                                  : 'text-[#5C5E6B] hover:text-[#181627]'
+                              }`}
+                            >
+                              {shortLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  <LocationPickerField
+                    location={form.location}
+                    lat={form.lat}
+                    lng={form.lng}
+                    locationSource={form.locationSource}
+                    error={errors.location}
+                    onChange={(nextLoc) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        location: nextLoc.location,
+                        lat: nextLoc.lat,
+                        lng: nextLoc.lng,
+                        locationSource: nextLoc.locationSource,
+                        societyName:
+                          !prev.societyName.trim() && nextLoc.societyHint
+                            ? nextLoc.societyHint
+                            : prev.societyName,
+                      }))
+                    }
+                  />
+
+                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                    <div>
+                      <label
+                        htmlFor="sub-society"
+                        className="block text-xs font-semibold text-[#2E2642]"
+                      >
+                        Society / Building Name
+                      </label>
+                      <input
+                        id="sub-society"
+                        type="text"
+                        value={form.societyName}
+                        onChange={(e) => setForm({ ...form, societyName: e.target.value })}
+                        placeholder="e.g. Arihant Niwara, Kamal Nagar"
+                        className={FIELD_CLASS}
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="sub-available-from"
+                        className="block text-xs font-semibold text-[#2E2642]"
+                      >
+                        Available From *
+                      </label>
+                      <input
+                        id="sub-available-from"
+                        type="date"
+                        value={form.availableFrom}
+                        onChange={(e) => setForm({ ...form, availableFrom: e.target.value })}
+                        aria-invalid={Boolean(errors.availableFrom)}
+                        className={FIELD_CLASS}
+                      />
+                      {errors.availableFrom && (
+                        <p role="alert" className="mt-1 text-xs font-medium text-red-600">
+                          {errors.availableFrom}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Rent / Deposit / Brokerage */}
+                  <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3">
+                    <div>
+                      <label
+                        htmlFor="sub-rent"
+                        className="block text-xs font-semibold text-[#2E2642]"
+                      >
+                        Monthly Rent (₹) *
+                      </label>
+                      <input
+                        id="sub-rent"
+                        type="number"
+                        inputMode="numeric"
+                        min={1000}
+                        step={500}
+                        value={form.monthlyRent}
+                        onChange={(e) => setForm({ ...form, monthlyRent: e.target.value })}
+                        placeholder="e.g. 16000"
+                        aria-invalid={Boolean(errors.monthlyRent)}
+                        className={`${FIELD_CLASS} tabular-nums`}
+                      />
+                      {errors.monthlyRent && (
+                        <p role="alert" className="mt-1 text-xs font-medium text-red-600">
+                          {errors.monthlyRent}
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="sub-deposit"
+                        className="block text-xs font-semibold text-[#2E2642]"
+                      >
+                        Deposit (₹) *
+                      </label>
+                      <input
+                        id="sub-deposit"
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        step={1000}
+                        value={form.securityDeposit}
+                        onChange={(e) => setForm({ ...form, securityDeposit: e.target.value })}
+                        placeholder="e.g. 35000"
+                        aria-invalid={Boolean(errors.securityDeposit)}
+                        className={`${FIELD_CLASS} tabular-nums`}
+                      />
+                      {errors.securityDeposit && (
+                        <p role="alert" className="mt-1 text-xs font-medium text-red-600">
+                          {errors.securityDeposit}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="col-span-2 sm:col-span-1">
+                      <div className="flex items-center justify-between gap-1">
+                        <label
+                          htmlFor="sub-brokerage"
+                          className="block text-xs font-semibold text-[#2E2642]"
+                        >
+                          Brokerage (₹)
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setForm({ ...form, brokerageAmount: '0' })}
+                          className="text-[11px] font-bold text-[#6D28D9] hover:underline"
+                        >
+                          Set ₹0
+                        </button>
+                      </div>
+                      <input
+                        id="sub-brokerage"
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        step={500}
+                        value={form.brokerageAmount}
+                        onChange={(e) => setForm({ ...form, brokerageAmount: e.target.value })}
+                        placeholder="0 for No Brokerage"
+                        aria-invalid={Boolean(errors.brokerageAmount)}
+                        className={`${FIELD_CLASS} tabular-nums`}
+                      />
+                      {errors.brokerageAmount && (
+                        <p role="alert" className="mt-1 text-xs font-medium text-red-600">
+                          {errors.brokerageAmount}
+                        </p>
+                      )}
+                    </div>
+                  </div>
                 </div>
               )}
 
-              {/* Section: Your Contact Details */}
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="font-display text-sm font-bold text-[#090A14]">
-                    {ownerOnly ? 'Owner Contact Details' : 'Your Contact Details'}
-                  </h3>
-                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#5C5E6B]">
-                    <Lock className="h-3 w-3 text-[#6B1CD4]" aria-hidden="true" />
-                    <span>Private · Admin Only</span>
-                  </span>
-                </div>
-                <p className="text-xs leading-relaxed text-[#5C5E6B]">
-                  Your number stays private for admin verification. Tenants always contact WithBroker
-                  ({WHATSAPP_NUMBER_DISPLAY}).
-                </p>
-
-                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+              {/* STEP 2: Photos & Amenities */}
+              {step === 2 && (
+                <div className="space-y-5">
+                  {/* Flat Photos */}
                   <div>
-                    <span className="block text-xs font-medium text-[#5C5E6B]">Listing By *</span>
-                    {ownerOnly ? (
-                      <div className="mt-1.5 flex h-11 items-center gap-2 rounded-xl bg-[#F4F4F7] px-3.5 text-xs font-semibold text-[#090A14]">
-                        <CheckCircle2 className="h-4 w-4 shrink-0 text-[#6B1CD4]" aria-hidden="true" />
-                        <span>Direct Property Owner</span>
-                      </div>
-                    ) : (
-                      <div className="mt-1.5 grid grid-cols-2 gap-1 rounded-xl bg-[#EFEFF4] p-1">
-                        {(['Owner', 'Broker'] as const).map((role) => (
-                          <button
-                            key={role}
-                            type="button"
-                            aria-pressed={form.submitterRole === role}
-                            onClick={() => setForm({ ...form, submitterRole: role })}
-                            className={`h-9 rounded-lg text-xs font-semibold transition-all ${
-                              form.submitterRole === role
-                                ? 'bg-white text-[#090A14] shadow-2xs'
-                                : 'text-[#5C5E6B] hover:text-[#090A14]'
-                            }`}
-                          >
-                            {role}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div>
-                    <label htmlFor="sub-name" className="block text-xs font-medium text-[#5C5E6B]">
-                      Full Name *
-                    </label>
-                    <input
-                      id="sub-name"
-                      type="text"
-                      autoComplete="name"
-                      value={form.name}
-                      onChange={(e) => setForm({ ...form, name: e.target.value })}
-                      placeholder="e.g. Amit Deshmukh"
-                      aria-invalid={Boolean(errors.name)}
-                      className={FIELD_CLASS}
-                    />
-                    {errors.name && (
-                      <p role="alert" className="mt-1 text-xs font-medium text-red-600">
-                        {errors.name}
-                      </p>
-                    )}
-                  </div>
-
-                  <div>
-                    <label htmlFor="sub-mobile" className="block text-xs font-medium text-[#5C5E6B]">
-                      Mobile Number *
-                    </label>
-                    <input
-                      id="sub-mobile"
-                      type="tel"
-                      inputMode="numeric"
-                      autoComplete="tel"
-                      value={form.mobile}
-                      onChange={(e) => handleMobileChange(e.target.value)}
-                      placeholder="10-digit mobile number"
-                      aria-invalid={Boolean(errors.mobile)}
-                      className={`${FIELD_CLASS} tabular-nums`}
-                    />
-                    {errors.mobile && (
-                      <p role="alert" className="mt-1 text-xs font-medium text-red-600">
-                        {errors.mobile}
-                      </p>
-                    )}
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <label
-                        htmlFor="sub-whatsapp"
-                        className="block text-xs font-medium text-[#5C5E6B]"
-                      >
-                        WhatsApp Number *
-                      </label>
-                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-[#6B1CD4]">
-                        <input
-                          type="checkbox"
-                          checked={sameAsMobile}
-                          onChange={(e) => handleSameAsMobileToggle(e.target.checked)}
-                          className="h-3.5 w-3.5 rounded accent-[#6B1CD4]"
-                        />
-                        <span>Same as mobile</span>
-                      </label>
-                    </div>
-                    <input
-                      id="sub-whatsapp"
-                      type="tel"
-                      inputMode="numeric"
-                      disabled={sameAsMobile}
-                      value={sameAsMobile ? form.mobile : form.whatsapp}
-                      onChange={(e) => setForm({ ...form, whatsapp: e.target.value })}
-                      placeholder="10-digit WhatsApp number"
-                      aria-invalid={Boolean(errors.whatsapp)}
-                      className={`${FIELD_CLASS} tabular-nums disabled:opacity-60`}
-                    />
-                    {errors.whatsapp && (
-                      <p role="alert" className="mt-1 text-xs font-medium text-red-600">
-                        {errors.whatsapp}
-                      </p>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Section: Flat Details & Location */}
-              <div className="space-y-4 border-t border-[#090A14]/8 pt-6">
-                <h3 className="font-display text-sm font-bold text-[#090A14]">
-                  Flat Details &amp; Location
-                </h3>
-
-                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-                  <div>
-                    <span className="block text-xs font-medium text-[#5C5E6B]">
-                      Property Type *
-                    </span>
-                    <div
-                      role="group"
-                      aria-label="Property type"
-                      className="mt-1.5 grid grid-cols-4 gap-1 rounded-xl bg-[#EFEFF4] p-1"
-                    >
-                      {PROPERTY_TYPES.map((type) => {
-                        const selected = form.propertyType === type;
-                        return (
-                          <button
-                            key={type}
-                            type="button"
-                            aria-pressed={selected}
-                            onClick={() => setForm({ ...form, propertyType: type })}
-                            className={`h-9 rounded-lg text-xs font-semibold transition-all ${
-                              selected
-                                ? 'bg-white text-[#090A14] shadow-2xs'
-                                : 'text-[#5C5E6B] hover:text-[#090A14]'
-                            }`}
-                          >
-                            {type}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    {errors.propertyType && (
-                      <p role="alert" className="mt-1 text-xs font-medium text-red-600">
-                        {errors.propertyType}
-                      </p>
-                    )}
-                  </div>
-
-                  <div>
-                    <span className="block text-xs font-medium text-[#5C5E6B]">Furnishing *</span>
-                    <div
-                      role="group"
-                      aria-label="Furnishing status"
-                      className="mt-1.5 grid grid-cols-3 gap-1 rounded-xl bg-[#EFEFF4] p-1"
-                    >
-                      {FURNISHING_TYPES.map((status) => {
-                        const selected = form.furnishingStatus === status;
-                        const shortLabel =
-                          status === 'Fully Furnished'
-                            ? 'Furnished'
-                            : status === 'Semi-Furnished'
-                              ? 'Semi'
-                              : 'Unfurnished';
-                        return (
-                          <button
-                            key={status}
-                            type="button"
-                            aria-pressed={selected}
-                            onClick={() => setForm({ ...form, furnishingStatus: status })}
-                            className={`h-9 rounded-lg px-1 text-xs font-semibold transition-all ${
-                              selected
-                                ? 'bg-white text-[#090A14] shadow-2xs'
-                                : 'text-[#5C5E6B] hover:text-[#090A14]'
-                            }`}
-                          >
-                            {shortLabel}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-
-                <LocationPickerField
-                  location={form.location}
-                  lat={form.lat}
-                  lng={form.lng}
-                  locationSource={form.locationSource}
-                  error={errors.location}
-                  onChange={(nextLoc) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      location: nextLoc.location,
-                      lat: nextLoc.lat,
-                      lng: nextLoc.lng,
-                      locationSource: nextLoc.locationSource,
-                      societyName:
-                        !prev.societyName.trim() && nextLoc.societyHint
-                          ? nextLoc.societyHint
-                          : prev.societyName,
-                    }))
-                  }
-                />
-
-                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-                  <div>
-                    <label
-                      htmlFor="sub-society"
-                      className="block text-xs font-medium text-[#5C5E6B]"
-                    >
-                      Society / Building Name
-                    </label>
-                    <input
-                      id="sub-society"
-                      type="text"
-                      value={form.societyName}
-                      onChange={(e) => setForm({ ...form, societyName: e.target.value })}
-                      placeholder="e.g. Arihant Niwara, Kamal Nagar"
-                      className={FIELD_CLASS}
-                    />
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="sub-available-from"
-                      className="block text-xs font-medium text-[#5C5E6B]"
-                    >
-                      Available From *
-                    </label>
-                    <input
-                      id="sub-available-from"
-                      type="date"
-                      value={form.availableFrom}
-                      onChange={(e) => setForm({ ...form, availableFrom: e.target.value })}
-                      aria-invalid={Boolean(errors.availableFrom)}
-                      className={FIELD_CLASS}
-                    />
-                    {errors.availableFrom && (
-                      <p role="alert" className="mt-1 text-xs font-medium text-red-600">
-                        {errors.availableFrom}
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                {/* Rent / Deposit / Brokerage */}
-                <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3">
-                  <div>
-                    <label htmlFor="sub-rent" className="block text-xs font-medium text-[#5C5E6B]">
-                      Monthly Rent (₹) *
-                    </label>
-                    <input
-                      id="sub-rent"
-                      type="number"
-                      inputMode="numeric"
-                      min={1000}
-                      step={500}
-                      value={form.monthlyRent}
-                      onChange={(e) => setForm({ ...form, monthlyRent: e.target.value })}
-                      placeholder="e.g. 16000"
-                      aria-invalid={Boolean(errors.monthlyRent)}
-                      className={`${FIELD_CLASS} tabular-nums`}
-                    />
-                    {errors.monthlyRent && (
-                      <p role="alert" className="mt-1 text-xs font-medium text-red-600">
-                        {errors.monthlyRent}
-                      </p>
-                    )}
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="sub-deposit"
-                      className="block text-xs font-medium text-[#5C5E6B]"
-                    >
-                      Deposit (₹) *
-                    </label>
-                    <input
-                      id="sub-deposit"
-                      type="number"
-                      inputMode="numeric"
-                      min={0}
-                      step={1000}
-                      value={form.securityDeposit}
-                      onChange={(e) => setForm({ ...form, securityDeposit: e.target.value })}
-                      placeholder="e.g. 35000"
-                      aria-invalid={Boolean(errors.securityDeposit)}
-                      className={`${FIELD_CLASS} tabular-nums`}
-                    />
-                    {errors.securityDeposit && (
-                      <p role="alert" className="mt-1 text-xs font-medium text-red-600">
-                        {errors.securityDeposit}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="col-span-2 sm:col-span-1">
-                    <div className="flex items-center justify-between gap-1">
-                      <label
-                        htmlFor="sub-brokerage"
-                        className="block text-xs font-medium text-[#5C5E6B]"
-                      >
-                        Brokerage (₹)
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setForm({ ...form, brokerageAmount: '0' })}
-                        className="text-[11px] font-semibold text-[#6B1CD4] hover:underline"
-                      >
-                        Set ₹0
-                      </button>
-                    </div>
-                    <input
-                      id="sub-brokerage"
-                      type="number"
-                      inputMode="numeric"
-                      min={0}
-                      step={500}
-                      value={form.brokerageAmount}
-                      onChange={(e) => setForm({ ...form, brokerageAmount: e.target.value })}
-                      placeholder="0 for No Brokerage"
-                      aria-invalid={Boolean(errors.brokerageAmount)}
-                      className={`${FIELD_CLASS} tabular-nums`}
-                    />
-                    {errors.brokerageAmount && (
-                      <p role="alert" className="mt-1 text-xs font-medium text-red-600">
-                        {errors.brokerageAmount}
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                {/* Flat Photos & Videos Upload */}
-                <div className="space-y-3.5">
-                  <div>
-                    <label htmlFor="sub-photos" className="block text-xs font-medium text-[#5C5E6B]">
+                    <label htmlFor="sub-photos" className="block text-xs font-semibold text-[#2E2642]">
                       Flat Photos (Up to 8)
                     </label>
-                    <div className="mt-1.5 rounded-xl border border-dashed border-[#090A14]/18 bg-[#FAFAFC] p-3.5">
+                    <p className="mt-0.5 text-[11px] text-[#5C5E6B]">
+                      Clear daytime photos help tenants shortlist your flat faster.
+                    </p>
+                    <div className="mt-2 rounded-xl border border-dashed border-[#6D28D9]/30 bg-[#F8F7FA] p-4">
                       <div className="flex flex-wrap items-center justify-between gap-2.5">
                         <label
                           htmlFor="sub-photos"
-                          className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl border border-[#090A14]/14 bg-white px-4 text-xs font-semibold text-[#090A14] transition-colors hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
+                          className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl border border-[#6D28D9]/35 bg-white px-4 text-xs font-semibold text-[#6D28D9] transition-colors hover:bg-[#F3ECFE]"
                         >
-                          <ImagePlus className="h-4 w-4 text-[#6B1CD4]" aria-hidden="true" />
+                          <ImagePlus className="h-4 w-4" aria-hidden="true" />
                           <span>Add Photos ({selectedPhotos.length}/8)</span>
                         </label>
                         <input
@@ -1080,8 +1135,8 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
                         <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-4">
                           {selectedPhotos.map((item, idx) => (
                             <div
-                              key={`${item.previewUrl}`}
-                              className="group relative aspect-[4/3] overflow-hidden rounded-xl border border-[#090A14]/10 bg-white"
+                              key={item.previewUrl}
+                              className="group relative aspect-[4/3] overflow-hidden rounded-xl border border-[#181627]/10 bg-white"
                             >
                               <img
                                 src={item.previewUrl}
@@ -1093,7 +1148,7 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
                                 type="button"
                                 onClick={() => removePhoto(idx)}
                                 aria-label={`Remove photo ${idx + 1}`}
-                                className="absolute top-1 right-1 inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#090A14]/75 text-white hover:bg-red-600"
+                                className="absolute top-1 right-1 inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#181627]/75 text-white hover:bg-red-600"
                               >
                                 <X className="h-3.5 w-3.5" />
                               </button>
@@ -1104,17 +1159,18 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
                     </div>
                   </div>
 
+                  {/* Tour Videos */}
                   <div>
-                    <label htmlFor="sub-videos" className="block text-xs font-medium text-[#5C5E6B]">
-                      Flat Tour Videos (Optional · Up to {MAX_VIDEO_COUNT} · MP4/WebM/MOV · Max 8 MB each)
+                    <label htmlFor="sub-videos" className="block text-xs font-semibold text-[#2E2642]">
+                      Flat Tour Videos (Optional · Up to {MAX_VIDEO_COUNT} · Max 8 MB each)
                     </label>
-                    <div className="mt-1.5 rounded-xl border border-dashed border-[#090A14]/18 bg-[#FAFAFC] p-3.5">
+                    <div className="mt-1.5 rounded-xl border border-dashed border-[#181627]/18 bg-[#FAFAFC] p-3.5">
                       <div className="flex flex-wrap items-center justify-between gap-2.5">
                         <label
                           htmlFor="sub-videos"
-                          className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl border border-[#090A14]/14 bg-white px-4 text-xs font-semibold text-[#090A14] transition-colors hover:border-[#6B1CD4] hover:text-[#6B1CD4]"
+                          className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl border border-[#181627]/14 bg-white px-4 text-xs font-semibold text-[#181627] transition-colors hover:border-[#6D28D9] hover:text-[#6D28D9]"
                         >
-                          <Video className="h-4 w-4 text-[#6B1CD4]" aria-hidden="true" />
+                          <Video className="h-4 w-4 text-[#6D28D9]" aria-hidden="true" />
                           <span>
                             Add Videos ({selectedVideos.length}/{MAX_VIDEO_COUNT})
                           </span>
@@ -1153,7 +1209,7 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
                               data-testid={`selected-video-preview-${idx}`}
                               className="overflow-hidden rounded-xl border border-[#090A14]/10 bg-white"
                             >
-                              <div className="relative aspect-video bg-[#140A29]">
+                              <div className="relative aspect-video bg-[#181627]">
                                 <video
                                   src={item.previewUrl}
                                   controls
@@ -1185,73 +1241,94 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
                       )}
                     </div>
                   </div>
-                </div>
-              </div>
 
-              {/* Section: Description & Optional Specs */}
-              <div className="space-y-3.5 border-t border-[#090A14]/8 pt-6">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label
-                    htmlFor="sub-description"
-                    className="font-display text-sm font-bold text-[#090A14]"
-                  >
-                    Description{' '}
-                    <span className="font-sans text-xs font-normal text-[#5C5E6B]">
-                      (Auto-filled · Editable)
+                  {/* Key Amenities */}
+                  <div>
+                    <span className="block text-xs font-semibold text-[#2E2642]">
+                      Amenities &amp; Facilities
                     </span>
-                  </label>
-                  {descriptionEdited && (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {FACILITY_CHOICES.map((facility) => {
+                        const checked = form.facilities.includes(facility);
+                        return (
+                          <button
+                            key={facility}
+                            type="button"
+                            onClick={() => toggleFacility(facility)}
+                            aria-pressed={checked}
+                            className={`min-h-[36px] rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                              checked
+                                ? 'border-[#6D28D9] bg-[#6D28D9] text-white'
+                                : 'border-[#181627]/12 bg-white text-[#463F59] hover:border-[#6D28D9]/45'
+                            }`}
+                          >
+                            {facility}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Description */}
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label
+                        htmlFor="sub-description"
+                        className="text-xs font-semibold text-[#2E2642]"
+                      >
+                        Description{' '}
+                        <span className="font-normal text-[#5C5E6B]">(Auto-filled · Editable)</span>
+                      </label>
+                      {descriptionEdited && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDescriptionEdited(false);
+                            setForm((prev) => ({ ...prev, description: '' }));
+                          }}
+                          className="text-xs font-semibold text-[#6D28D9] hover:underline"
+                        >
+                          Reset to Auto-Fill
+                        </button>
+                      )}
+                    </div>
+                    <textarea
+                      id="sub-description"
+                      rows={3}
+                      value={displayedDescription}
+                      onChange={(e) => {
+                        setDescriptionEdited(true);
+                        setForm({ ...form, description: e.target.value });
+                      }}
+                      placeholder="Automatically generated from your flat details — customize if needed."
+                      aria-invalid={Boolean(errors.description)}
+                      className="mt-1.5 w-full rounded-xl border border-[#181627]/10 bg-[#F8F7FA] p-3.5 text-base leading-relaxed text-[#090A14] transition-colors hover:bg-[#F1EEF7] focus:border-[#6D28D9] focus:bg-white focus:outline-none sm:text-sm"
+                    />
+                    {errors.description && (
+                      <p role="alert" className="mt-1 text-xs font-medium text-red-600">
+                        {errors.description}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Optional Specs Accordion */}
+                  <div>
                     <button
                       type="button"
-                      onClick={() => {
-                        setDescriptionEdited(false);
-                        setForm((prev) => ({ ...prev, description: '' }));
-                      }}
-                      className="text-xs font-semibold text-[#6B1CD4] hover:underline"
+                      aria-expanded={showMoreSpecs}
+                      onClick={() => setShowMoreSpecs((prev) => !prev)}
+                      className="flex w-full items-center justify-between rounded-xl bg-[#F4F2F8] px-3.5 py-2.5 text-left text-xs font-semibold text-[#181627] transition-colors hover:bg-[#ECE8F4]"
                     >
-                      Reset to Auto-Fill
+                      <span>More Specs (Optional: Bathrooms, Floor, Carpet Area)</span>
+                      {showMoreSpecs ? (
+                        <ChevronUp className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      )}
                     </button>
-                  )}
-                </div>
 
-                <textarea
-                  id="sub-description"
-                  rows={3}
-                  value={displayedDescription}
-                  onChange={(e) => {
-                    setDescriptionEdited(true);
-                    setForm({ ...form, description: e.target.value });
-                  }}
-                  placeholder="Automatically generated from your flat details above — edit only if you want to customize."
-                  aria-invalid={Boolean(errors.description)}
-                  className="w-full rounded-xl border border-transparent bg-[#F4F4F7] p-3.5 text-base leading-relaxed text-[#090A14] transition-colors hover:bg-[#EEEEF3] focus:border-[#6B1CD4] focus:bg-white focus:outline-none sm:text-sm"
-                />
-                {errors.description && (
-                  <p role="alert" className="text-xs font-medium text-red-600">
-                    {errors.description}
-                  </p>
-                )}
-
-                <div className="pt-1">
-                  <button
-                    type="button"
-                    aria-expanded={showMoreSpecs}
-                    onClick={() => setShowMoreSpecs((prev) => !prev)}
-                    className="flex w-full items-center justify-between rounded-xl bg-[#F4F4F7] px-3.5 py-2.5 text-left text-xs font-semibold text-[#090A14] transition-colors hover:bg-[#ECECF2]"
-                  >
-                    <span>
-                      More Specs &amp; Facilities (Optional: Bathrooms, Floor, Carpet Area)
-                    </span>
-                    {showMoreSpecs ? (
-                      <ChevronUp className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    ) : (
-                      <ChevronDown className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    )}
-                  </button>
-
-                  {showMoreSpecs && (
-                    <div className="mt-3.5 space-y-4">
-                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+                    {showMoreSpecs && (
+                      <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-5">
                         <div>
                           <label
                             htmlFor="sub-bathrooms"
@@ -1346,78 +1423,276 @@ export const PostPropertyModal: React.FC<PostPropertyModalProps> = ({
                           />
                         </div>
                       </div>
-
-                      <div>
-                        <span className="block text-xs font-medium text-[#5C5E6B]">
-                          Key Facilities
-                        </span>
-                        <div className="mt-2 flex flex-wrap gap-1.5">
-                          {FACILITY_CHOICES.map((facility) => {
-                            const checked = form.facilities.includes(facility);
-                            return (
-                              <button
-                                key={facility}
-                                type="button"
-                                onClick={() => toggleFacility(facility)}
-                                aria-pressed={checked}
-                                className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                                  checked
-                                    ? 'border-[#090A14] bg-[#090A14] text-white'
-                                    : 'border-[#090A14]/12 bg-white text-[#4B4D5A] hover:border-[#090A14]/30'
-                                }`}
-                              >
-                                {facility}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
+
+              {/* STEP 3: Contact Details, Consent & Submission */}
+              {step === 3 && (
+                <div className="space-y-4">
+                  {/* Compact Summary Preview */}
+                  <div className="rounded-xl border border-[#6D28D9]/18 bg-[#F6F1FE] p-3.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-display text-sm font-bold text-[#181627]">
+                        {form.propertyType} · {form.furnishingStatus}
+                      </span>
+                      <span className="font-bold text-[#6D28D9] tabular-nums">
+                        {numericRent > 0 ? `${formatINR(numericRent)}/mo` : 'Rent not set'}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[#4B4460]">
+                      {form.location || 'Location pending'}
+                      {form.societyName ? ` · ${form.societyName}` : ''}
+                    </p>
+                    <p className="mt-1 text-[#5C5E6B] tabular-nums">
+                      Deposit: {formatINR(numericDeposit)} · Brokerage:{' '}
+                      {numericBrokerage === 0 ? 'Zero' : formatINR(numericBrokerage)} ·{' '}
+                      {selectedPhotos.length} {selectedPhotos.length === 1 ? 'photo' : 'photos'}
+                      {selectedVideos.length > 0
+                        ? ` · ${selectedVideos.length} ${selectedVideos.length === 1 ? 'video' : 'videos'}`
+                        : ''}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-display text-sm font-bold text-[#181627]">
+                      {ownerOnly ? 'Owner Contact Details' : 'Your Contact Details'}
+                    </h3>
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#5C5E6B]">
+                      <Lock className="h-3 w-3 text-[#6D28D9]" aria-hidden="true" />
+                      <span>Private · Admin Only</span>
+                    </span>
+                  </div>
+                  <p className="text-xs leading-relaxed text-[#5C5E6B]">
+                    Your number stays private for admin verification. Tenants always contact WithBroker
+                    ({WHATSAPP_NUMBER_DISPLAY}).
+                  </p>
+
+                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                    <div>
+                      <span className="block text-xs font-semibold text-[#2E2642]">
+                        Listing By *
+                      </span>
+                      {ownerOnly ? (
+                        <div className="mt-1.5 flex h-11 items-center gap-2 rounded-xl bg-[#F4F2F8] px-3.5 text-xs font-semibold text-[#181627]">
+                          <CheckCircle2
+                            className="h-4 w-4 shrink-0 text-[#6D28D9]"
+                            aria-hidden="true"
+                          />
+                          <span>Direct Property Owner</span>
+                        </div>
+                      ) : (
+                        <div className="mt-1.5 grid grid-cols-2 gap-1 rounded-xl bg-[#F3EDFF] p-1">
+                          {(['Owner', 'Broker'] as const).map((role) => (
+                            <button
+                              key={role}
+                              type="button"
+                              aria-pressed={form.submitterRole === role}
+                              onClick={() => setForm({ ...form, submitterRole: role })}
+                              className={`h-9 rounded-lg text-xs font-bold transition-all ${
+                                form.submitterRole === role
+                                  ? 'bg-[#6D28D9] text-white shadow-2xs'
+                                  : 'text-[#5C5E6B] hover:text-[#181627]'
+                              }`}
+                            >
+                              {role}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="sub-name"
+                        className="block text-xs font-semibold text-[#2E2642]"
+                      >
+                        Full Name *
+                      </label>
+                      <input
+                        id="sub-name"
+                        type="text"
+                        autoComplete="name"
+                        value={form.name}
+                        onChange={(e) => setForm({ ...form, name: e.target.value })}
+                        placeholder="e.g. Amit Deshmukh"
+                        aria-invalid={Boolean(errors.name)}
+                        className={FIELD_CLASS}
+                      />
+                      {errors.name && (
+                        <p role="alert" className="mt-1 text-xs font-medium text-red-600">
+                          {errors.name}
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="sub-mobile"
+                        className="block text-xs font-semibold text-[#2E2642]"
+                      >
+                        Mobile Number *
+                      </label>
+                      <input
+                        id="sub-mobile"
+                        type="tel"
+                        inputMode="numeric"
+                        autoComplete="tel"
+                        value={form.mobile}
+                        onChange={(e) => handleMobileChange(e.target.value)}
+                        placeholder="10-digit mobile number"
+                        aria-invalid={Boolean(errors.mobile)}
+                        className={`${FIELD_CLASS} tabular-nums`}
+                      />
+                      {errors.mobile && (
+                        <p role="alert" className="mt-1 text-xs font-medium text-red-600">
+                          {errors.mobile}
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="sub-whatsapp"
+                          className="block text-xs font-semibold text-[#2E2642]"
+                        >
+                          WhatsApp Number *
+                        </label>
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-[#6D28D9]">
+                          <input
+                            type="checkbox"
+                            checked={sameAsMobile}
+                            onChange={(e) => handleSameAsMobileToggle(e.target.checked)}
+                            className="h-3.5 w-3.5 rounded accent-[#6D28D9]"
+                          />
+                          <span>Same as mobile</span>
+                        </label>
+                      </div>
+                      <input
+                        id="sub-whatsapp"
+                        type="tel"
+                        inputMode="numeric"
+                        disabled={sameAsMobile}
+                        value={sameAsMobile ? form.mobile : form.whatsapp}
+                        onChange={(e) => setForm({ ...form, whatsapp: e.target.value })}
+                        placeholder="10-digit WhatsApp number"
+                        aria-invalid={Boolean(errors.whatsapp)}
+                        className={`${FIELD_CLASS} tabular-nums disabled:opacity-60`}
+                      />
+                      {errors.whatsapp && (
+                        <p role="alert" className="mt-1 text-xs font-medium text-red-600">
+                          {errors.whatsapp}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Verification Consent */}
+                  <div className="rounded-xl border border-[#181627]/10 bg-[#FAF9FC] p-3.5">
+                    <label className="flex cursor-pointer items-start gap-2.5 text-xs leading-relaxed text-[#3F3A52]">
+                      <input
+                        type="checkbox"
+                        checked={consentAccepted}
+                        onChange={(e) => {
+                          setConsentAccepted(e.target.checked);
+                          if (e.target.checked) setConsentError(null);
+                        }}
+                        className="mt-0.5 h-4 w-4 shrink-0 rounded accent-[#6D28D9]"
+                      />
+                      <span>
+                        I confirm these rental details are genuine and authorize WithBroker to
+                        review and publish this property listing on withbrokers.in. My contact
+                        number remains private for admin verification.
+                      </span>
+                    </label>
+                    {consentError && (
+                      <p role="alert" className="mt-2 text-xs font-medium text-red-600">
+                        {consentError}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
             </form>
           )}
         </div>
 
-        {/* Sticky Bottom Action Bar */}
+        {/* Sticky Bottom Wizard Navigation & Submit Bar */}
         {!successInfo && (
           <div
             className={
               standalone
-                ? 'sticky bottom-0 z-30 shrink-0 border-t border-[#090A14]/8 bg-white px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]'
-                : 'sticky bottom-0 z-30 shrink-0 border-t border-[#090A14]/8 bg-white px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:static sm:px-6 sm:py-4'
+                ? 'sticky bottom-0 z-30 shrink-0 border-t border-[#181627]/8 bg-white px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]'
+                : 'sticky bottom-0 z-30 shrink-0 border-t border-[#181627]/8 bg-white px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:static sm:px-6 sm:py-4'
             }
           >
             <div className={standalone ? 'mx-auto w-full max-w-2xl' : ''}>
-              {errorCount > 0 && !submitting && (
+              {activeStepErrors > 0 && !submitting && (
                 <p className="mb-2 text-center text-xs font-semibold text-red-600">
-                  Please fill in {errorCount} highlighted {errorCount === 1 ? 'field' : 'fields'}{' '}
-                  above before submitting.
+                  Please check {activeStepErrors} highlighted{' '}
+                  {activeStepErrors === 1 ? 'field' : 'fields'} before continuing.
                 </p>
               )}
-              <button
-                type="submit"
-                form="post-property-form"
-                disabled={submitting}
-                className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#6B1CD4] px-6 text-sm font-semibold text-white transition-colors hover:bg-[#5412AD] disabled:opacity-65"
-              >
-                {submitting ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin shrink-0" aria-hidden="true" />
-                    <span className="truncate">{submittingStage}</span>
-                  </>
-                ) : (
-                  <>
-                    <Send className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span>
-                      {ownerOnly
-                        ? 'Submit My Flat Free for Approval'
-                        : 'Submit Property Free for Approval'}
-                    </span>
-                  </>
+
+              <div className="flex items-center gap-2.5">
+                {step > 1 && (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={handlePrevStep}
+                    data-testid="post-wizard-back-btn"
+                    className="inline-flex h-12 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[#181627]/15 bg-white px-4 text-sm font-semibold text-[#181627] transition-colors hover:border-[#6D28D9] hover:text-[#6D28D9] disabled:opacity-50"
+                  >
+                    <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                    <span>Back</span>
+                  </button>
                 )}
-              </button>
+
+                {step < 3 ? (
+                  <button
+                    key="wizard-next-button"
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      handleNextStep();
+                    }}
+                    data-testid="post-wizard-next-btn"
+                    className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-[#6D28D9] px-6 text-sm font-bold text-white transition-colors hover:bg-[#5412AD]"
+                  >
+                    <span>
+                      {step === 1 ? 'Next: Photos & Amenities' : 'Next: Contact & Submit'}
+                    </span>
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                ) : (
+                  <button
+                    key="wizard-submit-button"
+                    type="submit"
+                    form="post-property-form"
+                    disabled={submitting}
+                    data-testid="post-wizard-submit-btn"
+                    className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-[#6D28D9] px-6 text-sm font-bold text-white transition-colors hover:bg-[#5412AD] disabled:opacity-65"
+                  >
+                    {submitting ? (
+                      <>
+                        <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+                        <span className="truncate">{submittingStage}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Send className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>
+                          {ownerOnly
+                            ? 'Submit My Flat Free'
+                            : 'Submit Property Free'}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         )}
